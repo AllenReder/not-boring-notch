@@ -62,7 +62,7 @@ Leave your agents running in the background. The notch shows you when one of the
 
 OpenCode sessions started from a terminal can't be traced back to that terminal yet. Clicking one does not jump, and it leaves the list after 15 quiet minutes.
 
-<!-- TODO(image): closed notch with two working agents and one waiting in amber, next to the opened Inbox -->
+<p align="center"><img src="assets/agents-inbox.png" alt="The Inbox: Claude waiting for approval in amber above an idle Codex session" width="720"></p>
 
 ### 🚀 The Launcher
 
@@ -73,7 +73,7 @@ Press `⌥Space` and the notch opens on the launcher with the field already focu
 - **Recents are the system's recents.** An app opened from the Dock counts as recently used, the list survives restarts, and it steps aside the moment you type.
 - **Return opens the highlighted row.** Tune it in **Settings → Launcher**: row height (24–44 pt, icon and name grow with it), how many recents the list opens with, and the shortcut that summons it.
 
-<!-- TODO(image): launcher with a query typed, showing recents above the results -->
+<p align="center"><img src="assets/launcher.png" alt="The launcher with "tel" typed, matching Telegram and Terminal" width="720"></p>
 
 ### 📊 The Stats Tab
 
@@ -84,7 +84,7 @@ The Stats tab is off by default. Enable it in **Settings → Performance**, and 
 - **Order them your way.** Move cards up or down in Settings; the first three fill the top row and the last three the bottom.
 - **No helper, no privileges.** Every metric is sampled in process inside the App Sandbox. Fan speed, power draw, and per-process rankings are not included.
 
-<!-- TODO(image): stats tab showing the six cards -->
+<p align="center"><img src="assets/stats-tab.png" alt="The Stats tab with six live cards: CPU, GPU, memory, temperature, network, and disk" width="720"></p>
 
 ---
 

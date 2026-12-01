@@ -62,7 +62,7 @@ https://github.com/user-attachments/assets/2630950a-4fdb-4c20-b429-cdabddbc9d02
 
 从终端启动的 OpenCode 会话暂时无法追溯到它的终端：点击不会跳转，静默 15 分钟后会从列表中移除。
 
-<!-- TODO(图片)：闭合刘海上两个在跑的 Agent 和一个琥珀色等待中的 Agent，旁边是展开的收件箱 -->
+<p align="center"><img src="assets/agents-inbox.png" alt="收件箱：Claude 以琥珀色显示等待批准，下方是空闲的 Codex 会话" width="720"></p>
 
 ### 🚀 应用启动器 (Launcher)
 
@@ -73,7 +73,7 @@ https://github.com/user-attachments/assets/2630950a-4fdb-4c20-b429-cdabddbc9d02
 - **最近使用就是系统的最近使用。** 从 Dock 启动的应用同样计入，列表重启后仍在，并且一旦开始输入就让位给搜索结果。
 - **回车打开高亮那一行。** 可在 **设置 → 启动器** 里调整：行高（24–44 pt，图标与名称随之缩放）、列表初始展示的最近使用条数，以及唤起快捷键。
 
-<!-- TODO(图片)：输入了关键词的启动器截图，同时展示最近使用与搜索结果 -->
+<p align="center"><img src="assets/launcher.png" alt="输入 tel 后的启动器，匹配到 Telegram 与 Terminal" width="720"></p>
 
 ### 📊 系统监控标签页 (Stats Tab)
 
@@ -84,7 +84,7 @@ Stats 标签页默认关闭。在 **设置 → 性能** 中开启后，标签栏
 - **顺序由你决定。** 在设置中上下移动卡片；前三张填满上一行，后三张填满下一行。
 - **无特权助手。** 所有指标均在 App Sandbox 内进程内采样；暂不支持风扇转速、功耗与分进程排行。
 
-<!-- TODO(图片)：六张卡片的监控标签页截图 -->
+<p align="center"><img src="assets/stats-tab.png" alt="监控标签页的六张实时卡片：CPU、GPU、内存、温度、网络与磁盘" width="720"></p>
 
 ---
 
