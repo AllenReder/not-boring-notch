@@ -127,6 +127,12 @@ struct AgentStore {                       // 和 BannerQueue / NotificationInbox
 }
 ```
 
+## 审批提醒
+
+`AgentApprovalGate` 在事件进入 reducer 前暂存审批请求 500 毫秒。对应工具结束、会话中断或新一轮开始时取消暂存。提问直接送达。这样自动审批的短调用不会改变灵动岛上的等待标记，也不会产生横幅或收件箱记录。
+
+T3 Code 里的 Codex 可能在自动批准后继续执行很久。延迟结束后，XPC helper 用 `t3 thread show --json --messages 0` 查询该线程。只有匹配线程的 `pendingRequestCount` 明确为 0 时才忽略审批。查询失败或旧版 CLI 缺少该字段时仍提醒用户。查询过程中已经结束或被替换的请求不再送达。
+
 ## Reducer 转换表
 
 照抄 Lookout `SessionReducer` 和 CodeStatus 的子类型白名单，坑来自 CodeStatus 的实测记录。

@@ -39,6 +39,7 @@ struct AgentEnvelope: Equatable {
     /// a session already known keeps the host it has.
     let host: AgentHost?
     let pid: Int32?
+    var toolUseID: String? = nil
 
     var key: AgentSessionKey {
         AgentSessionKey(agent: agent, sessionID: sessionID)

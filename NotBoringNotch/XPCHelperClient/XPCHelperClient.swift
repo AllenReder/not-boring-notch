@@ -233,6 +233,14 @@ extension XPCHelperClient {
         }
     }
 
+    nonisolated func t3HasPendingRequests(_ threadID: String) async -> Bool? {
+        await answer(within: Self.periodicCallLimit) { @MainActor [self] in
+            try? await ensureRemoteService().withContinuation { service, continuation in
+                service.t3HasPendingRequests(threadID) { continuation.resume(returning: $0?.boolValue) }
+            }
+        }
+    }
+
     /// Each thread's title, for the threads T3 Code could name. Empty when nothing could be asked.
     nonisolated func t3ThreadTitles(_ threadIDs: [String]) async -> [String: String] {
         guard !threadIDs.isEmpty else { return [:] }

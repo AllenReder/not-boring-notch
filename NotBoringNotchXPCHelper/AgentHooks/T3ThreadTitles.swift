@@ -16,6 +16,27 @@ enum T3ThreadTitles {
     /// Seconds one lookup may take before it is abandoned.
     static let timeout: TimeInterval = 5
 
+    private static func show(_ threadID: String, cli: URL) -> Data? {
+        guard isThreadID(threadID) else { return nil }
+        return ChildProcess.output(cli, ["thread", "show", "--json", "--messages", "0", threadID],
+                                   timeout: timeout)
+    }
+
+    /// Only an explicit zero means T3 has no request for the user. An older CLI may omit the count.
+    static func hasPendingRequests(_ threadID: String, cli: URL) -> Bool? {
+        struct Response: Decodable {
+            struct Thread: Decodable {
+                let threadId: String
+                let pendingRequestCount: UInt
+            }
+            let thread: Thread
+        }
+        guard let data = show(threadID, cli: cli),
+              let response = try? JSONDecoder().decode(Response.self, from: data),
+              response.thread.threadId == threadID else { return nil }
+        return response.thread.pendingRequestCount > 0
+    }
+
     /// thread id -> title, for each thread T3 Code could name. Asks for all of them at once.
     static func titles(of threadIDs: [String], cli: URL) -> [String: String] {
         guard FileManager.default.isExecutableFile(atPath: cli.path) else { return [:] }
@@ -23,8 +44,7 @@ enum T3ThreadTitles {
         var titles: [String: String] = [:]
         let lock = NSLock()
         DispatchQueue.concurrentPerform(iterations: ids.count) { index in
-            guard let output = ChildProcess.output(cli, ["thread", "show", "--json", "--messages", "0", ids[index]],
-                                                    timeout: timeout),
+            guard let output = show(ids[index], cli: cli),
                   let title = title(fromShowJSON: output) else { return }
             lock.withLock { titles[ids[index]] = title }
         }
