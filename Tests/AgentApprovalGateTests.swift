@@ -10,6 +10,7 @@ private final class Rig {
     var finishes = 0
     var now = Date()
     var agent: AgentKind = .codex
+    var hostBundle: String?
 
     @discardableResult
     func send(_ event: String, tool: String = "preview_act", id: String? = "1",
@@ -17,9 +18,11 @@ private final class Rig {
         var fields = ["session_id": session, "hook_event_name": event, "tool_name": tool]
         fields["tool_use_id"] = id
         fields["agent_id"] = child
-        let payload = try! JSONSerialization.data(withJSONObject: fields)
-        let envelope = try! AgentAdapter.envelope(agent: agent, payload: payload,
-                                                  headers: t3 ? ["X-Agent-T3-Thread": "th"] : [:])!
+        fields["turn_id"] = "turn"
+        var headers = t3 ? ["X-Agent-T3-Thread": "th"] : [:]
+        headers["X-Agent-Host-Bundle"] = hostBundle
+        let envelope = try! AgentAdapter.envelope(agent: agent, payload: JSONSerialization.data(withJSONObject: fields),
+                                                  headers: headers)!
         return gate.receive(envelope, session: store.sessions[envelope.key]) { [self] event in
             for effect in store.apply(event, now: now) {
                 switch effect {
@@ -52,7 +55,7 @@ enum AgentApprovalGateTests {
             let rig = Rig()
             rig.send("PreToolUse")
             rig.gate.hasPendingRequests = { thread in
-                precondition(thread == "th")
+                precondition(thread == .thread("th"))
                 return answer
             }
             await rig.send("PermissionRequest", t3: false)!.value
@@ -62,7 +65,26 @@ enum AgentApprovalGateTests {
             precondition(rig.store.summary.waiting == 0)
         }
 
+        // Shared Codex app-server hooks carry the T3 host bundle without a T3 thread header.
+        for answer: Bool? in [false, true, nil] {
+            let shared = Rig()
+            shared.hostBundle = "com.t3tools.t3code"
+            shared.send("PreToolUse", t3: false)
+            var queries = 0
+            shared.gate.hasPendingRequests = { lookup in
+                precondition(lookup == .codex(sessionID: "s", turnID: "turn"))
+                queries += 1
+                return answer
+            }
+            await shared.send("PermissionRequest", tool: "mcp__t3_code__preview_evaluate", t3: false)!.value
+            precondition(queries == 1)
+            precondition(shared.store.summary.waiting == (answer == false ? 0 : 1))
+            shared.send("PostToolUse", tool: "mcp__t3_code__preview_evaluate", t3: false)
+            precondition(shared.store.summary.waiting == 0)
+        }
+
         let parallel = Rig()
+        parallel.hostBundle = "com.apple.Terminal"
         parallel.gate.hasPendingRequests = { _ in fatalError("A terminal session queried T3") }
         let pending = parallel.send("PermissionRequest", t3: false)!
         parallel.send("PostToolUse", id: "2", t3: false)

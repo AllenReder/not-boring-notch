@@ -4,7 +4,7 @@
 //
 //  Standalone runner, discovered by scripts/run-tests.sh.
 //
-// SOURCES: NotBoringNotchXPCHelper/NotBoringNotchXPCHelperProtocol.swift NotBoringNotchXPCHelper/NotBoringNotchXPCHelper.swift NotBoringNotchXPCHelper/AgentHooks/AgentHookInstaller.swift NotBoringNotchXPCHelper/AgentHooks/AgentHookEntries.swift NotBoringNotchXPCHelper/AgentHooks/ConfigFile.swift NotBoringNotchXPCHelper/AgentHooks/JSONSurgeon.swift NotBoringNotchXPCHelper/AgentHooks/CodexHooksConfig.swift NotBoringNotchXPCHelper/AgentHooks/AgentHooksModels.swift NotBoringNotchXPCHelper/AgentHooks/AgentProcess.swift NotBoringNotchXPCHelper/AgentHooks/CodexTrust.swift NotBoringNotch/Agents/Hooks/AgentHookScript.swift NotBoringNotchXPCHelper/AgentHooks/PiExtension.swift NotBoringNotchXPCHelper/AgentHooks/OpenCodePlugin.swift NotBoringNotchXPCHelper/AgentHooks/AgentPluginFile.swift NotBoringNotchXPCHelper/AgentHooks/T3ThreadTitles.swift NotBoringNotchXPCHelper/AgentHooks/ChildProcess.swift
+// SOURCES: NotBoringNotchXPCHelper/NotBoringNotchXPCHelperProtocol.swift NotBoringNotchXPCHelper/NotBoringNotchXPCHelper.swift NotBoringNotchXPCHelper/AgentHooks/AgentHookInstaller.swift NotBoringNotchXPCHelper/AgentHooks/AgentHookEntries.swift NotBoringNotchXPCHelper/AgentHooks/ConfigFile.swift NotBoringNotchXPCHelper/AgentHooks/JSONSurgeon.swift NotBoringNotchXPCHelper/AgentHooks/CodexHooksConfig.swift NotBoringNotchXPCHelper/AgentHooks/AgentHooksModels.swift NotBoringNotchXPCHelper/AgentHooks/AgentProcess.swift NotBoringNotchXPCHelper/AgentHooks/CodexTrust.swift NotBoringNotch/Agents/Hooks/AgentHookScript.swift NotBoringNotchXPCHelper/AgentHooks/PiExtension.swift NotBoringNotchXPCHelper/AgentHooks/OpenCodePlugin.swift NotBoringNotchXPCHelper/AgentHooks/AgentPluginFile.swift NotBoringNotchXPCHelper/AgentHooks/T3ThreadTitles.swift NotBoringNotchXPCHelper/AgentHooks/T3CodexRequests.swift NotBoringNotchXPCHelper/AgentHooks/ChildProcess.swift
 //
 //  The helper's real class behind a real NSXPCConnection (an anonymous listener in this
 //  process), called through the protocol the app uses. What this proves is what a unit test of
@@ -13,6 +13,7 @@
 //
 
 import Foundation
+import SQLite3
 
 func checkXPC(_ condition: Bool, _ message: String = "",
               file: StaticString = #file, line: UInt = #line) {
@@ -100,6 +101,49 @@ enum AgentHooksXPCTests {
             try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: cli.path)
             checkXPC(pending()?.boolValue == (count > 0), "the count survives the XPC round trip")
         }
+
+        // Match a shared Codex server's native IDs across XPC, including a missing turn ID.
+        func sharedPending(_ session: String, _ turn: String?) -> Bool? {
+            let result: NSNumber? = call { proxy, reply in
+                proxy.t3CodexHasPendingRequests(session, turnID: turn, with: reply)
+            }
+            return result?.boolValue
+        }
+        let database = home.appendingPathComponent(".t3/userdata/statev2.sqlite")
+        try FileManager.default.createDirectory(at: database.deletingLastPathComponent(), withIntermediateDirectories: true)
+        checkXPC(sharedPending("s", "turn") == nil, "missing database is unknown")
+        checkXPC(!FileManager.default.fileExists(atPath: database.path), "the lookup never creates a database")
+        var db: OpaquePointer?
+        checkXPC(sqlite3_open(database.path, &db) == SQLITE_OK, "create fixture")
+        defer { sqlite3_close(db) }
+        func sql(_ query: String) {
+            checkXPC(sqlite3_exec(db, query, nil, nil, nil) == SQLITE_OK, "write fixture")
+        }
+        checkXPC(sharedPending("s", nil) == nil, "unrecognized schema is unknown")
+        sql("""
+            PRAGMA journal_mode=WAL;
+            CREATE TABLE orchestration_v2_projection_provider_threads(provider_thread_id, thread_id, driver, status, payload_json);
+            CREATE TABLE orchestration_v2_projection_provider_turns(provider_thread_id, thread_id, status, payload_json);
+            CREATE TABLE orchestration_v2_projection_runtime_requests(thread_id, status);
+            INSERT INTO orchestration_v2_projection_provider_threads VALUES
+                ('p', 'th', 'codex', 'active', '{"nativeThreadRef":{"nativeId":"s"}}');
+            INSERT INTO orchestration_v2_projection_provider_turns VALUES
+                ('p', 'th', 'running', '{"nativeTurnRef":{"driver":"codex","nativeId":"turn"}}'),
+                ('p', 'th', 'completed', '{"nativeTurnRef":{"driver":"codex","nativeId":"old"}}');
+            INSERT INTO orchestration_v2_projection_runtime_requests VALUES ('other', 'pending'), ('th', 'resolved');
+            """)
+        checkXPC(sharedPending("s", "turn") == false, "no request on this thread")
+        checkXPC(sharedPending("s", nil) == false, "unique running turn")
+        checkXPC(sharedPending("s", "old") == nil, "a completed turn is stale")
+        checkXPC(sharedPending("other", "turn") == nil, "mismatched session")
+        sql("INSERT INTO orchestration_v2_projection_runtime_requests VALUES ('th', 'pending')")
+        checkXPC(sharedPending("s", "turn") == true, "a genuine pending request stays visible")
+        sql("""
+            INSERT INTO orchestration_v2_projection_provider_turns VALUES
+                ('p', 'th', 'running', '{"nativeTurnRef":{"driver":"codex","nativeId":"second"}}')
+            """)
+        checkXPC(sharedPending("s", nil) == nil, "ambiguous session leaves the approval unknown")
+        checkXPC(sharedPending("s", "turn") == true, "explicit turn disambiguates")
 
         // Hooks, end to end.
         let script = AgentHookScript.source

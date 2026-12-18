@@ -233,10 +233,16 @@ extension XPCHelperClient {
         }
     }
 
-    nonisolated func t3HasPendingRequests(_ threadID: String) async -> Bool? {
+    nonisolated func t3HasPendingRequests(_ lookup: AgentApprovalGate.T3Lookup) async -> Bool? {
         await answer(within: Self.periodicCallLimit) { @MainActor [self] in
             try? await ensureRemoteService().withContinuation { service, continuation in
-                service.t3HasPendingRequests(threadID) { continuation.resume(returning: $0?.boolValue) }
+                let reply: (NSNumber?) -> Void = { continuation.resume(returning: $0?.boolValue) }
+                switch lookup {
+                case let .thread(threadID):
+                    service.t3HasPendingRequests(threadID, with: reply)
+                case let .codex(sessionID, turnID):
+                    service.t3CodexHasPendingRequests(sessionID, turnID: turnID, with: reply)
+                }
             }
         }
     }

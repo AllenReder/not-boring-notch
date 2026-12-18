@@ -28,6 +28,8 @@ import Foundation
     func trustCodexHooks(with reply: @escaping (Data) -> Void)
     /// Nil when the CLI could not say whether a request is pending.
     func t3HasPendingRequests(_ threadID: String, with reply: @escaping (NSNumber?) -> Void)
+    /// Shared Codex hooks may identify only the native session and turn.
+    func t3CodexHasPendingRequests(_ sessionID: String, turnID: String?, with reply: @escaping (NSNumber?) -> Void)
     /// T3 Code thread id -> its title, for each thread T3 Code could name.
     func t3ThreadTitles(_ threadIDs: [String], with reply: @escaping ([String: String]) -> Void)
 }

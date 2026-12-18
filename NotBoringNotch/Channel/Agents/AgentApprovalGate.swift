@@ -9,7 +9,12 @@ import Foundation
 /// visible phase and the Inbox until there is reason to ask the user.
 @MainActor
 final class AgentApprovalGate {
-    var hasPendingRequests: ((String) async -> Bool?)?
+    enum T3Lookup: Equatable {
+        case thread(String)
+        case codex(sessionID: String, turnID: String?)
+    }
+
+    var hasPendingRequests: ((T3Lookup) async -> Bool?)?
     private let delay: Duration
 
     /// Distinct calls can ask for permission in the same session, even for the same tool.
@@ -59,8 +64,15 @@ final class AgentApprovalGate {
             // T3 can approve a Codex MCP call instantly, then spend seconds running it.
             // Query after the delay so T3 has received the request and short calls cost no CLI launch.
             var show = true
-            if envelope.agent == .codex, case let .t3Code(threadID, _) = host {
-                show = await self.hasPendingRequests?(threadID) != false
+            if envelope.agent == .codex {
+                switch host {
+                case let .t3Code(threadID, _):
+                    show = await self.hasPendingRequests?(.thread(threadID)) != false
+                case .app(AgentHost.t3CodeBundleID, _, _):
+                    let lookup = T3Lookup.codex(sessionID: envelope.sessionID, turnID: envelope.turnID)
+                    show = await self.hasPendingRequests?(lookup) != false
+                default: break
+                }
             }
             // A completion, replacement or shutdown can arrive while XPC is answering.
             guard !Task.isCancelled else { return }
