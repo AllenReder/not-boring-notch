@@ -7,18 +7,26 @@ private final class Rig {
     let gate = AgentApprovalGate(delay: .zero)
     var store = AgentStore()
     var alerts: [AgentWait] = []
+    var finishes = 0
+    var now = Date()
+    var agent: AgentKind = .codex
 
     @discardableResult
-    func send(_ event: String, tool: String = "preview_act", id: String = "1",
-              session: String = "s", t3: Bool = true) -> Task<Void, Never>? {
-        let payload = try! JSONSerialization.data(withJSONObject: [
-            "session_id": session, "hook_event_name": event, "tool_name": tool, "tool_use_id": id,
-        ])
-        let envelope = try! AgentAdapter.envelope(agent: .codex, payload: payload,
+    func send(_ event: String, tool: String = "preview_act", id: String? = "1",
+              session: String = "s", t3: Bool = true, child: String? = nil) -> Task<Void, Never>? {
+        var fields = ["session_id": session, "hook_event_name": event, "tool_name": tool]
+        fields["tool_use_id"] = id
+        fields["agent_id"] = child
+        let payload = try! JSONSerialization.data(withJSONObject: fields)
+        let envelope = try! AgentAdapter.envelope(agent: agent, payload: payload,
                                                   headers: t3 ? ["X-Agent-T3-Thread": "th"] : [:])!
         return gate.receive(envelope, session: store.sessions[envelope.key]) { [self] event in
-            for case let .needsYou(_, wait) in store.apply(event, now: Date()) {
-                alerts.append(wait)
+            for effect in store.apply(event, now: now) {
+                switch effect {
+                case let .needsYou(_, wait): alerts.append(wait)
+                case .turnFinished: finishes += 1
+                case .calmed: break
+                }
             }
         }
     }
@@ -61,6 +69,61 @@ enum AgentApprovalGateTests {
         parallel.send("Interrupt", session: "other")
         await pending.value
         precondition(parallel.alerts == [.approval(tool: "preview_act")])
+
+        // The second call is auto-approved while the first still needs the user.
+        let concurrent = Rig()
+        concurrent.gate.hasPendingRequests = { _ in true }
+        let manual = concurrent.send("PermissionRequest", id: "A")!
+        let automatic = concurrent.send("PermissionRequest", id: "B")!
+        concurrent.send("PostToolUse", id: "B")
+        await manual.value
+        await automatic.value
+        precondition(concurrent.alerts == [.approval(tool: "preview_act")])
+        concurrent.send("PostToolUse", id: "C")
+        precondition(concurrent.store.summary.waiting == 1)
+        concurrent.send("PostToolUse", id: "A")
+        precondition(concurrent.store.summary.waiting == 0)
+
+        // The parent finishing does not settle the turn while its child is active.
+        let child = Rig()
+        child.agent = .opencode
+        child.send("session.execution.started", id: nil)
+        child.send("session.created", id: nil, child: "sub")
+        let sub = child.send("permission.asked", tool: "shell", id: nil, child: "sub")!
+        child.send("session.execution.succeeded", id: nil)
+        await sub.value
+        precondition(child.alerts == [.approval(tool: "shell")] && child.finishes == 0)
+        child.send("permission.replied", id: nil, child: "sub")
+        precondition(child.store.summary.waiting == 0)
+
+        let childQuestion = Rig()
+        childQuestion.agent = .claudeCode
+        let parent = childQuestion.send("PermissionRequest", tool: "Bash")!
+        childQuestion.send("PermissionRequest", tool: "AskUserQuestion", child: "sub")
+        await parent.value
+        precondition(childQuestion.alerts == [.question])
+        childQuestion.send("PostToolUse", tool: "Bash")
+        precondition(childQuestion.store.summary.waiting == 1)
+        childQuestion.send("PostToolUse", tool: "AskUserQuestion", child: "sub")
+        precondition(childQuestion.store.summary.waiting == 0)
+
+        let denied = Rig()
+        denied.agent = .claudeCode
+        denied.send("UserPromptSubmit")
+        denied.now.addTimeInterval(20)
+        let refusal = denied.send("PermissionRequest", tool: "Bash")!
+        denied.send("Stop")
+        await refusal.value
+        precondition(denied.alerts.isEmpty && denied.finishes == 0)
+        precondition(denied.store.sessions.values.first?.phase == .idle)
+
+        let answered = Rig()
+        answered.send("UserPromptSubmit")
+        let quick = answered.send("PermissionRequest")!
+        answered.send("PostToolUse")
+        answered.send("Stop")
+        await quick.value
+        precondition(answered.alerts.isEmpty && answered.finishes == 1)
 
         let question = Rig()
         let earlier = question.send("PermissionRequest")!

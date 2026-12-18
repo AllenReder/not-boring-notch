@@ -122,6 +122,11 @@ struct AgentSession: Equatable {
     /// The sub-agent whose permission request or question the session is waiting on, so that its
     /// carrying on can end the wait.
     var waitingSubagent: String?
+    var waitingToolUseID: String?
+
+    func holdsTurnEnd(failed: Bool) -> Bool {
+        !failed && !subagents.isEmpty
+    }
     /// The title of the T3 thread it runs in, once T3 Code has said.
     var threadTitle: String?
     /// How the last turn ended, while the session is idle after it. Nil after an interrupt, and

@@ -49,9 +49,11 @@ enum AgentReducer {
             case .subagentStopped, .turnEnded: s.subagents.remove(subagent)
             default: s.subagents.insert(subagent)
             }
+            if case .toolFinished = envelope.event, !s.acceptsCompletion(envelope) { return (s, effects) }
             if s.waitingSubagent == subagent, before.wait != nil {
                 s.phase = .working(tool: nil)
                 s.waitingSubagent = nil
+                s.waitingToolUseID = nil
                 effects.append(.calmed(s.key))
             }
             return (s, effects)
@@ -61,12 +63,14 @@ enum AgentReducer {
             enterTurn(&s, now: now)
             s.phase = .waiting(newWait)
             s.waitingSubagent = envelope.subagentID
+            s.waitingToolUseID = envelope.toolUseID
             if before.wait != newWait { effects.append(.needsYou(s, newWait)) }
         }
         func work(_ tool: String?) {
             enterTurn(&s, now: now)
             s.phase = .working(tool: tool)
             s.waitingSubagent = nil
+            s.waitingToolUseID = nil
         }
         func calm() {
             if !effects.contains(.calmed(s.key)) { effects.append(.calmed(s.key)) }
@@ -101,10 +105,8 @@ enum AgentReducer {
             // same fact, late.
             if before.wait == nil { wait(newWait) }
 
-        case let .toolFinished(name):
-            // Another tool, run alongside the one waiting for consent, finishing does not end the
-            // wait. Only a wait whose tool is known can tell the two apart.
-            if case let .approval(waitingOn?) = before.wait, let name, name != waitingOn { break }
+        case .toolFinished:
+            guard s.acceptsCompletion(envelope) else { break }
             work(nil)
 
         case .wentIdle:
@@ -118,7 +120,7 @@ enum AgentReducer {
         case let .turnEnded(summary, failed):
             // A turn that failed is over, whatever else is running. Otherwise the turn is not over
             // while a sub-agent is still going.
-            guard failed || s.subagents.isEmpty else {
+            if s.holdsTurnEnd(failed: failed) {
                 s.turnEndHeld = true
                 break
             }
@@ -127,7 +129,7 @@ enum AgentReducer {
             let lastTurn = before == .idle ? s.lastTurn : (failed ? .failed : .finished)
             goIdle(&s)
             s.lastTurn = lastTurn
-            if before.isWorking {
+            if before.isWorking && !envelope.endedDuringApproval {
                 effects.append(.turnFinished(s, summary: summary, failed: failed, duration: duration))
             }
 
@@ -157,10 +159,21 @@ enum AgentReducer {
         s.turnEndHeld = false
         s.subagents = []
         s.waitingSubagent = nil
+        s.waitingToolUseID = nil
     }
 }
 
 private extension AgentSession {
+    func acceptsCompletion(_ envelope: AgentEnvelope) -> Bool {
+        guard let wait = phase.wait else { return true }
+        let name: String?
+        switch wait {
+        case let .approval(tool): name = tool
+        case .question: name = nil
+        }
+        return envelope.finishesTool(subagent: waitingSubagent, id: waitingToolUseID, name: name)
+    }
+
     /// Takes in what the event says about where and who the session is.
     mutating func observe(_ envelope: AgentEnvelope, now: Date) {
         updatedAt = now
