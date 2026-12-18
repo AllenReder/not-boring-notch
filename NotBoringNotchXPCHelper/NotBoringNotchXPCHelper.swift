@@ -149,6 +149,11 @@ class NotBoringNotchXPCHelper: NSObject, NotBoringNotchXPCHelperProtocol {
         reply(T3ThreadTitles.hasPendingRequests(threadID, cli: cli).map { NSNumber(value: $0) })
     }
 
+    @objc func t3CodexHasPendingRequests(_ sessionID: String, turnID: String?, with reply: @escaping (NSNumber?) -> Void) {
+        let pending = T3CodexRequests.hasPendingRequests(sessionID: sessionID, turnID: turnID, home: homeDirectory)
+        reply(pending.map { NSNumber(value: $0) })
+    }
+
     @objc func t3ThreadTitles(_ threadIDs: [String], with reply: @escaping ([String: String]) -> Void) {
         reply(T3ThreadTitles.titles(of: threadIDs, cli: T3ThreadTitles.cli(home: homeDirectory)))
     }

@@ -18,7 +18,7 @@ extension AgentSession {
         case let .t3Code(threadID, environmentID):
             // Without the environment the thread cannot be named, so the app has to do.
             guard let environmentID, let url = Self.t3CodeURL(environmentID: environmentID, threadID: threadID) else {
-                return .app(AgentNotifications.t3CodeBundleID)
+                return .app(AgentHost.t3CodeBundleID)
             }
             return .url(url)
         case let .app(bundleID, _, _):
@@ -40,8 +40,6 @@ extension AgentSession {
 }
 
 enum AgentNotifications {
-    static let t3CodeBundleID = "com.t3tools.t3code"
-
     /// A turn that ran shorter than this goes to the Inbox without a banner: the user was
     /// probably still looking.
     static let shortTurn: TimeInterval = 10

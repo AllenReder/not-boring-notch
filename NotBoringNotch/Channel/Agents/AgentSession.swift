@@ -49,6 +49,8 @@ enum AgentHost: Equatable {
     /// Anything else: a terminal, an editor. `bundleID` is the app that holds it.
     case app(bundleID: String?, termProgram: String?, tmuxPane: String?)
 
+    static let t3CodeBundleID = "com.t3tools.t3code"
+
     /// Where a session runs when nobody has said.
     static let unknown = AgentHost.app(bundleID: nil, termProgram: nil, tmuxPane: nil)
 }

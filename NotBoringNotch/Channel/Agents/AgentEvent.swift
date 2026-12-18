@@ -39,6 +39,7 @@ struct AgentEnvelope: Equatable {
     /// a session already known keeps the host it has.
     let host: AgentHost?
     let pid: Int32?
+    var turnID: String? = nil
     var toolUseID: String? = nil
     /// The turn stopped before the approval gate could present the request.
     var endedDuringApproval = false

@@ -244,8 +244,12 @@ are left out. A post with none of the host headers (`X-Agent-Host-Bundle`, `X-Ag
 - **A turn ends.** A banner titled with the project's name (the last segment of `cwd`), with the
   first line of the agent's last message as its body. A turn shorter than 10 seconds goes to the
   Inbox without a banner. A turn that failed says so.
-- **It needs you.** A permission request or a question raises a time-sensitive banner, which stays
-  until seen and is taken back as soon as the session carries on, ends, or is interrupted.
+- **It needs you.** Questions appear immediately. Approval alerts wait half a second so a tool
+  that finishes quickly can cancel its alert. For Codex in T3 Code, the helper checks for pending
+  requests through the T3 CLI. When a shared Codex server supplies only the T3 app identifier,
+  the helper opens `~/.t3/userdata/statev2.sqlite` read-only and matches the Codex session and
+  turn IDs. It suppresses the alert only when the match is unique and no request is pending.
+  Alerts are time-sensitive and are withdrawn when the session resumes, ends, or is interrupted.
 - **The Inbox.** An *Agents* section at the top lists every session with its name, what it is
   doing, and how long. Its mark breathes while it works, as in the closed notch. Otherwise a dot
   on the mark says how it stands: amber while it waits for you, then green or red once idle, for

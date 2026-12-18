@@ -411,8 +411,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         NotchChannel.shared.t3ThreadTitles = { threadIDs in
             await XPCHelperClient.shared.t3ThreadTitles(threadIDs)
         }
-        NotchChannel.shared.approvals.hasPendingRequests = { threadID in
-            await XPCHelperClient.shared.t3HasPendingRequests(threadID)
+        NotchChannel.shared.approvals.hasPendingRequests = { lookup in
+            await XPCHelperClient.shared.t3HasPendingRequests(lookup)
         }
         NotchChannel.shared.start()
 

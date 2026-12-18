@@ -46,6 +46,7 @@ enum AgentAdapter {
                              cwd: hook.string("cwd"),
                              host: host(from: headers),
                              pid: pid(from: headers),
+                             turnID: hook.string("turn_id"),
                              toolUseID: hook.string("tool_use_id"))
     }
 

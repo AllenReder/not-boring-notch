@@ -133,7 +133,7 @@ struct AgentStore {                       // 和 BannerQueue / NotificationInbox
 
 父会话结束时，仍在运行的子代理可以继续等待审批。审批期间直接收到 Stop 时，沿用等待状态下的处理方式，跳过完成提醒。
 
-T3 Code 里的 Codex 可能在自动批准后继续执行很久。延迟结束后，XPC helper 用 `t3 thread show --json --messages 0` 查询该线程。只有匹配线程的 `pendingRequestCount` 明确为 0 时才忽略审批。查询失败或旧版 CLI 缺少该字段时仍提醒用户。查询过程中已经结束或被替换的请求不再送达。
+T3 Code 里的 Codex 可能在自动批准后继续执行很久。有线程 ID 时，XPC helper 用 `t3 thread show --json --messages 0` 查询 `pendingRequestCount`。共享 Codex app-server 的 hook 可能只带 T3 应用标识。此时 helper 以只读方式打开 `~/.t3/userdata/statev2.sqlite`，用 Codex 的 `session_id` 和可用的 `turn_id` 匹配正在运行的轮次，检查该线程是否有待处理请求。只有唯一匹配且没有待处理请求时才忽略审批。查询失败或数据结构不兼容时仍提醒用户。查询过程中已经结束或被替换的请求不再送达。
 
 ## Reducer 转换表
 
