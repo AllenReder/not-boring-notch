@@ -45,7 +45,8 @@ enum AgentAdapter {
                              event: event,
                              cwd: hook.string("cwd"),
                              host: host(from: headers),
-                             pid: pid(from: headers))
+                             pid: pid(from: headers),
+                             toolUseID: hook.string("tool_use_id"))
     }
 
     /// Header names are case-insensitive, and empty values are read as absent.

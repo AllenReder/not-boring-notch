@@ -39,6 +39,17 @@ struct AgentEnvelope: Equatable {
     /// a session already known keeps the host it has.
     let host: AgentHost?
     let pid: Int32?
+    var toolUseID: String? = nil
+    /// The turn stopped before the approval gate could present the request.
+    var endedDuringApproval = false
+
+    /// A parallel call may even have the same name. Fall back to names for agents without IDs.
+    func finishesTool(subagent: String?, id: String?, name: String?) -> Bool {
+        guard subagentID == subagent, case let .toolFinished(finished) = event else { return false }
+        if let id, let toolUseID { return id == toolUseID }
+        if let name, let finished { return name == finished }
+        return true
+    }
 
     var key: AgentSessionKey {
         AgentSessionKey(agent: agent, sessionID: sessionID)

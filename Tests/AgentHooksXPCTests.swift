@@ -84,6 +84,23 @@ enum AgentHooksXPCTests {
         checkXPC(times.count == 1, "the running pid is answered and the impossible one is not, got \(times)")
         checkXPC(times[NSNumber(value: me)]?.doubleValue == AgentProcess.startTime(of: me), "the start time is the process's own")
 
+        // The XPC reply must distinguish an explicit zero from an unavailable CLI.
+        func pending() -> NSNumber? {
+            call { proxy, reply in proxy.t3HasPendingRequests("th", with: reply) }
+        }
+        checkXPC(pending() == nil, "missing CLI leaves the approval unknown")
+        let cli = T3ThreadTitles.cli(home: home)
+        try FileManager.default.createDirectory(at: cli.deletingLastPathComponent(), withIntermediateDirectories: true)
+        for count in [0, 1] {
+            let body = """
+            #!/bin/sh
+            echo '{"thread":{"threadId":"th","pendingRequestCount":\(count)}}'
+            """
+            try Data(body.utf8).write(to: cli)
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: cli.path)
+            checkXPC(pending()?.boolValue == (count > 0), "the count survives the XPC round trip")
+        }
+
         // Hooks, end to end.
         let script = AgentHookScript.source
         var current = report(call { proxy, reply in proxy.agentHooksStatus(hookScript: script, with: reply) })

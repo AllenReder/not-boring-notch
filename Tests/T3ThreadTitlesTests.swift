@@ -70,6 +70,26 @@ func testAsksTheCLIForEachThread() {
                 "once per thread, and never for an id that is not one")
 }
 
+func testPendingRequests() {
+    let (cli, cleanUp) = fakeCLI("""
+    case "$6" in
+      clear) echo '{"thread":{"threadId":"clear","pendingRequestCount":0}}' ;;
+      waiting) echo '{"thread":{"threadId":"waiting","pendingRequestCount":2}}' ;;
+      old) echo '{"thread":{"threadId":"old","title":"First"}}' ;;
+      wrong) echo '{"thread":{"threadId":"different","pendingRequestCount":0}}' ;;
+      malformed) echo '{"thread":{"threadId":"malformed","pendingRequestCount":false}}' ;;
+      --help) echo '{"thread":{"threadId":"--help","pendingRequestCount":0}}' ;;
+      *) exit 1 ;;
+    esac
+    """)
+    defer { cleanUp() }
+    checkTitles(T3ThreadTitles.hasPendingRequests("clear", cli: cli), false)
+    checkTitles(T3ThreadTitles.hasPendingRequests("waiting", cli: cli), true)
+    for id in ["old", "wrong", "malformed", "--help", "gone"] {
+        checkTitles(T3ThreadTitles.hasPendingRequests(id, cli: cli), nil, "unknown: \(id)")
+    }
+}
+
 func testGivesUpOnACLIThatHangsOrIsMissing() {
     let (cli, cleanUp) = fakeCLI("sleep 30\n")
     defer { cleanUp() }
@@ -86,6 +106,7 @@ enum T3ThreadTitlesTests {
         testReadsTheTitleFromWhatTheCLIPrints()
         testOnlyThreadIDsReachTheCommandLine()
         testAsksTheCLIForEachThread()
+        testPendingRequests()
         testGivesUpOnACLIThatHangsOrIsMissing()
         print("✅ T3ThreadTitlesTests passed")
     }

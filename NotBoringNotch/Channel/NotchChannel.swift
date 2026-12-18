@@ -77,6 +77,7 @@ final class NotchChannel: ObservableObject {
     private var started = false
     /// Runs while there are sessions to watch.
     private var agentSweepTask: Task<Void, Never>?
+    let approvals = AgentApprovalGate()
 
     /// How the notch learns which agent processes still exist: given their pids, the start time of
     /// each one that does. A pid left out has exited.
@@ -163,6 +164,7 @@ final class NotchChannel: ObservableObject {
     /// When the app quits. The files that point clients at the listener go with it, so a hook
     /// finds no notch instead of sending its payload and the token to whatever takes the port next.
     func stop() {
+        approvals.cancelAll()
         server.stop()
         removeDiscoveryFiles()
     }
@@ -198,6 +200,7 @@ final class NotchChannel: ObservableObject {
             dismissTask?.cancel()
             clocked = nil
             seenBannerID = nil
+            approvals.cancelAll()
             agentSweepTask?.cancel()
             agentSweepTask = nil
             withAnimation(.smooth(duration: 0.35)) {
@@ -349,7 +352,13 @@ final class NotchChannel: ObservableObject {
 
     /// A hook from an agent. What it changes about the session is `AgentReducer`'s business; what
     /// the user should hear about it goes through the same pipeline as any notification.
-    func handle(_ envelope: AgentEnvelope, now: Date = Date()) {
+    func handle(_ envelope: AgentEnvelope) {
+        approvals.receive(envelope, session: agents.sessions[envelope.key]) { [weak self] event in
+            self?.applyAgentEvent(event, now: Date())
+        }
+    }
+
+    private func applyAgentEvent(_ envelope: AgentEnvelope, now: Date) {
         let effects = withAnimation(.smooth(duration: 0.35)) {
             agents.apply(envelope, now: now)
         }
@@ -366,6 +375,7 @@ final class NotchChannel: ObservableObject {
         let effects = withAnimation(.smooth(duration: 0.35)) {
             agents.sweep(asked: asked, alive: alive, now: now)
         }
+        for case let .calmed(key) in effects { approvals.cancel(key) }
         carryOut(effects, now: now)
         askThreadTitles(now: now)
     }
