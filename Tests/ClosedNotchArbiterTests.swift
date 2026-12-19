@@ -28,6 +28,7 @@ struct ClosedNotchArbiterTests {
         testAnExpansionKeepsResidentsAway()
         testFullscreenHidesResidents()
         testAgentsWorkingGoAheadOfTheMusic()
+        testHermesSharesTheMusicCover()
         testAgentsWaitingAlwaysGoAheadOfTheMusic()
         testTheMusicComesForwardOnlyForAgentsThatAreWorking()
         testAgentsReplaceTheFaceAndFollowTheSameRulesAsTheMusic()
@@ -129,6 +130,33 @@ struct ClosedNotchArbiterTests {
         silent.faceEnabled = true
         silent.agents = .working
         checkArbiter(resolve(silent), "residents:agents", "agents instead of the face")
+    }
+
+    static func testHermesSharesTheMusicCover() {
+        let bots = AgentSummary(working: 2, kinds: [.hermes], hermesBotIDs: ["atlas", "forge"])
+        let coding = AgentSummary(working: 1, kinds: [.codex])
+        let mixed = AgentSummary(working: 2, kinds: [.codex, .hermes], hermesBotIDs: ["atlas"])
+        var s = playing
+        s.agents = .working
+        let compact = ClosedNotchArbiter.resolve(s)
+        precondition(compact.sharesMusicWithAgents(bots))
+        precondition(!compact.sharesMusicWithAgents(coding))
+        precondition(!compact.sharesMusicWithAgents(mixed))
+
+        s.musicFirst = true
+        let music = ClosedNotchArbiter.resolve(s)
+        precondition(music.sharesMusicWithAgents(bots) && music.sharesMusicWithAgents(coding))
+        s.agents = .waiting
+        let waiting = ClosedNotchArbiter.resolve(s)
+        precondition(waiting.sharesMusicWithAgents(bots) && !waiting.sharesMusicWithAgents(mixed))
+
+        s.musicPresent = false
+        precondition(!ClosedNotchArbiter.resolve(s).sharesMusicWithAgents(bots))
+        s.musicPresent = true
+        s.hideOnClosed = true
+        precondition(!ClosedNotchArbiter.resolve(s).sharesMusicWithAgents(bots))
+        s.banner = banner("done")
+        precondition(!ClosedNotchArbiter.resolve(s).sharesMusicWithAgents(bots))
     }
 
     static func testAgentsWaitingAlwaysGoAheadOfTheMusic() {

@@ -398,7 +398,8 @@ struct ContentView: View {
                             .frame(height: vm.notchHeaderHeight)
                             .opacity(gestureProgress != 0 ? 1.0 - min(abs(gestureProgress) * 0.1, 0.3) : 1.0)
                     } else {
-                        switch closedContent ?? .nothing {
+                        let content = closedContent ?? .nothing
+                        switch content {
                         case .batteryNotice:
                             HStack(spacing: 0) {
                                 HStack {
@@ -436,7 +437,13 @@ struct ContentView: View {
                             MusicLiveActivity(trailingAgents: secondary == .agents ? channel.agents.summary : nil)
                                 .frame(alignment: .center)
                         case .residents(.agents, _):
-                            AgentCompactView(summary: channel.agents.summary)
+                            let summary = channel.agents.summary
+                            AgentCompactView(summary: summary)
+                                .overlay(alignment: .leading) {
+                                    if content.sharesMusicWithAgents(summary) {
+                                        closedAlbumArt(maximum: 20).padding(.leading, 8)
+                                    }
+                                }
                                 .transition(.opacity)
                         case .face:
                             NotchFaceAnimation()
@@ -546,23 +553,22 @@ struct ContentView: View {
         )
     }
 
+    private func closedAlbumArt(maximum: CGFloat = .infinity) -> some View {
+        let side = min(maximum, max(0, vm.effectiveClosedNotchHeight - 12))
+        return Image(nsImage: musicManager.albumArt)
+            .resizable()
+            .clipped()
+            .clipShape(RoundedRectangle(cornerRadius: MusicPlayerImageSizes.cornerRadiusInset.closed))
+            .matchedGeometryEffect(id: "albumArt", in: albumArtNamespace)
+            .frame(width: side, height: side)
+    }
+
     @ViewBuilder
     /// `trailingAgents` takes the right wing instead of the spectrum: the music holds compact, the
     /// agents minimal.
     func MusicLiveActivity(trailingAgents: AgentSummary?) -> some View {
         HStack {
-            Image(nsImage: musicManager.albumArt)
-                .resizable()
-                .clipped()
-                .clipShape(
-                    RoundedRectangle(
-                        cornerRadius: MusicPlayerImageSizes.cornerRadiusInset.closed)
-                )
-                .matchedGeometryEffect(id: "albumArt", in: albumArtNamespace)
-                .frame(
-                    width: max(0, vm.effectiveClosedNotchHeight - 12),
-                    height: max(0, vm.effectiveClosedNotchHeight - 12)
-                )
+            closedAlbumArt()
 
             Rectangle()
                 .fill(.black)
@@ -680,28 +686,28 @@ struct ContentView: View {
         guard vm.notchState == .closed, !coordinator.currentView.usesKeyboard else { return }
         if case let .banner(banner) = closedContent, channel.openHermes(banner) {
             doOpen()
-        } else if case .residents(.agents, _) = closedContent {
+        } else {
+            openAtPointer(tapped: true)
+        }
+    }
+
+    /// Hover and swipe can open the Inbox without taking focus. Only an explicit
+    /// tap on a single Hermes portrait enters the keyboard-driven Chat tab.
+    private func openAtPointer(tapped: Bool = false) {
+        guard !coordinator.currentView.usesKeyboard else { return }
+        let content = closedContent ?? .nothing
+        let split = content.sharesMusicWithAgents(channel.agents.summary)
+        if split, let screen = getScreenFrame(vm.screenUUID), NSEvent.mouseLocation.x < screen.midX {
+            coordinator.currentView = .home
+        } else if tapped && (split || content.residents.first == .agents) {
             let active = channel.agents.ordered.filter { $0.phase != .idle }
             if active.count == 1, let only = active.first, only.agent == .hermes {
                 channel.jump(to: only)
             } else {
                 coordinator.currentView = .inbox
             }
-            doOpen()
-        } else {
-            openAtPointer()
-        }
-    }
-
-    /// Opening the notch where the pointer is — hovering, clicking, swiping down. While the closed
-    /// notch draws the music on the left and the agents on the right, the notch opens on whichever
-    /// the pointer is over.
-    private func openAtPointer() {
-        // A different screen may already be editing a draft in the shared tab.
-        guard !coordinator.currentView.usesKeyboard else { return }
-        if case .residents(.music, .agents) = closedContent,
-           let screen = getScreenFrame(vm.screenUUID) {
-            coordinator.currentView = NSEvent.mouseLocation.x < screen.midX ? .home : .inbox
+        } else if split {
+            coordinator.currentView = .inbox
         }
         doOpen()
     }
