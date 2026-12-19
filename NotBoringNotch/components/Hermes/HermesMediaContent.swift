@@ -9,27 +9,34 @@ extension HermesMediaParts {
     @MainActor
     static func split(_ text: String, item: TranscriptItem, chat: ChatThread) -> (parts: [Self], transcripts: [String: String]) {
         let input = text.replacingOccurrences(of: "\r\n", with: "\n").trimmingCharacters(in: .newlines)
-        let (body, attachments) = AttachmentRef.split(input)
-        var parts = attachments.map { Self.attachment($0.path, image: $0.kind == .image) }
         var transcripts: [String: String] = [:]
-        if case .user = item.content {
-            var caption = body
-            if let ref = attachments.first(where: { VoiceNote.isVoiceNote($0.path) }) {
-                let spoken = VoiceNote.split(body)
-                caption = spoken.text
-                transcripts[ref.path] = spoken.transcript
-            }
-            if !caption.isEmpty { parts.append(.text(caption)) }
-        } else if case .assistant = item.content,
-                  let index = chat.state.items.lastIndex(where: { $0.id == item.id }) {
-            parts += reply(SpokenAudio.delivered(body, in: chat.state.items, replyAt: index))
+        var attachments: [AttachmentRef] = []
+        var outgoing = false
+        var index: Int?
+        switch item.content {
+        case .user: outgoing = true
+        case .assistant: index = chat.state.items.lastIndex { $0.id == item.id }
+        default: break
+        }
+        var body = reply(input, outgoing: outgoing) { source in
+            let (caption, refs) = AttachmentRef.split(source)
+            attachments = refs
+            if let index { return SpokenAudio.delivered(caption, in: chat.state.items, replyAt: index) }
+            return caption
+        }
+        if outgoing, case .text(let caption) = body.first,
+           let ref = attachments.first(where: { VoiceNote.isVoiceNote($0.path) }) {
+            let spoken = VoiceNote.split(caption)
+            transcripts[ref.path] = spoken.transcript
+            body = spoken.text.isEmpty ? [] : [.text(spoken.text)]
+        }
+        let parts = attachments.map { Self.attachment($0.path, image: $0.kind == .image) } + body
+        if let index {
             let paths = parts.compactMap { part -> String? in
                 if case .audio(let path) = part { return path }
                 return nil
             }
             transcripts = SpokenAudio.transcripts(in: chat.state.items, replyAt: index, audioPaths: paths)
-        } else {
-            parts += reply(body)
         }
         return (parts, transcripts)
     }

@@ -100,7 +100,7 @@ private struct HermesSideQuestions: View {
                                 .font(.callout.weight(.medium)).foregroundStyle(.secondary)
                             switch question.answer {
                             case .waiting: HermesWorkingStatus(status: String(localized: "Working…"))
-                            case .answered(let text): HermesMessage.inlineMarkdown(text)
+                            case .answered(let text): HermesMarkdown(source: text)
                             case .failed(let reason):
                                 Label(reason, systemImage: "exclamationmark.circle").foregroundStyle(.orange)
                             @unknown default: Text("Failed").foregroundStyle(.orange)
@@ -133,31 +133,32 @@ private struct HermesHistory: View {
     let bot: HermesKit.Contact
     @State private var following = true
     @State private var position = ScrollPosition(edge: .bottom)
+    @State private var scrolling = false
 
     var body: some View {
         let state = chat.state
         let items = state.items
         ScrollView {
-            VStack(alignment: .leading, spacing: 0) {
-                // Keep history lazy, but measure the growing reply directly so a
-                // large delta can't leave the scroll view with an estimated height.
-                LazyVStack(alignment: .leading, spacing: 0) {
-                    ForEach(items.enumerated(), id: \.element.id) { index, item in
-                        HermesMessage(item: item, previous: index > 0 ? items[index - 1] : nil,
-                                      chat: chat, bot: bot)
-                    }
+            LazyVStack(alignment: .leading, spacing: 0) {
+                ForEach(items.enumerated(), id: \.element.id) { index, item in
+                    HermesMessage(item: item, previous: index > 0 ? items[index - 1] : nil,
+                                  chat: chat, bot: bot)
                 }
                 if !state.draft.isEmpty || state.isRunning {
                     HermesBubble(bot: bot, outgoing: false) {
                         if !state.draft.isEmpty {
-                            // HermesKit announces the first visible word and completion, but
-                            // deliberately skips most deltas. Sample only this visible bubble.
-                            TimelineView(.animation(minimumInterval: 0.08, paused: !state.isRunning)) { _ in
-                                Text(verbatim: chat.state.draft).textSelection(.enabled)
-                            }
+                            // Lazy stacks may reuse the previous reply's measured
+                            // content before the next asynchronous parse finishes.
+                            HermesStreamingMarkdown(chat: chat)
+                                .id(chat.turnsEnded)
                         } else {
                             HermesWorkingStatus(status: state.live.status)
                         }
+                    }
+                    // Lazy history re-estimates its height while a reader scrolls.
+                    // Only growth of the live reply should request a move to the end.
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { previous, current in
+                        if following && !scrolling && current > previous { position.scrollTo(edge: .bottom) }
                     }
                 }
             }
@@ -181,16 +182,21 @@ private struct HermesHistory: View {
         }
         .scrollPosition($position)
         .defaultScrollAnchor(.bottom, for: .initialOffset)
-        .defaultScrollAnchor(following ? .bottom : nil, for: .sizeChanges)
-        .onScrollGeometryChange(for: CGFloat.self) { geometry in
-            geometry.contentSize.height - geometry.containerSize.height
-        } action: { previous, current in
-            if following && current > max(previous, 0) { position.scrollTo(edge: .bottom) }
+        .defaultScrollAnchor(following && !scrolling ? .bottom : nil, for: .sizeChanges)
+        .onScrollPhaseChange { _, phase, context in
+            switch phase {
+            case .tracking, .interacting, .decelerating:
+                scrolling = true
+            case .idle:
+                if scrolling { following = context.geometry.visibleRect.maxY >= context.geometry.contentSize.height - 12 }
+                scrolling = false
+            default: break
+            }
         }
         .onScrollGeometryChange(for: Bool.self) { geometry in
             geometry.visibleRect.maxY >= geometry.contentSize.height - 12
         } action: { _, atEnd in
-            if atEnd || position.isPositionedByUser { following = atEnd }
+            if atEnd || scrolling { following = atEnd }
         }
         .onChange(of: chat.sends) { jumpToLatest() }
         .overlay(alignment: .bottom) {
@@ -209,5 +215,33 @@ private struct HermesHistory: View {
     private func jumpToLatest() {
         following = true
         position.scrollTo(edge: .bottom)
+    }
+}
+
+/// HermesKit announces the first word and completion but skips most delta
+/// notifications. A single visible bubble samples the latest snapshot. Slow
+/// parses coalesce incoming deltas instead of keeping a queue of stale frames.
+private struct HermesStreamingMarkdown: View {
+    let chat: ChatThread
+    @State private var blocks: [HermesMarkdownBlock] = []
+
+    var body: some View {
+        HermesMarkdownBody(blocks: blocks)
+            .task {
+                var last: String?
+                while !Task.isCancelled {
+                    let source = chat.state.draft
+                    if last != source {
+                        let snapshot = await Task.detached(priority: .userInitiated) {
+                            HermesMarkdownBlock.parse(source)
+                        }.value
+                        guard !Task.isCancelled else { return }
+                        last = source
+                        blocks = snapshot
+                    }
+                    guard chat.state.isRunning else { return }
+                    do { try await Task.sleep(for: .milliseconds(80)) } catch { return }
+                }
+            }
     }
 }

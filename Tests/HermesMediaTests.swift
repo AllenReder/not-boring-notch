@@ -21,6 +21,39 @@ enum HermesMediaTests {
                      "![nested](javascript:alert(1))", "No media", "~~~\n![](https://example.com)\n~~~"] {
             precondition(Part.reply(text) == [.text(text)], text)
         }
+        let examples = [
+            "````markdown\n```\nMEDIA:/sample.png\n[[audio_as_voice]]\n```\n````",
+            "~~~~text\n~~~\n![](https://example.com/pic.png)\n~~~~",
+            "```swift\n```not-a-closing-fence\n/tmp/readme.mp3\n`````",
+            "> ```md\n> ![test](x.png)\n> ```",
+            "    MEDIA:/sample.png\n    ![alt](/pic.png)",
+            "\t/tmp/sample.jpg\n\t[[as_document]]",
+            "前缀 ``code ` ![](/inline.png)``", "`/tmp/photo.png`",
+            "`first\nMEDIA: /sample.jpg\nlast`",
+            "| 名称 | 示例 |\n|---|---|\n| 图片 | `![](image.png)` |"
+        ]
+        for text in examples {
+            precondition(Part.reply(text) == [.text(text)], text)
+            precondition(Part.reply(text + "\n\nMEDIA:/real.png") == [.text(text), .image("/real.png")], text)
+        }
+        precondition(Part.reply("```\nMEDIA:/unfinished.png") == [.text("```\nMEDIA:/unfinished.png")])
+        precondition(Part.reply("``![](example.jpg)`` ![real](/pic.jpg)") ==
+            [.text("``![](example.jpg)``"), .image("/pic.jpg")])
+        precondition(Part.reply("MEDIA:/a.jpg\n\n    /sample.png\n\nMEDIA:/real.mp3") ==
+            [.image("/a.jpg"), .text("    /sample.png"), .audio("/real.mp3")])
+        precondition(Part.reply("/btw inspect /tmp/photo.jpg") == [.text("/btw inspect /tmp/photo.jpg")])
+        precondition(Part.reply("/tmp/file with spaces.png") == [.image("/tmp/file with spaces.png")])
+        precondition(Part.reply("\"/tmp/file with spaces.png\"") == [.image("/tmp/file with spaces.png")])
+        precondition(Part.reply("![](//example.com/remote.png)") == [.text("![](//example.com/remote.png)")])
+        let several = "/tmp/`code`.png\n\n`![](/sample.jpg)`"
+        precondition(Part.reply(several) == [.text(several)])
+        let phrase = "`/tmp/tts_20261102_071502_118204.m4a`"
+        let parts = Part.reply(phrase) { source in
+            precondition(!source.contains("tts_"), "Keep speech examples out of delivery detection")
+            return source + "\nMEDIA:/real.m4a"
+        }
+        precondition(parts == [.text(phrase), .audio("/real.m4a")])
+        precondition(Part.reply("MEDIA:/example.png", outgoing: true) == [.text("MEDIA:/example.png")])
         print("Hermes media tests passed")
     }
 }

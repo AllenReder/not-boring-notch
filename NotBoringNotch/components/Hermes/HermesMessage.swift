@@ -1,3 +1,4 @@
+import AppKit
 import HermesKit
 import SwiftUI
 
@@ -162,10 +163,14 @@ struct HermesMessage: View {
                         .foregroundStyle(author.map { HermesAvatar.tint(for: $0) } ?? Color.secondary)
                 }
                 HermesMediaContent(text: text, item: item, chat: chat) { words in
-                    (isMine ? Text(verbatim: words) : Self.inlineMarkdown(words)).textSelection(.enabled)
+                    HermesMarkdown(source: words, outgoing: isMine)
                 }
             }
             .contextMenu {
+                Button("Copy Markdown") {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(text, forType: .string)
+                }
                 Button("Copy to draft") {
                     let store = HermesChatStore.shared
                     if store.thread === chat {
@@ -174,13 +179,5 @@ struct HermesMessage: View {
                 }
             }
         }
-    }
-
-    static func inlineMarkdown(_ text: String) -> Text {
-        if text.utf8.count < 32_768, !text.contains("```"),
-           let styled = try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)) {
-            return Text(styled)
-        }
-        return Text(verbatim: text)
     }
 }

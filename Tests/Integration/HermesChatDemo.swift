@@ -208,7 +208,6 @@ struct HermesChatDemo {
     /// stale bubble on screen is stuck displaying only the first word.
     @MainActor
     private static func checkLiveReplies(in window: NSWindow, host: NSView, chat: ChatThread) async throws {
-        chat.state = ThreadState(history: [], running: false)
         chat.sideQuestions = []
         window.contentView = host
         window.orderFrontRegardless()
@@ -224,10 +223,50 @@ struct HermesChatDemo {
             if let scroll = view as? NSScrollView, scroll.bounds.width >= host.bounds.width - 1 { return [scroll] }
             return view.subviews.flatMap { panels($0) }
         }
+        // Exercise actual wheel gestures with a large, mixed transcript. Lazy history
+        // estimates change as rows scroll in. They must never drag the reader back.
+        try await wait(host) { panels(host).first?.documentView?.bounds.height ?? 0 > 1_000 }
+        guard let long = panels(host).first else { fatalError("Missing history") }
+        func distance() -> CGFloat { long.documentView!.bounds.height - long.documentVisibleRect.maxY }
+        func wheel(_ amount: Int32) async throws {
+            for phase in [1, 2, 4] {
+                let input = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1,
+                                    wheel1: phase == 2 ? amount : 0, wheel2: 0, wheel3: 0)!
+                input.setIntegerValueField(.scrollWheelEventScrollPhase, value: Int64(phase))
+                long.scrollWheel(with: NSEvent(cgEvent: input)!)
+                try await Task.sleep(for: .milliseconds(55))
+            }
+        }
+        event("message.start")
+        event("message.delta", ["text": "## Streaming Markdown"])
+        try await Task.sleep(for: .milliseconds(260))
+        for word in ["Second", "Third"] {
+            let delta = String(repeating: "\n- **" + word + "** \u{2014} 进度", count: 32)
+            event("message.delta", ["text": .string(delta)])
+            try await Task.sleep(for: .milliseconds(350))
+        }
+        for _ in 0..<12 { try await wheel(130) }
+        try await Task.sleep(for: .milliseconds(350))
+        precondition(distance() > 100, "Scrolling up must leave the end of a long streamed reply")
+        event("message.delta", ["text": .string(String(repeating: "\nmore", count: 16))])
+        try await Task.sleep(for: .milliseconds(270))
+        precondition(distance() > 100, "New text must not take over while reading older messages")
+        for _ in 0..<8 { try await wheel(-900) }
+        try await wait(host) { distance() < 12 }
+        precondition(distance() < 12, "User can scroll back to latest")
+        event("message.complete", ["text": "Done", "status": "complete"])
+        chat.state = ThreadState(history: [], running: false)
+        try await wait(host) { (panels(host).first?.documentView?.bounds.height ?? 999) <= 30 }
         event("message.start")
         event("message.delta", ["text": "First"])
-        try await wait(host) { panels(host).first?.documentView?.bounds.height ?? 0 > 30 }
+        // Wait for the first rendered line, not a reused estimate of the long
+        // message above or the empty bubble before asynchronous parsing.
+        try await wait(host) {
+            let height = panels(host).first?.documentView?.bounds.height ?? 0
+            return (50...110).contains(height)
+        }
         guard let transcript = panels(host).first else { fatalError("Missing transcript") }
+        precondition((50...110).contains(transcript.documentView!.bounds.height), "Show just the new reply's first line")
         var text = "First"
         for word in ["Second", "Third"] {
             let previous = transcript.documentView!.bounds.height
@@ -258,7 +297,7 @@ struct HermesChatDemo {
         chat.dismiss(chat.sideQuestions[0])
         try await wait(host) { panels(host).count == 1 }
         precondition(panels(host).count == 1)
-        print("Passed: visible streaming deltas, following the latest word and dismissing /btw answers")
+        print("Passed: streaming Markdown, scrolling through long history, following the latest word and /btw answers")
     }
 
     @MainActor

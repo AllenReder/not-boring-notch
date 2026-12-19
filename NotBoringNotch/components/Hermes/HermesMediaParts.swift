@@ -30,34 +30,86 @@ enum HermesMediaParts: Equatable {
     private static let markdown = try? NSRegularExpression(
         pattern: #"(?<!\\)!\[[^\]\n]*\]\(\s*(<[^>]+>|(?:[^\s()]|\([^()]*\))+)(?:\s+\"[^\"]*\")?\s*\)"#)
 
-    static func reply(_ message: String) -> [Self] {
+    /// Hold literal code aside while both HermesKit and Notch look for deliveries.
+    /// An inline example can contain a full image, a voice path or a MEDIA: line.
+    static func reply(_ message: String, outgoing: Bool = false, prepare: (String) -> String = { $0 }) -> [Self] {
+        func deliveries(_ source: String) -> [Self] {
+            let body = prepare(source)
+            guard !body.isEmpty else { return [] }
+            return outgoing ? [.text(body)] : extract(body)
+        }
+        let source = message.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+        guard source.contains("`") || source.contains("~~~") || source.contains("    ") || source.contains("\t")
+        else { return deliveries(source) }
+        let hasCandidate = source.contains("MEDIA:") || source.contains("![") || source.contains("[[")
+            || source.contains("@image:") || source.contains("@file:") || source.contains("[Image attached at:")
+            || source.contains("tts_") || source.contains("fish-")
+            || source.range(of: #"(?m)^[ \t]*[\x22']?~?/(?!/)"#, options: .regularExpression) != nil
+        guard hasCandidate,
+              let parsed = try? AttributedString(markdown: source, options: .init(appliesSourcePositionAttributes: true))
+        else { return deliveries(source) }
+
+        // Foundation's source positions keep quoted, indented and variable-length fences
+        // consistent with the renderer. An indented block can end at column zero.
+        let lines = source.split(separator: "\n", omittingEmptySubsequences: false)
+        let marker = source.contains("\u{FFFC}") ? UUID().uuidString : "\u{FFFC}"
+        var originals: [String] = []
+        var masked = ""
+        var cursor = source.startIndex
+        for run in parsed.runs {
+            guard let position = run.markdownSourcePosition,
+                  lines.indices.contains(position.startLine - 1),
+                  lines.indices.contains(position.endLine - 1) else { continue }
+            let line = lines[position.startLine - 1]
+            let range: Range<String.Index>
+            if case .codeBlock = run.presentationIntent?.components.first?.kind {
+                let last = max(position.startLine, position.endLine - (position.endColumn == 0 ? 1 : 0))
+                range = line.startIndex..<lines[last - 1].endIndex
+            } else if run.inlinePresentationIntent?.contains(.code) == true,
+                      let span = Range(position, in: source) {
+                // Delivery directives explicitly accept a path wrapped in backticks.
+                let prefix = line.drop(while: \.isWhitespace)
+                if prefix.hasPrefix("MEDIA:") || prefix.hasPrefix("@image:") || prefix.hasPrefix("@file:") { continue }
+                range = span
+            } else {
+                continue
+            }
+            guard range.lowerBound >= cursor else { continue }
+            masked += source[cursor..<range.lowerBound]
+            masked += marker + String(originals.count) + marker
+            originals.append(String(source[range]))
+            cursor = range.upperBound
+        }
+        guard !originals.isEmpty else { return deliveries(source) }
+        masked += source[cursor...]
+        return deliveries(masked).map { part in
+            guard case .text(let words) = part, words.contains(marker) else { return part }
+            // A speech service can remove a whole label, including its code.
+            // Number the slots so any following examples still stay in place.
+            let pieces = words.components(separatedBy: marker).enumerated().map { offset, piece in
+                guard !offset.isMultiple(of: 2), let index = Int(piece), originals.indices.contains(index) else { return piece }
+                return originals[index]
+            }
+            return .text(pieces.joined())
+        }
+    }
+
+    private static func extract(_ message: String) -> [Self] {
         guard message.contains("MEDIA:") || message.contains("![") || message.contains("[[")
                 || message.contains("/") else { return [.text(message)] }
         var parts: [Self] = []
         var pending: [String] = []
-        var fence: String?
         func flush() {
-            let words = pending.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
-            if !words.isEmpty { parts.append(.text(words)) }
+            let words = pending.joined(separator: "\n").trimmingCharacters(in: .newlines)
+            if !words.allSatisfy(\.isWhitespace) { parts.append(.text(words)) }
             pending.removeAll(keepingCapacity: true)
         }
-        let lines = message.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n")
-        for line in lines {
+        for line in message.components(separatedBy: "\n") {
             let trimmed = line.trimmingCharacters(in: .whitespaces)
-            if let active = fence {
-                if trimmed.hasPrefix(active) { fence = nil }
-                pending.append(line)
-                continue
-            }
-            if trimmed.hasPrefix("```") || trimmed.hasPrefix("~~~") {
-                fence = String(trimmed.prefix(3))
-                pending.append(line)
-                continue
-            }
             if trimmed == "[[audio_as_voice]]" || trimmed == "[[as_document]]" { continue }
             let explicit = trimmed.hasPrefix("MEDIA:")
             let path = unquoted(explicit ? String(trimmed.dropFirst(6)) : trimmed)
-            if !path.isEmpty && (explicit || isStandaloneFile(path)) {
+            if !path.isEmpty && (explicit || isStandaloneFile(path, line: trimmed)) {
                 flush()
                 parts.append(attachment(path))
                 continue
@@ -68,15 +120,17 @@ enum HermesMediaParts: Equatable {
             }
             var start = line.startIndex
             for match in markdown.matches(in: line, range: NSRange(line.startIndex..., in: line)) {
-                guard let token = Range(match.range, in: line), let target = Range(match.range(at: 1), in: line),
-                      line[..<token.lowerBound].filter({ $0 == "`" }).count.isMultiple(of: 2)
+                guard let token = Range(match.range, in: line), let target = Range(match.range(at: 1), in: line)
                 else { continue }
                 let raw = String(line[target]).trimmingCharacters(in: CharacterSet(charactersIn: "<>"))
-                guard let url = URL(string: raw), url.scheme == nil || url.isFileURL || webURL(raw) != nil else { continue }
-                pending.append(String(line[start..<token.lowerBound]))
+                guard let url = URL(string: raw), (url.scheme == nil && url.host == nil) || url.isFileURL ||
+                    webURL(raw) != nil else { continue }
+                var words = line[start..<token.lowerBound]
+                while words.last?.isWhitespace == true { words.removeLast() }
+                pending.append(String(words))
                 flush()
                 parts.append(.image(webURL(raw) == nil ? url.path : raw))
-                start = token.upperBound
+                start = line[token.upperBound...].drop(while: \.isWhitespace).startIndex
             }
             pending.append(String(line[start...]))
         }
@@ -92,8 +146,12 @@ enum HermesMediaParts: Equatable {
         return path
     }
 
-    private static func isStandaloneFile(_ path: String) -> Bool {
-        guard path.hasPrefix("/") || path.hasPrefix("~/") else { return false }
+    private static func isStandaloneFile(_ path: String, line: String) -> Bool {
+        guard !line.contains("`"), !path.hasPrefix("//"), path.hasPrefix("/") || path.hasPrefix("~/") else { return false }
+        // Keep slash commands like "/btw inspect /tmp/photo.png" as text. Explicitly
+        // quoted filenames and paths such as "/tmp/my photo.png" can contain spaces.
+        if path == line, let space = path.firstIndex(where: \.isWhitespace),
+           !path[..<space].dropFirst().contains("/") { return false }
         if case .file = attachment(path) { return false }
         return true
     }
