@@ -87,6 +87,17 @@ final class XPCHelperClient: NSObject {
 
     // MARK: - Accessibility
     
+    @MainActor func menuItemEdges(display: CGRect) async -> [CGFloat] {
+        let service = ensureRemoteService()
+        do {
+            return try await service.withContinuation { proxy, continuation in
+                proxy.menuItemEdges(display: display) { values in
+                    continuation.resume(returning: values.map { CGFloat($0.doubleValue) })
+                }
+            }
+        } catch { return [] }
+    }
+
     nonisolated func requestAccessibilityAuthorization() {
         Task {
             let service = await MainActor.run {

@@ -112,7 +112,7 @@ struct WheelPicker: View {
         ZStack {
             Circle()
                 .fill(isToday ? Color.effectiveAccent : .clear)
-                .frame(width: 20, height: 20)
+                .frame(width: 19, height: 19)
                 .overlay(
                     Circle()
                         .stroke(Color.gray.opacity(0.3), lineWidth: 0)
@@ -182,36 +182,43 @@ struct CalendarView: View {
     @EnvironmentObject var vm: NotchViewModel
     @ObservedObject private var calendarManager = CalendarManager.shared
     @State private var selectedDate = Date()
+    @Default(.weekCalendar) private var weekCalendar
 
     var body: some View {
         VStack(spacing: 0) {
             HStack(alignment: .top, spacing: 8) {
-                VStack(alignment: .leading) {
-                    Text(selectedDate.formatted(.dateTime.month(.abbreviated)))
-                        .font(.title3)
-                        .fontWeight(.semibold)
-                        .foregroundColor(.white)
-                    Text(selectedDate.formatted(.dateTime.year()))
-                        .font(.title3)
-                        .fontWeight(.light)
-                        .foregroundColor(Color(white: 0.65))
+                if !weekCalendar {
+                    VStack(alignment: .leading) {
+                        Text(selectedDate.formatted(.dateTime.month(.abbreviated)))
+                            .font(.title3)
+                            .fontWeight(.semibold)
+                            .foregroundColor(.white)
+                        Text(selectedDate.formatted(.dateTime.year()))
+                            .font(.title3)
+                            .fontWeight(.light)
+                            .foregroundColor(Color(white: 0.65))
+                    }
                 }
 
-                WheelPicker(selectedDate: $selectedDate, config: Config())
-                    .mask {
-                        HStack(spacing: 0) {
-                            LinearGradient(
-                                colors: [.clear, .black], startPoint: .leading, endPoint: .trailing
-                            )
-                            .frame(width: 20)
-                            Rectangle()
-                                .fill(.black)
-                            LinearGradient(
-                                colors: [.black, .clear], startPoint: .leading, endPoint: .trailing
-                            )
-                            .frame(width: 20)
+                if weekCalendar {
+                    WeekStrip(date: $selectedDate)
+                } else {
+                    WheelPicker(selectedDate: $selectedDate, config: Config())
+                        .mask {
+                            HStack(spacing: 0) {
+                                LinearGradient(
+                                    colors: [.clear, .black], startPoint: .leading, endPoint: .trailing
+                                )
+                                .frame(width: 20)
+                                Rectangle()
+                                    .fill(.black)
+                                LinearGradient(
+                                    colors: [.black, .clear], startPoint: .leading, endPoint: .trailing
+                                )
+                                .frame(width: 20)
+                            }
                         }
-                    }
+                }
             }
 
             let filteredEvents = EventListView.filteredEvents(
@@ -481,4 +488,54 @@ struct ReminderToggle: View {
         .frame(width: 215, height: 130)
         .background(.black)
         .environmentObject(NotchViewModel())
+}
+
+
+private struct WeekStrip: View {
+    @Binding var date: Date
+    @Default(.weekStart) private var weekStart
+
+    private var calendar: Calendar {
+        var calendar = Calendar.current
+        if weekStart == 1 || weekStart == 2 { calendar.firstWeekday = weekStart }
+        return calendar
+    }
+
+    var body: some View {
+        let start = calendar.dateInterval(of: .weekOfYear, for: date)?.start ?? date
+        HStack(spacing: 0) {
+            arrow(-1)
+            ForEach(0..<7, id: \.self) { offset in
+                let day = calendar.date(byAdding: .day, value: offset, to: start) ?? date
+                let selected = calendar.isDate(day, inSameDayAs: date)
+                Button { date = day } label: {
+                    VStack(spacing: 3) {
+                        Text(day, format: .dateTime.weekday(.narrow)).foregroundStyle(.secondary)
+                        Text(day, format: .dateTime.day())
+                            .foregroundStyle(selected ? Color.black : calendar.isDateInToday(day) ? .effectiveAccent : .white)
+                            .frame(width: 20, height: 20)
+                            .background(selected ? Color.white : .clear, in: Circle())
+                    }
+                    .font(.caption)
+                    .frame(maxWidth: .infinity)
+                    .contentShape(Rectangle())
+                }
+                .accessibilityLabel(day.formatted(date: .complete, time: .omitted))
+            }
+            arrow(1)
+        }
+        .buttonStyle(.plain)
+        .frame(height: 42)
+        .help(date.formatted(.dateTime.year().month().day()))
+    }
+
+    private func arrow(_ offset: Int) -> some View {
+        Button {
+            date = calendar.date(byAdding: .weekOfYear, value: offset, to: date) ?? date
+        } label: {
+            Image(systemName: offset < 0 ? "chevron.left" : "chevron.right")
+                .font(.caption).frame(width: 14, height: 36).contentShape(Rectangle())
+        }
+        .accessibilityLabel(offset < 0 ? Text("Previous week") : Text("Next week"))
+    }
 }

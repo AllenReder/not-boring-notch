@@ -9,6 +9,7 @@ import Cocoa
 import SkyLightWindow
 import Defaults
 import Combine
+import SwiftUI
 
 extension SkyLightOperator {
     func undelegateWindow(_ window: NSWindow) {
@@ -33,7 +34,79 @@ extension SkyLightOperator {
 
 class NotBoringNotchSkyLightWindow: NSPanel {
     private var isSkyLightEnabled: Bool = false
-    
+    private weak var model: NotchViewModel?
+    private var surface: CGSize = .zero
+    private var monitors: [Any] = []
+    private var menuEdges: [CGFloat] = []
+    private var checkingMenu = false
+    private var lastCheck = Date.distantPast
+    private var menuScreen: CGRect?
+
+    func trackSurface(of model: NotchViewModel) {
+        self.model = model
+        model.surfaceChanged = { [weak self] size in
+            self?.surface = size
+            DispatchQueue.main.async { self?.refreshPointer() }
+        }
+        let mask: NSEvent.EventTypeMask = [.mouseMoved, .leftMouseDragged, .leftMouseUp]
+        if let global = NSEvent.addGlobalMonitorForEvents(matching: mask, handler: { [weak self] _ in
+            self?.refreshPointer()
+        }) { monitors.append(global) }
+        if let local = NSEvent.addLocalMonitorForEvents(matching: mask, handler: { [weak self] event in
+            // Deliver the final hover exit before making the panel transparent to clicks.
+            DispatchQueue.main.async { self?.refreshPointer() }
+            return event
+        }) { monitors.append(local) }
+    }
+
+    override func close() {
+        for monitor in monitors { NSEvent.removeMonitor(monitor) }
+        monitors.removeAll()
+        model?.surfaceChanged = nil
+        model?.menuInsets = EdgeInsets()
+        super.close()
+    }
+
+    func refreshPointer() {
+        guard let model, surface.width > 0 else { return }
+        let point = NSEvent.mouseLocation
+        let dragging = NSEvent.pressedMouseButtons & 1 != 0
+        let bounds = CGRect(x: frame.midX - surface.width / 2, y: frame.maxY - surface.height,
+                            width: surface.width, height: surface.height)
+        var visible = bounds
+        if #available(macOS 27, *), model.notchState == .closed, !dragging,
+           bounds.insetBy(dx: -96, dy: -60).contains(point), Defaults[.avoidMenuItems],
+           let screen, let primary = NSScreen.screens.first {
+            let display = CGRect(x: screen.frame.minX, y: primary.frame.maxY - screen.frame.maxY,
+                                 width: screen.frame.width, height: screen.frame.height)
+            if menuScreen != display {
+                menuScreen = display
+                menuEdges = []
+                lastCheck = .distantPast
+            }
+            if !checkingMenu && Date().timeIntervalSince(lastCheck) > 0.8 {
+                checkingMenu = true
+                Task { [weak self] in
+                    let edges = await XPCHelperClient.shared.menuItemEdges(display: display)
+                    guard let self else { return }
+                    self.checkingMenu = false
+                    guard self.menuScreen == display else { return }
+                    self.lastCheck = Date()
+                    self.menuEdges = edges
+                    self.refreshPointer()
+                }
+            }
+            let region = NotchHitRegion(frame: bounds, protectedWidth: screen.safeAreaInsets.top > 0 ? model.closedNotchGap : 36)
+            visible = region.visible(at: point, edges: menuEdges)
+        }
+        let insets = EdgeInsets(top: 0, leading: visible.minX - bounds.minX,
+                                bottom: 0, trailing: bounds.maxX - visible.maxX)
+        if model.menuInsets != insets { model.menuInsets = insets }
+        let ignore = !dragging && model.notchState == .closed
+            && !visible.insetBy(dx: visible == bounds ? -2 : 0, dy: -4).contains(point)
+        if ignoresMouseEvents != ignore { ignoresMouseEvents = ignore }
+    }
+
     override init(
         contentRect: NSRect,
         styleMask: NSWindow.StyleMask,

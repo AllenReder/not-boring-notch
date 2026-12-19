@@ -34,9 +34,12 @@
 		1132E5162E777C140068732D /* YouTubeMusicAuthentication.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1132E5152E777C140068732D /* YouTubeMusicAuthentication.swift */; };
 		1153BD8F2D986B1F00979FB0 /* MediaControllerProtocol.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1153BD8D2D986B1F00979FB0 /* MediaControllerProtocol.swift */; };
 		1153BD912D986DB300979FB0 /* PlaybackState.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1153BD902D986DB300979FB0 /* PlaybackState.swift */; };
+		3AC4E1FB2ED7CCA8F68D8531 /* MediaLineBuffer.swift in Sources */ = {isa = PBXBuildFile; fileRef = EAA88AE4CA16B4BCD809DF07 /* MediaLineBuffer.swift */; };
 		5EE3A0022FA1000000000002 /* TintPipeline.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5EE3A0012FA1000000000001 /* TintPipeline.swift */; };
 		5EE3A0042FA1000000000004 /* TintLegibility.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5EE3A0032FA1000000000003 /* TintLegibility.swift */; };
 		5EE3A0062FA1000000000006 /* EstimatedPosition.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5EE3A0052FA1000000000005 /* EstimatedPosition.swift */; };
+		94E5806DFFC00D5C58DEEF98 /* NotchHitRegion.swift in Sources */ = {isa = PBXBuildFile; fileRef = 20F540DAC984B0D4C947D951 /* NotchHitRegion.swift */; };
+		A0C37827FEC381A8DA4784ED /* ReminderDate.swift in Sources */ = {isa = PBXBuildFile; fileRef = EF91B59FA24ABEFB2B1A74D3 /* ReminderDate.swift */; };
 		5EE3B00E2FB200000000000E /* IntegrationsSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5EE3B00D2FB200000000000D /* IntegrationsSettings.swift */; };
 		1153BD932D986E4300979FB0 /* AppleMusicController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1153BD922D986E4300979FB0 /* AppleMusicController.swift */; };
 		1153BD982D9881F900979FB0 /* AppleScriptHelper.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1153BD972D9881F900979FB0 /* AppleScriptHelper.swift */; };
@@ -116,6 +119,7 @@
 		5917FD112E57891600E87F1C /* MediaKeyInterceptor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5917FD102E57891600E87F1C /* MediaKeyInterceptor.swift */; };
 		5955950D2E900ED800C66711 /* ApplicationRelauncher.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5955950C2E900ED800C66711 /* ApplicationRelauncher.swift */; };
 		59D8C23C2E589FAA00147B33 /* VolumeManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 59D8C23B2E589FAA00147B33 /* VolumeManager.swift */; };
+		D3D2DDDC966005D4C70E99F2 /* AudioRouteManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = B3EA31731F771999CDFC8464 /* AudioRouteManager.swift */; };
 		9A0887322C7A693000C160EA /* TabButton.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9A0887312C7A693000C160EA /* TabButton.swift */; };
 		9A0887352C7AFF8E00C160EA /* TabSelectionView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9A0887342C7AFF8E00C160EA /* TabSelectionView.swift */; };
 		9A987A0D2C73CA66005CA465 /* ShelfView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9A987A032C73CA66005CA465 /* ShelfView.swift */; };
@@ -214,9 +218,12 @@
 		1132E5152E777C140068732D /* YouTubeMusicAuthentication.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = YouTubeMusicAuthentication.swift; sourceTree = "<group>"; };
 		1153BD8D2D986B1F00979FB0 /* MediaControllerProtocol.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MediaControllerProtocol.swift; sourceTree = "<group>"; };
 		1153BD902D986DB300979FB0 /* PlaybackState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlaybackState.swift; sourceTree = "<group>"; };
+		EAA88AE4CA16B4BCD809DF07 /* MediaLineBuffer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MediaLineBuffer.swift; sourceTree = "<group>"; };
 		5EE3A0012FA1000000000001 /* TintPipeline.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TintPipeline.swift; sourceTree = "<group>"; };
 		5EE3A0032FA1000000000003 /* TintLegibility.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TintLegibility.swift; sourceTree = "<group>"; };
 		5EE3A0052FA1000000000005 /* EstimatedPosition.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EstimatedPosition.swift; sourceTree = "<group>"; };
+		20F540DAC984B0D4C947D951 /* NotchHitRegion.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotchHitRegion.swift; sourceTree = "<group>"; };
+		EF91B59FA24ABEFB2B1A74D3 /* ReminderDate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReminderDate.swift; sourceTree = "<group>"; };
 		5EE3B00D2FB200000000000D /* IntegrationsSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IntegrationsSettings.swift; sourceTree = "<group>"; };
 		1153BD922D986E4300979FB0 /* AppleMusicController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppleMusicController.swift; sourceTree = "<group>"; };
 		1153BD972D9881F900979FB0 /* AppleScriptHelper.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppleScriptHelper.swift; sourceTree = "<group>"; };
@@ -297,6 +304,7 @@
 		5917FD102E57891600E87F1C /* MediaKeyInterceptor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MediaKeyInterceptor.swift; sourceTree = "<group>"; };
 		5955950C2E900ED800C66711 /* ApplicationRelauncher.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ApplicationRelauncher.swift; sourceTree = "<group>"; };
 		59D8C23B2E589FAA00147B33 /* VolumeManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VolumeManager.swift; sourceTree = "<group>"; };
+		B3EA31731F771999CDFC8464 /* AudioRouteManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioRouteManager.swift; sourceTree = "<group>"; };
 		9A0887312C7A693000C160EA /* TabButton.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TabButton.swift; sourceTree = "<group>"; };
 		9A0887342C7AFF8E00C160EA /* TabSelectionView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TabSelectionView.swift; sourceTree = "<group>"; };
 		9A987A032C73CA66005CA465 /* ShelfView.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = ShelfView.swift; sourceTree = "<group>"; };
@@ -560,6 +568,7 @@
 				14C08BB52C8DE42D000F8AA0 /* CalendarManager.swift */,
 				B1F0A0012E60000100000001 /* BrightnessManager.swift */,
 				59D8C23B2E589FAA00147B33 /* VolumeManager.swift */,
+				B3EA31731F771999CDFC8464 /* AudioRouteManager.swift */,
 				A11CE00000000000000000A5 /* SystemMetricsMonitor.swift */,
 			);
 			path = managers;
@@ -680,9 +689,12 @@
 				14D570C82C5F38890011E668 /* NotchViewModel.swift */,
 				14D570CA2C5F4B2C0011E668 /* BatteryStatusViewModel.swift */,
 				1153BD902D986DB300979FB0 /* PlaybackState.swift */,
+				EAA88AE4CA16B4BCD809DF07 /* MediaLineBuffer.swift */,
 				5EE3A0012FA1000000000001 /* TintPipeline.swift */,
 				5EE3A0032FA1000000000003 /* TintLegibility.swift */,
 				5EE3A0052FA1000000000005 /* EstimatedPosition.swift */,
+				20F540DAC984B0D4C947D951 /* NotchHitRegion.swift */,
+				EF91B59FA24ABEFB2B1A74D3 /* ReminderDate.swift */,
 				A11CE00000000000000000A3 /* SystemMetrics.swift */,
 			);
 			path = models;
@@ -985,6 +997,7 @@
 				B141C2412CA5F53F00AC8CC8 /* SparkleView.swift in Sources */,
 				116398962DF5D6C00052E6AF /* CalendarServiceProviding.swift in Sources */,
 				59D8C23C2E589FAA00147B33 /* VolumeManager.swift in Sources */,
+				D3D2DDDC966005D4C70E99F2 /* AudioRouteManager.swift in Sources */,
 				1163988D2DF5CAB40052E6AF /* EventModel.swift in Sources */,
 				14D570B92C5E98A20011E668 /* drop.swift in Sources */,
 				11EFCD702E8E92D600D0B974 /* ShelfItemViewModel.swift in Sources */,
@@ -1025,9 +1038,12 @@
 				B172AAC02C95DA0B001623F1 /* InlineHUD.swift in Sources */,
 				B1B112912C6A572100093D8F /* EditPanelView.swift in Sources */,
 				1153BD912D986DB300979FB0 /* PlaybackState.swift in Sources */,
+				3AC4E1FB2ED7CCA8F68D8531 /* MediaLineBuffer.swift in Sources */,
 				5EE3A0022FA1000000000002 /* TintPipeline.swift in Sources */,
 				5EE3A0042FA1000000000004 /* TintLegibility.swift in Sources */,
 				5EE3A0062FA1000000000006 /* EstimatedPosition.swift in Sources */,
+				94E5806DFFC00D5C58DEEF98 /* NotchHitRegion.swift in Sources */,
+				A0C37827FEC381A8DA4784ED /* ReminderDate.swift in Sources */,
 				5EE3B00E2FB200000000000E /* IntegrationsSettings.swift in Sources */,
 				B1A78C822C8BA08100BD51B0 /* FullscreenMediaDetection.swift in Sources */,
 				14D570C92C5F38890011E668 /* NotchViewModel.swift in Sources */,

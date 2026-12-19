@@ -88,20 +88,12 @@ class CalendarService: CalendarServiceProviding {
             
             store.fetchReminders(matching: predicate) { reminders in
                 
-                let filteredReminders = (reminders ?? []).filter { reminder in
-                    // Check if reminder has a due date within our range
-                    guard let dueDate = reminder.dueDateComponents?.date else {
-                        return false
-                    }
-                    
-                    return dueDate >= start && dueDate <= end
+                let eventModels = (reminders ?? []).compactMap { reminder -> EventModel? in
+                    guard let model = EventModel(from: reminder),
+                          model.start >= start, model.start < end else { return nil }
+                    return model
                 }
-                
-                // Convert to EventModel
-                let eventModels = filteredReminders.compactMap { reminder in
-                    EventModel(from: reminder)
-                }
-                
+
                 continuation.resume(returning: eventModels)
             }
         }
@@ -158,7 +150,7 @@ extension EventModel {
     init?(from reminder: EKReminder) {
         guard let calendar = reminder.calendar,
               let dueDateComponents = reminder.dueDateComponents,
-              let date = Calendar.current.date(from: dueDateComponents)
+              let date = dueDateComponents.reminderDate(in: .current, fallbackTimeZone: reminder.timeZone)
         else { return nil }
         
         self.init(
@@ -169,7 +161,7 @@ extension EventModel {
             location: reminder.location,
             notes: reminder.notes,
             url: reminder.url,
-            isAllDay: dueDateComponents.hour == nil,
+            isAllDay: dueDateComponents.isAllDayReminder,
             type: .reminder(completed: reminder.isCompleted),
             calendar: .init(from: calendar),
             participants: [],

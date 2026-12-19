@@ -188,6 +188,10 @@ class MusicManager: ObservableObject {
     // MARK: - Update Methods
     @MainActor
     private func updateFromPlaybackState(_ state: PlaybackState) {
+        var state = state
+        state.duration = EstimatedPosition.validTime(state.duration)
+        state.currentTime = EstimatedPosition.validTime(state.currentTime)
+        if !state.playbackRate.isFinite { state.playbackRate = 1 }
         // Check for playback state changes (playing/paused)
         if state.isPlaying != self.isPlaying {
             NSLog("Playback state changed: \(state.isPlaying ? "Playing" : "Paused")")
@@ -498,8 +502,8 @@ class MusicManager: ObservableObject {
         return result.sorted { $0.0 < $1.0 }
     }
 
-    func lyricLine(at elapsed: Double) -> String {
-        guard !syncedLyrics.isEmpty else { return currentLyrics }
+    func lyricLine(at elapsed: Double) -> (text: String, progress: Double)? {
+        guard let first = syncedLyrics.first, elapsed >= first.time else { return nil }
         // Binary search for last line with time <= elapsed
         var low = 0
         var high = syncedLyrics.count - 1
@@ -513,7 +517,12 @@ class MusicManager: ObservableObject {
                 high = mid - 1
             }
         }
-        return syncedLyrics[idx].text
+        let line = syncedLyrics[idx]
+        let end = idx + 1 < syncedLyrics.count ? syncedLyrics[idx + 1].time : songDuration
+        let duration = max(0.1, end - line.time)
+        let fraction = (elapsed - line.time) / duration
+        // Leave the start and end still. Seeking or pausing follows the playback clock.
+        return (line.text, min(1, max(0, (fraction - 0.12) / 0.72)))
     }
 
     private func triggerFlipAnimation() {

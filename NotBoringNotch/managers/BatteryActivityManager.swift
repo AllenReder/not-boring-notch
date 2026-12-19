@@ -25,6 +25,7 @@ class BatteryActivityManager {
         case batteryLevelChanged(level: Float)
         case lowPowerModeChanged(isEnabled: Bool)
         case isChargingChanged(isCharging: Bool)
+        case detailsChanged(minutes: Int, watts: Int)
         case timeToFullChargeChanged(time: Int)
         case maxCapacityChanged(capacity: Float)
         case error(description: String)
@@ -103,6 +104,10 @@ class BatteryActivityManager {
         let batteryInfo = getBatteryInfo()
         
         // Check for changes
+        if previousBatteryInfo?.minutesRemaining != batteryInfo.minutesRemaining ||
+            previousBatteryInfo?.adapterWatts != batteryInfo.adapterWatts {
+            enqueueNotification(.detailsChanged(minutes: batteryInfo.minutesRemaining, watts: batteryInfo.adapterWatts))
+        }
         if let previousInfo = previousBatteryInfo {
             // Usar la función auxiliar para cada propiedad
             checkAndNotify(
@@ -256,6 +261,11 @@ class BatteryActivityManager {
                 timeToFullCharge: 0
             )
             
+            batteryInfo.minutesRemaining = description[kIOPSTimeToEmptyKey] as? Int ?? 0
+            if batteryInfo.isPluggedIn,
+               let adapter = IOPSCopyExternalPowerAdapterDetails()?.takeRetainedValue() as? [String: Any] {
+                batteryInfo.adapterWatts = adapter[kIOPSPowerAdapterWattsKey as String] as? Int ?? 0
+            }
             // Optional parameters
             if let timeToFullCharge = description[kIOPSTimeToFullChargeKey] as? Int {
                 batteryInfo.timeToFullCharge = timeToFullCharge
@@ -319,4 +329,6 @@ struct BatteryInfo {
     var maxCapacity: Float
     var isInLowPowerMode: Bool
     var timeToFullCharge: Int
+    var minutesRemaining = 0
+    var adapterWatts = 0
 }

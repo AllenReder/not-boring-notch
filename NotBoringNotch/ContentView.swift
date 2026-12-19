@@ -47,6 +47,7 @@ struct ContentView: View {
 
     @Default(.showNotHumanFace) var showNotHumanFace
     @Default(.musicAheadOfAgents) var musicAheadOfAgents
+    @Default(.openSpeed) private var openSpeed
     @Default(.preventAutoClose) var preventAutoClose
 
     // Shared interactive spring for movement/resizing to avoid conflicting animations
@@ -210,8 +211,22 @@ struct ContentView: View {
                         width: vm.notchState == .open ? vm.notchSize.width : nil,
                         height: vm.notchState == .open ? vm.notchSize.height : nil
                     )
+                    .background {
+                        GeometryReader { geo in
+                            Color.clear.onChange(of: geo.size, initial: true) { _, size in
+                                vm.surfaceChanged?(size)
+                            }
+                        }
+                    }
+                    .mask {
+                        Rectangle()
+                            .padding(.vertical, -32)
+                            .padding(.leading, vm.menuInsets.leading == 0 ? -32 : vm.menuInsets.leading)
+                            .padding(.trailing, vm.menuInsets.trailing == 0 ? -32 : vm.menuInsets.trailing)
+                            .animation(.easeOut(duration: 0.12), value: vm.menuInsets)
+                    }
                     .conditionalModifier(true) { view in
-                        let openAnimation = Animation.spring(response: 0.42, dampingFraction: 0.8, blendDuration: 0)
+                        let openAnimation = Animation.spring(response: 0.42 / min(2, max(0.5, openSpeed)), dampingFraction: 0.8, blendDuration: 0)
                         let closeAnimation = Animation.spring(response: 0.45, dampingFraction: 1.0, blendDuration: 0)
                         
                         return view
@@ -223,7 +238,10 @@ struct ContentView: View {
                     }
                     .contentShape(Rectangle())
                     .onHover { hovering in
-                        handleHover(hovering)
+                        handleHover(hovering && vm.menuInsets == EdgeInsets())
+                    }
+                    .onChange(of: vm.menuInsets) { _, insets in
+                        if insets != EdgeInsets() { handleHover(false) }
                     }
                     .onTapGesture {
                         openAtPointer()
@@ -701,7 +719,7 @@ struct ContentView: View {
                 
                 await MainActor.run {
                     guard self.vm.notchState == .closed,
-                          self.isHovering,
+                          self.isHovering, self.vm.menuInsets == EdgeInsets(),
                           !self.coordinator.sneakPeek.show else { return }
                     
                     self.openAtPointer()

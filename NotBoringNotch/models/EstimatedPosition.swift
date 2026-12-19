@@ -28,9 +28,15 @@ struct EstimatedPosition: Equatable {
     /// the current rate, clamped to the track. A paused player has no elapsed time to add, so
     /// the report is the answer.
     func at(_ date: Date) -> Double {
-        guard isPlaying else { return min(elapsedTime, duration) }
+        guard isPlaying else { return Self.validTime(elapsedTime, limit: duration) }
         let estimated = elapsedTime + date.timeIntervalSince(reportedAt) * playbackRate
-        return min(max(0, estimated), duration)
+        return Self.validTime(estimated, limit: duration)
+    }
+
+    static func validTime(_ seconds: Double, limit: Double = Double(Int.max)) -> Double {
+        guard seconds.isFinite, seconds >= 0, seconds < Double(Int.max),
+              limit.isFinite, limit >= 0 else { return 0 }
+        return min(seconds, limit)
     }
 
     /// The position the progress slider displays. While the user drags, and for the Seek
@@ -40,7 +46,7 @@ struct EstimatedPosition: Equatable {
     func displayed(at date: Date, seekTarget: Double, isDragging: Bool, lastSeek: Date) -> Double {
         // A seek target can outlive the track it came from — the slider keeps its value when the
         // next track is shorter — so it is clamped the way the estimate is.
-        let target = min(max(seekTarget, 0), duration)
+        let target = Self.validTime(seekTarget, limit: duration)
         guard !isDragging else { return target }
         guard date.timeIntervalSince(lastSeek) >= Self.seekSettleWindow else { return target }
         return at(date)

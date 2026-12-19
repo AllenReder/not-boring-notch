@@ -112,6 +112,17 @@ extension Defaults.Keys {
     // MARK: General
     static let menubarIcon = Key<Bool>("menubarIcon", default: true)
     static let showOnAllDisplays = Key<Bool>("showOnAllDisplays", default: false)
+    static let followActiveDisplay = Key<Bool>("followActiveDisplay", default: false)
+    static let avoidMenuItems = Key<Bool>("avoidMenuItems", default: false)
+    static let openSpeed = Key<Double>("openSpeed", default: 1)
+    static let showAdapterPower = Key<Bool>("showAdapterPower", default: true)
+    static let weekCalendar = Key<Bool>("weekCalendar", default: false)
+    static let weekStart = Key<Int>("weekStart", default: 0)
+    static let preferredCamera = Key<String>("preferredCamera", default: "")
+    static let mirrorPreview = Key<Bool>("mirrorPreview", default: true)
+    static let showSourceIcon = Key<Bool>("showSourceIcon", default: true)
+    static let swipeTracks = Key<Bool>("swipeTracks", default: false)
+    static let fetchMissingArtwork = Key<Bool>("fetchMissingArtwork", default: false)
     static let automaticallySwitchDisplay = Key<Bool>("automaticallySwitchDisplay", default: true)
 
     // MARK: Behavior

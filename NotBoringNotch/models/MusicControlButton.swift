@@ -14,6 +14,7 @@ enum MusicControlButton: String, CaseIterable, Identifiable, Codable, Defaults.S
     case playPause
     case next
     case repeatMode
+    case output
     case volume
     case favorite
     case goBackward
@@ -27,7 +28,7 @@ enum MusicControlButton: String, CaseIterable, Identifiable, Codable, Defaults.S
         .previous,
         .playPause,
         .next,
-        .none
+        .output
     ]
 
     static let minSlotCount: Int = 3
@@ -41,6 +42,7 @@ enum MusicControlButton: String, CaseIterable, Identifiable, Codable, Defaults.S
         .repeatMode,
         .favorite,
         .volume,
+        .output,
         .goBackward,
         .goForward
     ]
@@ -57,6 +59,8 @@ enum MusicControlButton: String, CaseIterable, Identifiable, Codable, Defaults.S
             return "Next"
         case .repeatMode:
             return "Repeat"
+        case .output:
+            return "Audio output"
         case .volume:
             return "Volume"
         case .favorite:
@@ -82,6 +86,8 @@ enum MusicControlButton: String, CaseIterable, Identifiable, Codable, Defaults.S
             return "forward.fill"
         case .repeatMode:
             return "repeat"
+        case .output:
+            return "airplayaudio"
         case .volume:
             return "speaker.wave.2.fill"
         case .favorite:

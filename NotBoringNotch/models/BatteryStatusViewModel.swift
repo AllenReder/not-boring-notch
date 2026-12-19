@@ -14,6 +14,8 @@ class BatteryStatusViewModel: ObservableObject {
     @Published private(set) var isCharging: Bool = false
     @Published private(set) var isInLowPowerMode: Bool = false
     @Published private(set) var timeToFullCharge: Int = 0
+    @Published private(set) var minutesRemaining = 0
+    @Published private(set) var adapterWatts = 0
     @Published private(set) var statusText: String = ""
 
     private let managerBattery = BatteryActivityManager.shared
@@ -81,6 +83,10 @@ class BatteryStatusViewModel: ObservableObject {
                     : (self.levelBattery < self.maxCapacity ? "Not charging" : "Full charge")
             }
 
+        case .detailsChanged(let minutes, let watts):
+            minutesRemaining = minutes
+            adapterWatts = watts
+
         case .timeToFullChargeChanged(let time):
             print("🕒 Time to full charge: \(time) minutes")
             withAnimation {
@@ -107,6 +113,8 @@ class BatteryStatusViewModel: ObservableObject {
             self.isCharging = batteryInfo.isCharging
             self.isInLowPowerMode = batteryInfo.isInLowPowerMode
             self.timeToFullCharge = batteryInfo.timeToFullCharge
+            minutesRemaining = batteryInfo.minutesRemaining
+            adapterWatts = batteryInfo.adapterWatts
             self.maxCapacity = batteryInfo.maxCapacity
             self.statusText = batteryInfo.isPluggedIn ? "Plugged In" : "Unplugged"
         }

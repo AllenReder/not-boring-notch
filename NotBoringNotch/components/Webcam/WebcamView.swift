@@ -11,6 +11,7 @@ import SwiftUI
 
 struct CameraPreviewView: View {
     @EnvironmentObject var vm: NotchViewModel
+    @Default(.mirrorPreview) private var mirrorPreview
     @ObservedObject var webcamManager: WebcamManager
     
     // Track if authorization request is in progress to avoid multiple requests
@@ -25,7 +26,7 @@ struct CameraPreviewView: View {
             ZStack {
                 if let previewLayer = webcamManager.previewLayer {
                     CameraPreviewLayerView(previewLayer: previewLayer)
-                        .scaleEffect(x: -1, y: 1)
+                        .scaleEffect(x: mirrorPreview ? -1 : 1, y: 1)
                         .clipShape(RoundedRectangle(cornerRadius: Defaults[.mirrorShape] == .rectangle ? !Defaults[.cornerRadiusScaling] ? MusicPlayerImageSizes.cornerRadiusInset.closed : MusicPlayerImageSizes.cornerRadiusInset.opened : 100))
                         .frame(width: geometry.size.width, height: geometry.size.width)
                         .opacity(webcamManager.isSessionRunning ? 1 : 0)
@@ -112,6 +113,7 @@ struct CameraPreviewLayerView: NSViewRepresentable {
     func updateNSView(_ nsView: NSView, context: Context) {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
+        if nsView.layer !== previewLayer { nsView.layer = previewLayer }
         previewLayer.frame = nsView.bounds
         CATransaction.commit()
     }

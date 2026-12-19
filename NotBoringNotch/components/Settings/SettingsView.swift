@@ -13,57 +13,108 @@ import LaunchAtLogin
 import SwiftUI
 import SwiftUIIntrospect
 
+extension Notification.Name {
+    static let showCameraSettings = Notification.Name("showCameraSettings")
+}
+
 struct SettingsView: View {
+    @State private var query = ""
+    private struct Page: Identifiable {
+        let id: String
+        let title: String
+        let icon: String
+        let terms: [String]
+
+        func matches(_ text: String) -> [String] {
+            let search = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if search.isEmpty { return [title] }
+            return ([title] + terms).filter {
+                $0.localizedStandardContains(search) ||
+                    NSLocalizedString($0, comment: "").localizedStandardContains(search)
+            }
+        }
+    }
+
+    private static let pages = [
+        Page(id: "General", title: "General", icon: "gear", terms: [
+            "Language", "Launch at login", "Show menu bar icon", "Show on all displays",
+            "Follow active display", "Make room for menu bar items", "Preferred display",
+            "Automatically switch displays", "Notch height on notch displays", "Enable gestures",
+            "Change media with horizontal gestures", "Opening speed", "Hover delay",
+            "Open notch on hover", "Enable haptic feedback", "Remember last tab",
+        ]),
+        Page(id: "Appearance", title: "Appearance", icon: "eye", terms: [
+            "Enable Liquid Glass", "Show settings icon in notch", "Custom music live activity animation",
+            "Enable notch mirror", "Camera", "Mirror camera preview", "Mirror shape",
+            "Show cool face animation while inactive",
+        ]),
+        Page(id: "Media", title: "Media", icon: "play.laptopcomputer", terms: [
+            "Music Source", "Show music live activity", "Show app icon on artwork",
+            "Show sneak peek on playback changes", "Find missing artwork on Apple Music",
+            "Show lyrics below artist name", "Audio output", "Volume",
+        ]),
+        Page(id: "Calendar", title: "Calendar", icon: "calendar", terms: [
+            "Show calendar", "Hide completed reminders", "Hide all-day events", "Show one week at a time",
+            "Week starts on",
+        ]),
+        Page(id: "HUD", title: "HUDs", icon: "dial.medium.fill", terms: [
+            "Replace system HUD", "HUD style", "Show HUD in open notch", "Volume", "Brightness",
+        ]),
+        Page(id: "Battery", title: "Battery", icon: "battery.100.bolt", terms: [
+            "Show battery indicator", "Show power status notifications", "Show power adapter wattage",
+            "Show battery percentage", "Show power status icons",
+        ]),
+        Page(id: "Shortcuts", title: "Shortcuts", icon: "keyboard", terms: [
+            "Keyboard shortcuts",
+        ]),
+        Page(id: "Integrations", title: "Notifications", icon: "bell.badge", terms: [
+            "Inbox", "Claude Code", "Codex", "OpenCode", "pi", "Notch Channel", "Agents",
+        ]),
+        Page(id: "Shelf", title: "Shelf", icon: "books.vertical", terms: [
+            "Enable shelf", "Open shelf by default if items are present",
+            "Remove from shelf after dragging", "Quick Share",
+        ]),
+        Page(id: "Launcher", title: "Launcher", icon: "magnifyingglass", terms: [
+            "Applications", "Keyboard shortcuts",
+        ]),
+        Page(id: "Performance", title: "Performance", icon: "speedometer", terms: [
+            "Stats", "CPU", "GPU", "Memory", "Network", "Disk", "Temperature",
+        ]),
+        Page(id: "Advanced", title: "Advanced", icon: "gearshape.2", terms: [
+            "Show notch on lock screen", "Hide from screen recording", "Accent color",
+        ]),
+        Page(id: "About", title: "About", icon: "info.circle", terms: [
+            "Version", "Check for Updates",
+        ]),
+    ]
+
     @State private var selectedTab = "General"
     @State private var accentColorUpdateTrigger = UUID()
 
     var body: some View {
         NavigationSplitView {
             List(selection: $selectedTab) {
-                NavigationLink(value: "General") {
-                    Label("General", systemImage: "gear")
+                ForEach(Self.pages) { page in
+                    let matches = page.matches(query)
+                    if query.isEmpty || !matches.isEmpty {
+                        NavigationLink(value: page.id) {
+                            Label {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(LocalizedStringKey(page.title))
+                                    if !query.isEmpty, let term = matches.first, term != page.title {
+                                        Text(LocalizedStringKey(term))
+                                            .font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                                    }
+                                }
+                            } icon: { Image(systemName: page.icon) }
+                        }
+                    }
                 }
-                NavigationLink(value: "Appearance") {
-                    Label("Appearance", systemImage: "eye")
-                }
-                NavigationLink(value: "Media") {
-                    Label("Media", systemImage: "play.laptopcomputer")
-                }
-                NavigationLink(value: "Calendar") {
-                    Label("Calendar", systemImage: "calendar")
-                }
-                NavigationLink(value: "HUD") {
-                    Label("HUDs", systemImage: "dial.medium.fill")
-                }
-                NavigationLink(value: "Battery") {
-                    Label("Battery", systemImage: "battery.100.bolt")
-                }
-//                NavigationLink(value: "Downloads") {
-//                    Label("Downloads", systemImage: "square.and.arrow.down")
-//                }
-                NavigationLink(value: "Shortcuts") {
-                    Label("Shortcuts", systemImage: "keyboard")
-                }
-                // NavigationLink(value: "Extensions") {
-                //     Label("Extensions", systemImage: "puzzlepiece.extension")
-                // }
-                NavigationLink(value: "Integrations") {
-                    Label("Notifications", systemImage: "bell.badge")
-                }
-                NavigationLink(value: "Shelf") {
-                    Label("Shelf", systemImage: "books.vertical")
-                }
-                NavigationLink(value: "Launcher") {
-                    Label("Launcher", systemImage: "magnifyingglass")
-                }
-                NavigationLink(value: "Performance") {
-                    Label("Performance", systemImage: "speedometer")
-                }
-                NavigationLink(value: "Advanced") {
-                    Label("Advanced", systemImage: "gearshape.2")
-                }
-                NavigationLink(value: "About") {
-                    Label("About", systemImage: "info.circle")
+            }
+            .searchable(text: $query, placement: .sidebar, prompt: "Search settings")
+            .overlay {
+                if !query.isEmpty && Self.pages.allSatisfy({ $0.matches(query).isEmpty }) {
+                    Text("No matching settings").foregroundStyle(.secondary)
                 }
             }
             .listStyle(SidebarListStyle())
@@ -71,38 +122,44 @@ struct SettingsView: View {
             .toolbar(removing: .sidebarToggle)
             .navigationSplitViewColumnWidth(200)
         } detail: {
-            Group {
-                switch selectedTab {
-                case "General":
-                    GeneralSettings()
-                case "Appearance":
-                    Appearance()
-                case "Media":
-                    Media()
-                case "Calendar":
-                    CalendarSettings()
-                case "HUD":
-                    HUD()
-                case "Battery":
-                    Charge()
-                case "Shortcuts":
-                    Shortcuts()
-                case "Integrations":
-                    IntegrationsSettings()
-                case "Shelf":
-                    Shelf()
-                case "Launcher":
-                    LauncherSettings()
-                case "Performance":
-                    PerformanceSettings()
-                case "Extensions":
-                    GeneralSettings()
-                case "Advanced":
-                    Advanced()
-                case "About":
-                    About()
-                default:
-                    GeneralSettings()
+            ScrollViewReader { proxy in
+                Group {
+                    switch selectedTab {
+                    case "General":
+                        GeneralSettings()
+                    case "Appearance":
+                        Appearance()
+                    case "Media":
+                        Media()
+                    case "Calendar":
+                        CalendarSettings()
+                    case "HUD":
+                        HUD()
+                    case "Battery":
+                        Charge()
+                    case "Shortcuts":
+                        Shortcuts()
+                    case "Integrations":
+                        IntegrationsSettings()
+                    case "Shelf":
+                        Shelf()
+                    case "Launcher":
+                        LauncherSettings()
+                    case "Performance":
+                        PerformanceSettings()
+                    case "Extensions":
+                        GeneralSettings()
+                    case "Advanced":
+                        Advanced()
+                    case "About":
+                        About()
+                    default:
+                        GeneralSettings()
+                    }
+                }
+                .onChange(of: [selectedTab, query]) {
+                    guard !query.isEmpty, let term = Self.pages.first(where: { $0.id == selectedTab })?.matches(query).first else { return }
+                    DispatchQueue.main.async { proxy.scrollTo(term, anchor: .center) }
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -121,8 +178,48 @@ struct SettingsView: View {
         .background(Color(NSColor.windowBackgroundColor))
         .tint(.effectiveAccent)
         .id(accentColorUpdateTrigger)
+        .onReceive(NotificationCenter.default.publisher(for: .showCameraSettings)) { _ in
+            selectedTab = "Appearance"
+            query = String(localized: "Camera")
+        }
         .onReceive(NotificationCenter.default.publisher(for: NSNotification.Name("AccentColorChanged"))) { _ in
             accentColorUpdateTrigger = UUID()
+        }
+    }
+}
+
+private struct AppLanguagePicker: View {
+    @State private var pending: String?
+    private var languages: [String] {
+        Bundle.main.localizations.filter { $0 != "Base" }.sorted()
+    }
+
+    private var current: String {
+        guard let id = Bundle.main.bundleIdentifier,
+              let values = UserDefaults.standard.persistentDomain(forName: id)?["AppleLanguages"] as? [String],
+              let first = values.first, languages.contains(first) else { return "" }
+        return first
+    }
+
+    var body: some View {
+        Picker("Language", selection: Binding(get: { current }, set: { if $0 != current { pending = $0 } })) {
+            Text("System default").tag("")
+            ForEach(languages, id: \.self) { language in
+                Text(Locale(identifier: language).localizedString(forIdentifier: language) ?? language)
+                    .tag(language)
+            }
+        }
+        .alert("Restart to change language?", isPresented: Binding(
+            get: { pending != nil }, set: { if !$0 { pending = nil } }
+        ), presenting: pending) { language in
+            Button("Cancel", role: .cancel) {}
+            Button("Restart") {
+                let defaults = UserDefaults.standard
+                if language.isEmpty { defaults.removeObject(forKey: "AppleLanguages") }
+                else { defaults.set([language], forKey: "AppleLanguages") }
+                defaults.set(true, forKey: "reopenLanguageSettings")
+                ApplicationRelauncher.restart()
+            }
         }
     }
 }
@@ -144,6 +241,10 @@ struct GeneralSettings: View {
     @Default(.notchHeight) var notchHeight
     @Default(.notchHeightMode) var notchHeightMode
     @Default(.showOnAllDisplays) var showOnAllDisplays
+    @State private var menuAccess = false
+    @Default(.avoidMenuItems) private var avoidMenuItems
+    @Default(.followActiveDisplay) private var followActiveDisplay
+    @Default(.openSpeed) private var openSpeed
     @Default(.automaticallySwitchDisplay) var automaticallySwitchDisplay
     @Default(.enableGestures) var enableGestures
     @Default(.openNotchOnHover) var openNotchOnHover
@@ -152,6 +253,7 @@ struct GeneralSettings: View {
     var body: some View {
         Form {
             Section {
+                AppLanguagePicker().id("Language")
                 Toggle(isOn: Binding(
                     get: { Defaults[.menubarIcon] },
                     set: { Defaults[.menubarIcon] = $0 }
@@ -169,19 +271,26 @@ struct GeneralSettings: View {
                     NotificationCenter.default.post(
                         name: Notification.Name.showOnAllDisplaysChanged, object: nil)
                 }
+                Defaults.Toggle(key: .followActiveDisplay) {
+                    Text("Follow active display")
+                }.id("Follow active display")
+                .disabled(showOnAllDisplays)
+                .onChange(of: followActiveDisplay) {
+                    NotificationCenter.default.post(name: .selectedScreenChanged, object: nil)
+                }
                 Picker("Preferred display", selection: $coordinator.preferredScreenUUID) {
                     ForEach(screens, id: \.uuid) { screen in
                         Text(screen.name).tag(screen.uuid as String?)
                     }
-                }
+                }.id("Preferred display")
                 .onChange(of: NSScreen.screens) {
                     screens = NSScreen.screens.compactMap { screen in
                         guard let uuid = screen.displayUUID else { return nil }
                         return (uuid, screen.localizedName)
                     }
                 }
-                .disabled(showOnAllDisplays)
-                
+                .disabled(showOnAllDisplays || followActiveDisplay)
+
                 Defaults.Toggle(key: .automaticallySwitchDisplay) {
                     Text("Automatically switch displays")
                 }
@@ -189,7 +298,24 @@ struct GeneralSettings: View {
                         NotificationCenter.default.post(
                             name: Notification.Name.automaticallySwitchDisplayChanged, object: nil)
                     }
-                    .disabled(showOnAllDisplays)
+                    .disabled(showOnAllDisplays || followActiveDisplay)
+                if #available(macOS 27, *) {
+                    Toggle("Make room for menu bar items", isOn: $avoidMenuItems)
+                        .onChange(of: avoidMenuItems) { _, enabled in
+                            if enabled {
+                                Task { menuAccess = await XPCHelperClient.shared.ensureAccessibilityAuthorization(promptIfNeeded: true) }
+                            }
+                        }
+                    if avoidMenuItems && !menuAccess {
+                        Text("Accessibility permission is needed to detect menu bar items.")
+                            .foregroundStyle(.secondary)
+                        Button("Open Accessibility Settings") {
+                            if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
+                                NSWorkspace.shared.open(url)
+                            }
+                        }
+                    }
+                }
             } header: {
                 Text("System features")
             }
@@ -273,6 +399,12 @@ struct GeneralSettings: View {
         }
         .accentColor(.effectiveAccent)
         .navigationTitle("General")
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            if avoidMenuItems { Task { menuAccess = await XPCHelperClient.shared.isAccessibilityAuthorized() } }
+        }
+        .task {
+            if avoidMenuItems { menuAccess = await XPCHelperClient.shared.isAccessibilityAuthorized() }
+        }
         .onChange(of: openNotchOnHover) {
             if !openNotchOnHover {
                 enableGestures = true
@@ -285,11 +417,10 @@ struct GeneralSettings: View {
         Section {
             Defaults.Toggle(key: .enableGestures) {
                 Text("Enable gestures")
-            }
+            }.id("Enable gestures")
                 .disabled(!openNotchOnHover)
             if enableGestures {
-                Toggle("Change media with horizontal gestures", isOn: .constant(false))
-                    .disabled(true)
+                Defaults.Toggle(key: .swipeTracks) { Text("Change media with horizontal gestures") }.id("Change media with horizontal gestures")
                 Defaults.Toggle(key: .closeGestureEnabled) {
                     Text("Close gesture")
                 }
@@ -323,9 +454,15 @@ struct GeneralSettings: View {
     @ViewBuilder
     func NotchBehaviour() -> some View {
         Section {
+            HStack {
+                Text("Opening speed")
+                Slider(value: $openSpeed, in: 0.5...2, step: 0.1)
+                Text(openSpeed.formatted(.number.precision(.fractionLength(1))) + "×")
+                    .monospacedDigit()
+            }.id("Opening speed")
             Defaults.Toggle(key: .openNotchOnHover) {
                 Text("Open notch on hover")
-            }
+            }.id("Open notch on hover")
             Defaults.Toggle(key: .enableHaptics) {
                     Text("Enable haptic feedback")
             }
@@ -364,6 +501,9 @@ struct Charge: View {
                 Text("General")
             }
             Section {
+                Defaults.Toggle(key: .showAdapterPower) {
+                    Text("Show power adapter wattage")
+                }.id("Show power adapter wattage")
                 Defaults.Toggle(key: .showBatteryPercentage) {
                     Text("Show battery percentage")
                 }
@@ -680,6 +820,7 @@ struct HUD: View {
 }
 
 struct Media: View {
+    @Default(.fetchMissingArtwork) private var fetchMissingArtwork
     @Default(.waitInterval) var waitInterval
     @Default(.mediaController) var mediaController
     @ObservedObject var coordinator = NotchViewCoordinator.shared
@@ -732,6 +873,16 @@ struct Media: View {
                     "Show music live activity",
                     isOn: $coordinator.musicLiveActivityEnabled.animation()
                 )
+                Defaults.Toggle(key: .showSourceIcon) { Text("Show app icon on artwork") }.id("Show app icon on artwork")
+                if mediaController == .appleMusic {
+                    Defaults.Toggle(key: .fetchMissingArtwork) {
+                        Text("Find missing artwork on Apple Music")
+                    }
+                    .id("Find missing artwork on Apple Music")
+                    .onChange(of: fetchMissingArtwork) { MusicManager.shared.forceUpdate() }
+                    Text("Sends the artist and album or track title to Apple when artwork is missing.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
                 Toggle("Show sneak peek on playback changes", isOn: $enableSneakPeek)
                 Picker("Sneak Peek Style", selection: $sneakPeekStyles) {
                     ForEach(SneakPeekStyle.allCases) { style in
@@ -766,13 +917,13 @@ struct Media: View {
             }
             
             Section {
-                MusicSlotConfigurationView()
+                MusicSlotConfigurationView().id("Audio output")
                 Defaults.Toggle(key: .enableLyrics) {
                     HStack {
                         Text("Show lyrics below artist name")
                         customBadge(text: "Beta")
                     }
-                }
+                }.id("Show lyrics below artist name")
             } header: {
                 Text("Media controls")
             }  footer: {
@@ -797,6 +948,8 @@ struct Media: View {
 
 struct CalendarSettings: View {
     @ObservedObject private var calendarManager = CalendarManager.shared
+    @Default(.weekCalendar) private var weekCalendar
+    @Default(.weekStart) private var weekStart
     @Default(.showCalendar) var showCalendar: Bool
     @Default(.hideCompletedReminders) var hideCompletedReminders
     @Default(.hideAllDayEvents) var hideAllDayEvents
@@ -804,6 +957,14 @@ struct CalendarSettings: View {
 
     var body: some View {
         Form {
+            Toggle("Show one week at a time", isOn: $weekCalendar)
+            if weekCalendar {
+                Picker("Week starts on", selection: $weekStart) {
+                    Text("System default").tag(0)
+                    Text("Sunday").tag(1)
+                    Text("Monday").tag(2)
+                }
+            }
             Defaults.Toggle(key: .showCalendar) {
                 Text("Show calendar")
             }
@@ -1253,6 +1414,8 @@ struct Shelf: View {
 //}
 
 struct Appearance: View {
+    @ObservedObject private var camera = WebcamManager.shared
+    @Default(.preferredCamera) private var preferredCamera
     @ObservedObject var coordinator = NotchViewCoordinator.shared
     @Default(.mirrorShape) var mirrorShape
     @Default(.sliderColor) var sliderColor
@@ -1645,14 +1808,25 @@ struct Appearance: View {
             Section {
                 Defaults.Toggle(key: .showMirror) {
                     Text("Enable notch mirror")
-                }
-                    .disabled(!checkVideoInput())
+                }.id("Enable notch mirror")
+                    .disabled(!camera.cameraAvailable && !Defaults[.showMirror])
+                Picker("Camera", selection: $preferredCamera) {
+                    Text("Automatic").tag("")
+                    ForEach(camera.cameras) { device in
+                        Text(device.name).tag(device.id)
+                    }
+                    if !preferredCamera.isEmpty && !camera.cameras.contains(where: { $0.id == preferredCamera }) {
+                        Text("Camera disconnected").tag(preferredCamera)
+                    }
+                }.id("Camera")
+                .onChange(of: preferredCamera) { camera.checkCameraAvailability() }
+                Defaults.Toggle(key: .mirrorPreview) { Text("Mirror camera preview") }.id("Mirror camera preview")
                 Picker("Mirror shape", selection: $mirrorShape) {
                     Text("Circle")
                         .tag(MirrorShapeEnum.circle)
                     Text("Square")
                         .tag(MirrorShapeEnum.rectangle)
-                }
+                }.id("Mirror shape")
                 Defaults.Toggle(key: .showNotHumanFace) {
                     Text("Show cool face animation while inactive")
                 }
@@ -1666,13 +1840,7 @@ struct Appearance: View {
         .navigationTitle("Appearance")
     }
 
-    func checkVideoInput() -> Bool {
-        if AVCaptureDevice.default(for: .video) != nil {
-            return true
-        }
 
-        return false
-    }
 }
 
 struct Advanced: View {
@@ -1886,7 +2054,7 @@ struct Advanced: View {
                 }
                 Defaults.Toggle(key: .showOnLockScreen) {
                     Text("Show notch on lock screen")
-                }
+                }.id("Show notch on lock screen")
                 Defaults.Toggle(key: .hideFromScreenRecording) {
                     Text("Hide from screen recording")
                 }
