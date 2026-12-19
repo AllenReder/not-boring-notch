@@ -215,7 +215,7 @@ struct HermesComposer: View {
             store.send(chat)
         } else {
             stopPreview()
-            Task { await files.send(chat: chat, audioOnly: audioOnly) }
+            files.send(chat: chat, audioOnly: audioOnly, store: store)
         }
     }
 

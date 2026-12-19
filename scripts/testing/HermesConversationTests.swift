@@ -9,6 +9,7 @@ private final class EchoGateway {
     private var tasks: [Task<Void, Never>] = []
     private var sequence = 0
     private let session: JSONValue = "local-test-chat"
+    private(set) var firstClientSessions: JSONValue?
 
     func stop() {
         tasks.forEach { $0.cancel() }
@@ -28,8 +29,10 @@ private final class EchoGateway {
         socket.deliver(#"{"jsonrpc":"2.0","method":"event","params":{"type":"gateway.ready","payload":{"session_authority":true}}}"#)
         model.link = .online(try await channel.waitUntilReady().dialect)
         model.channel = channel
+        model.reportsActivity = true
         model.session = .signedIn(testGateway)
-        model.contacts = [Contact(id: "scout", name: "Scout", chatID: session.stringValue)]
+        // The first client has no saved chat ID until the initial attachment completes.
+        model.contacts = [Contact(id: "scout", name: "Scout", chatID: sockets.count == 1 ? nil : session.stringValue)]
         tasks.append(Task { for await event in channel.events { model.route(event) } })
         tasks.append(Task {
             var seen = 0
@@ -51,6 +54,13 @@ private final class EchoGateway {
             deliver(["jsonrpc": "2.0", "id": frame["id"] ?? .null, "result": result], to: socket)
         }
         switch method {
+        case "session.list":
+            reply(["sessions": []])
+        case "session.create":
+            reply(["session_id": session])
+        case "client.activity":
+            if socket === sockets.first { firstClientSessions = frame["params"]?["sessions"] }
+            reply([:])
         case "session.resume":
             precondition(frame["params"]?["session_id"] == session)
             reply(["session_id": session, "running": false, "subscription_id": "sub",
@@ -105,6 +115,7 @@ struct HermesConversationTests {
         let a = first.thread!
         let b = second.thread!
         try await wait { a.canSend && b.canSend }
+        try await wait { gateway.firstClientSessions == ["local-test-chat"] }
         first.appendDraft("hello", to: "scout")
         first.model.link = .offline("Simulated disconnect")
         first.send(a)
@@ -115,8 +126,10 @@ struct HermesConversationTests {
         first.setVisible(false)
         precondition(first.model.visibleContactID == nil)
         try await wait { !a.state.isRunning && !b.state.isRunning && b.state.items.count >= 2 }
+        try await wait { gateway.firstClientSessions == [] }
         first.setVisible(true)
         precondition(first.thread === a)
+        try await wait { gateway.firstClientSessions == ["local-test-chat"] }
         first.appendDraft("draft", to: "scout")
         first.send(b)
         precondition(first.model.drafts["scout"] == "draft")

@@ -78,11 +78,29 @@ final class HermesChatStore {
 
     func setBotOrder(_ order: HermesBotOrder, for gateway: String) {
         guard gateway == gatewayID else { return }
+        saveOrder(order, for: gateway)
+        if visible { refreshChat() }
+    }
+
+    private func saveOrder(_ order: HermesBotOrder, for gateway: String) {
         orders[gateway] = order == .init() ? nil : order
         if let preferences, let data = try? JSONEncoder().encode(orders) {
             preferences.set(data, forKey: Self.orderKey)
         }
-        if visible { refreshChat() }
+    }
+
+    /// HermesKit's rename map lasts only for this connection. Persist the new ID
+    /// now, without opening a chat while the gateway is still updating its roster.
+    func followRename(from old: String, to new: String, on gateway: String) {
+        guard gateway == gatewayID else { return }
+        if let order = orders[gateway] {
+            let updated = order.followingRenames(model.currentID(for:))
+            if updated != order { saveOrder(updated, for: gateway) }
+        }
+        if recipients[gateway] == old { remember(new, gatewayID: gateway) }
+        if let focus, focus.gateway == gateway, focus.id == old {
+            self.focus = Focus(gateway: gateway, id: new, temporarilyShown: focus.temporarilyShown)
+        }
     }
 
     /// Settings and notifications include Bots hidden from the local shortcuts.
@@ -177,7 +195,10 @@ final class HermesChatStore {
     }
 
     func setVisible(_ visible: Bool) {
-        self.visible = visible
+        if self.visible != visible {
+            self.visible = visible
+            model.setPanelOpen(visible)
+        }
         if !visible { focus = nil }
         refreshChat()
         if !visible { model.drafts.save() }
@@ -225,15 +246,33 @@ final class HermesChatStore {
     func answer(_ chat: ChatThread, submit: () -> Task<NotificationOutcome, Never>?) {
         guard thread === chat, let gatewayID, model.link.isOnline, chat.canSend, let task = submit() else { return }
         Task {
-            guard case .failed(let reason) = await task.value, self.gatewayID == gatewayID,
-                  let contact = allBots.first(where: { $0.id == chat.contactID }),
+            let outcome = await task.value
+            guard let contact = bot(for: chat.contactID, on: gatewayID),
                   model.thread(for: contact) === chat else { return }
-            answerProblems[chat.contactID] = reason
+            switch outcome {
+            case .done: break
+            case .settled:
+                answerProblems[chat.contactID] = String(localized: "This request was already handled or expired. Your answer was not applied.")
+            case .failed(let reason): answerProblems[chat.contactID] = reason
+            @unknown default: break
+            }
         }
     }
 
     func canSend(_ chat: ChatThread, hasAttachments: Bool = false) -> Bool {
-        guard case .online = model.link, thread === chat, chat.canSend, chat.lostTurns.isEmpty,
+        guard thread === chat else { return false }
+        return readyToSend(chat, hasAttachments: hasAttachments)
+    }
+
+    /// A user-confirmed upload may span a tab change or a closed notch.
+    func canFinishUpload(_ chat: ChatThread, gateway: String, chatID: String?) -> Bool {
+        guard let recipient = bot(for: chat.contactID, on: gateway),
+              recipient.chatID == chatID, model.thread(for: recipient) === chat else { return false }
+        return readyToSend(chat, hasAttachments: true)
+    }
+
+    private func readyToSend(_ chat: ChatThread, hasAttachments: Bool) -> Bool {
+        guard case .online = model.link, chat.canSend, chat.lostTurns.isEmpty,
               chat.approvals.isEmpty, chat.questions.isEmpty, chat.secrets.isEmpty,
               chat.vaultPrompts.isEmpty, chat.connection == nil,
               !chat.outbox.contains(where: { $0.outbox == .failed }) else { return false }
@@ -246,7 +285,7 @@ final class HermesChatStore {
         let before = chat.sends
         chat.send(model.drafts[chat.contactID])
         // A synchronous refusal (e.g. while the channel reconnects) leaves the draft intact.
-        // HermesKit keeps submitted text in the transcript even on a failed acknowledgement.
+        // A later rejection goes to this chat's editable outbox, separate from new typing.
         if chat.sends != before { model.drafts[chat.contactID] = "" }
     }
 }

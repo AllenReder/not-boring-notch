@@ -60,6 +60,19 @@ struct HermesNotificationTests {
         prefs.save(to: nil)
         precondition(HermesNotificationPreferences.load(from: nil) == HermesNotificationPreferences())
 
+        // Rename only on this gateway. Persist the new ID before any new bot
+        // can take the old name.
+        var moved = prefs
+        moved.setMuted(true, for: "atlas", on: "home")
+        moved.moveMute(from: "atlas", to: "writer", on: "work")
+        moved.save(to: defaults)
+        let restored = HermesNotificationPreferences.load(from: defaults)
+        precondition(restored.isMuted("writer", on: "work") && restored.isMuted("atlas", on: "home"))
+        precondition(restored.applying(to: reply) != nil && !restored.isMuted("writer", on: "home"))
+        let writer = HermesActivity(gatewayID: "work", botID: "writer", name: "Writer")
+        precondition(!restored.showsActivity(for: "writer", on: "work"))
+        precondition(restored.applying(to: writer.notice(badge: .finished, subtitle: "Done", preview: nil)) == nil)
+
         prefs.setMuted(false, for: "atlas", on: "work")
         prefs.notifyReplies = false
         precondition(prefs.applying(to: failure) == nil && prefs.applying(to: reply) == nil)

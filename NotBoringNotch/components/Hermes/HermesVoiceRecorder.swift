@@ -181,37 +181,53 @@ final class HermesVoiceDraft {
         attachments.append(file)
     }
 
-    func send(chat: ChatThread, audioOnly: Bool = false) async {
-        let store = HermesChatStore.shared
+    /// Take a snapshot on the button press, before any await or view teardown.
+    @discardableResult
+    func send(chat: ChatThread, audioOnly: Bool = false,
+              store: HermesChatStore) -> Task<Void, Never>? {
         guard !busy, !attachments.isEmpty, store.canSend(chat, hasAttachments: true),
-              let gateway = store.gatewayID else { return }
+              let gateway = store.gatewayID,
+              let recipient = store.bot(for: chat.contactID, on: gateway) else { return nil }
         sending = true
-        defer { sending = false }
         problem = nil
         transcriptionFailed = false
         let drafts = store.model.drafts
         let edits = drafts.edits(of: chat.contactID)
-        var text = drafts[chat.contactID]
-        if let note = voiceNote, !audioOnly {
-            do {
-                let words = try await store.model.transcriber.transcribe(
-                    note.data, mimeType: "audio/m4a", profile: chat.contactID)
-                text = VoiceNote.message(text, transcript: words)
-            } catch {
-                // Audio alone may be opaque to the Bot. Offer it only as an explicit fallback.
-                transcriptionFailed = true
+        let draft = drafts[chat.contactID]
+        let files = attachments
+        let voice = voiceNote
+        return Task {
+            defer { sending = false }
+            let unavailable = String(localized: "Could not send the attachments. Try again.")
+            guard store.canFinishUpload(chat, gateway: gateway, chatID: recipient.chatID) else {
+                problem = unavailable
                 return
             }
-        }
-        guard store.gatewayID == gateway, store.canSend(chat, hasAttachments: true) else { return }
-        guard await chat.send(text, attachments: attachments) else {
-            problem = String(localized: "Could not send the attachments. Try again.")
-            return
-        }
-        attachments.removeAll()
-        thumbnails.removeAll()
-        if store.gatewayID == gateway, drafts.edits(of: chat.contactID) == edits {
-            drafts[chat.contactID] = ""
+            var text = draft
+            if let voice, !audioOnly {
+                do {
+                    let words = try await store.model.transcriber.transcribe(
+                        voice.data, mimeType: "audio/m4a", profile: recipient.details?.profile ?? chat.contactID)
+                    guard !words.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                        transcriptionFailed = true
+                        return
+                    }
+                    text = VoiceNote.message(draft, transcript: words)
+                } catch {
+                    transcriptionFailed = true
+                    return
+                }
+            }
+            guard store.canFinishUpload(chat, gateway: gateway, chatID: recipient.chatID),
+                  await chat.send(text, attachments: files) else {
+                problem = unavailable
+                return
+            }
+            attachments.removeAll()
+            thumbnails.removeAll()
+            if store.gatewayID == gateway, drafts.edits(of: chat.contactID) == edits {
+                drafts[chat.contactID] = ""
+            }
         }
     }
 }

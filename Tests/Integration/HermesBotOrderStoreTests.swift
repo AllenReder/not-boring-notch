@@ -1,5 +1,7 @@
 import Foundation
 @testable import HermesKit
+import Observation
+import Synchronization
 
 /// Uses only the bundled fake gateways and an isolated defaults suite.
 @main @MainActor
@@ -17,6 +19,7 @@ struct HermesBotOrderStoreTests {
         precondition(store.bots.map(\.id) == roster)
         store.select(third)
         store.setVisible(true)
+        precondition(model.isFocused && model.visibleContactID == third)
         var order = HermesBotOrder()
         order.togglePin(second)
         order.setDefault(first)
@@ -28,6 +31,7 @@ struct HermesBotOrderStoreTests {
         store.cycle(backwards: true)
         precondition(store.selectedID == second)
         store.setVisible(false)
+        precondition(!model.isFocused && model.visibleContactID == nil)
         store.setVisible(true)
         precondition(store.selectedID == first)
         store.select(second)
@@ -62,6 +66,32 @@ struct HermesBotOrderStoreTests {
         precondition(store.botOrder == .init(), "Stale settings from a previous gateway ignored")
         model.session = .signedIn(try! GatewayAddress(parsing: home))
         precondition(store.botOrder == order)
-        print("Hermes local bot order, gateway isolation, temporary notification and Launcher routing passed")
+
+        model.agentRenamed = { [weak store] old, new in store?.followRename(from: old, to: new, on: home) }
+        model.moveAgent(from: second, to: "renamed")
+        model.listNewBot(Contact(id: second, name: "New bot"))
+        let afterRestart = AppModel.demo()
+        afterRestart.contacts = model.contacts
+        let restartedStore = HermesChatStore(model: afterRestart, preferences: preferences)
+        precondition(restartedStore.selectedID == "renamed" && restartedStore.botOrder.pinned == ["renamed"])
+
+        // The bridge observes allBots before the user first opens a bot. The
+        // newly created thread must invalidate that snapshot immediately.
+        let fresh = Contact(id: "new-agent", name: "New Agent")
+        model.contacts.append(fresh)
+        let inserted = Mutex(false)
+        withObservationTracking {
+            _ = store.allBots
+        } onChange: { inserted.withLock { $0 = true } }
+        let thread = model.thread(for: fresh)
+        precondition(inserted.withLock { $0 })
+        let working = Mutex(false)
+        withObservationTracking {
+            _ = store.allBots
+        } onChange: { working.withLock { $0 = true } }
+        thread.apply(GatewayEvent(type: "message.start", sessionID: nil, seq: nil, payload: [:]))
+        precondition(working.withLock { $0 })
+        precondition(store.allBots.first(where: { $0.id == fresh.id })?.activity == .working)
+        print("Hermes order, gateway isolation, rename, focus, new bot activity and Launcher routing passed")
     }
 }

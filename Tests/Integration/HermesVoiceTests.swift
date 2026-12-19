@@ -36,24 +36,22 @@ struct HermesVoiceTests {
         precondition(files.attachments.count == 2 && files.voiceNote?.data == silence)
         // Atlas has a failed outbox item, which prevents sending files until resolved.
         let before = chat.sends
-        await files.send(chat: chat)
+        precondition(files.send(chat: chat, store: store) == nil)
         precondition(chat.sends == before && files.attachments.count == 2)
         chat.deleteUnsent(chat.outbox.first!)
         precondition(store.canSend(chat, hasAttachments: true))
-        let inFlight = Task { await files.send(chat: chat) }
-        for _ in 0..<100 where !files.busy { try await Task.sleep(for: .milliseconds(10)) }
-        precondition(files.busy)
-        store.select("forge")
-        precondition(HermesVoiceDraft.forChat(store.thread!).attachments.isEmpty)
+        let inFlight = files.send(chat: chat, store: store)!
+        precondition(files.busy && files.send(chat: chat, store: store) == nil)
+        try await Task.sleep(for: .milliseconds(50))
+        store.setVisible(false)
+        store.model.drafts[chat.contactID] = "next message"
         await inFlight.value
-        precondition(chat.sends == before && files.attachments.count == 2)
+        precondition(store.thread == nil && !files.busy)
+        store.select("forge")
+        store.setVisible(true)
+        precondition(HermesVoiceDraft.forChat(store.thread!).attachments.isEmpty)
         store.select("atlas")
         precondition(HermesVoiceDraft.forChat(store.thread!) === files)
-        let sending = Task { await files.send(chat: chat) }
-        for _ in 0..<100 where !files.busy { try await Task.sleep(for: .milliseconds(10)) }
-        precondition(files.busy)
-        store.model.drafts[chat.contactID] = "next message"
-        await sending.value
         precondition(chat.sends == before + 1 && files.attachments.isEmpty && files.thumbnails.isEmpty)
         precondition(store.model.drafts[chat.contactID] == "next message")
         guard case let .user(raw) = chat.state.items.last?.content else { fatalError("No outgoing message") }

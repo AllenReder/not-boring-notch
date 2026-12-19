@@ -10,3 +10,8 @@ taskpolicy -c utility swiftc -DDEBUG -target "$(uname -m)-apple-macos26.0" \
     NotBoringNotch/components/Hermes/Hermes{ChatStore,ChatPolicy,BotOrder}.swift \
     scripts/testing/HermesConversationTests.swift -o "$work/smoke"
 "$work/smoke"
+taskpolicy -c utility swiftc -DDEBUG -target "$(uname -m)-apple-macos26.0" \
+    -I "$products" "$products/HermesKit.o" Vendor/HermesKit/Tests/HermesKitTests/Fakes.swift \
+    NotBoringNotch/components/Hermes/Hermes{ChatStore,ChatPolicy,BotOrder,VoiceRecorder}.swift \
+    scripts/testing/Hermes{Submission,MediaIsolation}Tests.swift -o "$work/submission"
+"$work/submission"

@@ -1,6 +1,39 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "Side question" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "临时提问"
+          }
+        }
+      }
+    },
+    "Dismiss side question" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "关闭临时提问"
+          }
+        }
+      }
+    },
+    "This request was already handled or expired. Your answer was not applied." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请求已由其他客户端处理或已过期，本次回答未生效。"
+          }
+        }
+      }
+    },
     "Working indicator" : {
       "extractionState" : "manual",
       "localizations" : {

@@ -5,7 +5,8 @@ cd "$(dirname "$0")/.."
 upstream=https://github.com/usual-labs/usual-bot.git
 commit=e133e93cc49e04a7eb58d2a756bcbec9e84fb07e
 package=Vendor/HermesKit
-stamp="$commit $(git hash-object scripts/prepare-hermeskit.sh)"
+patches=(scripts/hermeskit-patches/*.patch)
+stamp="$commit $(git hash-object scripts/prepare-hermeskit.sh "${patches[@]}")"
 if [[ -f "$package/HermesAvatars/hermes-mark.png" && -f "$package/Package.swift" && -f "$package/.notch-source" &&
       $(cat "$package/.notch-source") == "$stamp" ]]; then
     exit 0
@@ -35,7 +36,7 @@ echo "Avatar illustrations by Usual Bot (usual-labs/usual-bot), $commit, Apache 
 
 # Isolate even file-based Keychain entries, which have no per-app access group on Mac.
 sources="$new/Sources/HermesKit"
-find "$sources" -name '*.swift' -exec sed -E -i '' \
+find "$sources" "$new/Tests/HermesKitTests/MediaStoreTests.swift" -name '*.swift' -exec sed -E -i '' \
     -e 's/"Usual Bot (gateway sign-in|push relay|app lock|phone access)"/"Not Boring Notch Local \1"/g' \
     -e 's/"UsualBot(Demo|\/Drafts|-playback-)/"NotBoringNotchLocal\1/g' \
     -e 's/cachesDirectory.appending\(path: "UsualBot"/cachesDirectory.appending(path: "NotBoringNotchLocal"/g' {} +
@@ -44,6 +45,12 @@ for service in "gateway sign-in" "push relay" "app lock" "phone access"; do
         echo "Check HermesKit's keychain service for $service." >&2
         exit 1
     }
+done
+# The same preparation runs in a checkout and inside the installer's git archive.
+# Keep git apply rooted in the extracted package, away from any enclosing checkout.
+for patch in "${patches[@]}"; do
+    GIT_CEILING_DIRECTORIES="$(cd "$new/.." && pwd -P)" \
+        git -C "$new" apply --whitespace=error "$PWD/$patch"
 done
 echo "$stamp" > "$new/.notch-source"
 if [[ -d "$package" ]]; then mv "$package" "$work/old"; fi

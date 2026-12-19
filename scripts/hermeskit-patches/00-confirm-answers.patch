@@ -1,0 +1,71 @@
+--- a/Sources/HermesKit/Chat/ChatThread.swift
++++ b/Sources/HermesKit/Chat/ChatThread.swift
+@@ -1196,15 +1196,21 @@
+         // The demo has no gateway; its cards answer all the same.
+         guard channel != nil || isDemo else { return nil }
+         approvals.remove(at: index)
+-        state.addAnswered(
+-            AnsweredApproval(command: approval.shortCommand, choice: choice, subject: .init(approval.kind)))
+-        if choice == .session, !allowedInChat.contains(approval.shortCommand) {
+-            allowedInChat.append(approval.shortCommand)
+-            hidesAllowedLine = false
+-        }
+-        guard let channel else { return Task { .done } }
++        let session = sessionID
+         let result: JSONValue = ["choice": .string(choice.rawValue)]
+-        return Task { await channel.respondConfirmed(to: approval.id, result: result) }
++        return Task {
++            // Remove the card immediately to prevent a second click, but record only
++            // a decision the gateway actually accepted for this conversation.
++            let outcome = await channel?.respondConfirmed(to: approval.id, result: result) ?? .done
++            guard outcome == .done, self.channel() === channel, sessionID == session else { return outcome }
++            state.addAnswered(
++                AnsweredApproval(command: approval.shortCommand, choice: choice, subject: .init(approval.kind)))
++            if choice == .session, !allowedInChat.contains(approval.shortCommand) {
++                allowedInChat.append(approval.shortCommand)
++                hidesAllowedLine = false
++            }
++            return outcome
++        }
+     }
+
+     /// Hides the “Allowed in this chat” line. What Hermes allowed stays allowed, and listed.
+@@ -1231,9 +1237,13 @@
+             let values = picked[question.id] ?? []
+             answers[question.id] = values.isEmpty ? .null : .string(ClarifyPrompt.encode(values, for: question))
+         }
+-        state.steerLocally(Self.summary(of: prompt, picked: picked))
++        let session = sessionID
+         return Task {
+-            await channel?.respondConfirmed(
++            let outcome = await channel?.respondConfirmed(
+                 to: prompt.id, result: ["answers": .object(answers), "outcome": "submitted"]) ?? .done
++            if outcome == .done, self.channel() === channel, sessionID == session {
++                state.steerLocally(Self.summary(of: prompt, picked: picked))
++            }
++            return outcome
+         }
+     }
+--- a/Tests/HermesKitTests/ApprovalTests.swift
++++ b/Tests/HermesKitTests/ApprovalTests.swift
+@@ -50,7 +50,8 @@
+     @Test func allowingInThisChatIsShownUntilHiddenAndStaysListed() async throws {
+         let (thread, _) = try await openThread(waiting: request(command))
+         let approval = try #require(thread.approvals.first)
+-        thread.answer(approval, with: .session)
++        let outcome = await thread.answer(approval, with: .session)?.value
++        #expect(outcome == .done)
+         #expect(thread.allowedInChat == ["git push -u origin main"])
+         #expect(!thread.hidesAllowedLine)
+         thread.hideAllowedInChat()
+@@ -61,7 +62,9 @@
+
+     @Test func allowingOnceShowsNoLine() async throws {
+         let (thread, _) = try await openThread(waiting: request(command))
+-        thread.answer(try #require(thread.approvals.first), with: .once)
++        let approval = try #require(thread.approvals.first)
++        let outcome = await thread.answer(approval, with: .once)?.value
++        #expect(outcome == .done)
+         #expect(thread.allowedInChat.isEmpty)
+     }
+ }

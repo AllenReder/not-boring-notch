@@ -35,6 +35,11 @@ struct HermesNotificationPreferences: Codable, Equatable {
         }
     }
 
+    mutating func moveMute(from old: String, to new: String, on gateway: String) {
+        guard mutedBots[gateway]?.remove(old) != nil else { return }
+        mutedBots[gateway]?.insert(new)
+    }
+
     func showsActivity(for id: String, on gateway: String) -> Bool {
         showActivity && !isMuted(id, on: gateway)
     }

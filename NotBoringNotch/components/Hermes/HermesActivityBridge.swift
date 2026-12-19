@@ -35,6 +35,11 @@ final class HermesActivityBridge: ObservableObject {
         store.model.agentAlerted = { [weak self] in self?.received($1, from: $0) }
         store.model.alertWithdrawn = { [weak self] in self?.channel.clearHermesAlerts(requestID: $0) }
         store.model.alertsCleared = { [weak self] in self?.channel.clearHermesAlerts(botID: $0) }
+        store.model.agentRenamed = { [weak self] old, new in
+            guard let self, let gateway = self.store.gatewayID else { return }
+            self.store.followRename(from: old, to: new, on: gateway)
+            self.preferences.moveMute(from: old, to: new, on: gateway)
+        }
 
         coordinator.$screenLocked
             .sink { [weak self] locked in

@@ -1,0 +1,40 @@
+--- a/Sources/HermesKit/Stores/AppModel.swift
++++ b/Sources/HermesKit/Stores/AppModel.swift
+@@ -147,6 +147,8 @@
+     @ObservationIgnored public var alertWithdrawn: ((String) -> Void)?
+     /// You've seen a chat, or signed out (`nil`), so what was said about it can go.
+     @ObservationIgnored public var alertsCleared: ((Contact.ID?) -> Void)?
++    /// Move client-local preferences before a different Bot can reuse the old ID.
++    @ObservationIgnored public var agentRenamed: ((Contact.ID, Contact.ID) -> Void)?
+
+     /// The gateways this device is signed in to, the one in use among them.
+     public internal(set) var gateways: [SavedGateway] = []
+@@ -202,7 +204,8 @@
+     @ObservationIgnored private var replayEpoch: String?
+     /// Events for a session no chat holds yet, by session: what arrived while a chat attached.
+     @ObservationIgnored private var earlyEvents: [String: [GatewayEvent]] = [:]
+-    @ObservationIgnored var threads: [Contact.ID: ChatThread] = [:]
++    /// A new chat changes what sidebarContacts observes, even before the next roster read.
++    var threads: [Contact.ID: ChatThread] = [:]
+     @ObservationIgnored var routineLists: [Contact.ID: RoutineList] = [:]
+     /// The gateway's Hermes version, read once for what its cron routes take (`routineFeatures()`).
+     @ObservationIgnored var routineFeatureRead: Task<RoutineFeatures?, Never>?
+@@ -811,6 +814,8 @@
+         thread.wasRead = { [weak self] in self?.readSync.markRead(id) }
+         thread.earlyEvents = { [weak self] session in self?.earlyEvents.removeValue(forKey: session) ?? [] }
+         thread.openEnded = { [weak self] in
++            // A new chat had no session to report when the panel first opened.
++            if self?.visibleContactID == id { self?.reportActivity() }
+             self?.traceOpened(id)
+             self?.attachChats()
+         }
+--- a/Sources/HermesKit/Stores/AppModel+Bots.swift
++++ b/Sources/HermesKit/Stores/AppModel+Bots.swift
+@@ -254,6 +254,7 @@
+         if let index = contacts.firstIndex(where: { $0.id == old }) {
+             contacts[index] = contacts[index].renamed(to: new)
+         }
++        agentRenamed?(old, new)
+         alertsCleared?(old)
+         if visibleContactID == old { requestedContactID = new }
+     }
