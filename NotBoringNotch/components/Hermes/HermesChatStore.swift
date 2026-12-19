@@ -61,6 +61,11 @@ final class HermesChatStore {
         return model.sidebarContacts.filter { $0.kind == .agent }
     }
 
+    func bot(for id: String, on gateway: String) -> HermesKit.Contact? {
+        guard gatewayID == gateway else { return nil }
+        return model.contacts.first { $0.id == id && $0.kind == .agent }
+    }
+
     var selectedID: String? {
         guard let gatewayID else { return nil }
         return HermesChatPolicy.selection(in: bots.map(\.id), preferred: recipients[gatewayID])

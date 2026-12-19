@@ -170,7 +170,7 @@ private struct InboxRow: View {
 
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
-            ChannelIconView(icon: notification.icon)
+            ChannelIconView(notification: notification)
                 .padding(4)
                 .frame(width: 28, height: 28)
 

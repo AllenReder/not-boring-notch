@@ -71,13 +71,21 @@ extension AgentBadge {
 /// The agent's own mark, in its own colour.
 struct AgentMark: View {
     let kind: AgentKind
+    var destination: ChannelOpenTarget? = nil
 
     var body: some View {
-        kind.mark
-            .renderingMode(kind.markTint == nil ? .original : .template)
-            .resizable()
-            .aspectRatio(contentMode: .fit)
-            .foregroundStyle(kind.markTint ?? .primary)
+        // Completed turns leave the active list before their banners appear.
+        // Use the notification's own destination, even if another chat is now selected.
+        if kind == .hermes, case let .hermes(gatewayID, botID) = destination,
+           let bot = HermesChatStore.shared.bot(for: botID, on: gatewayID) {
+            HermesAvatar(bot: bot, size: 18)
+        } else {
+            kind.mark
+                .renderingMode(kind.markTint == nil ? .original : .template)
+                .resizable()
+                .aspectRatio(contentMode: .fit)
+                .foregroundStyle(kind.markTint ?? .primary)
+        }
     }
 }
 
@@ -121,9 +129,10 @@ extension View {
 struct AgentBadgedMark: View {
     let kind: AgentKind
     let badge: AgentBadge
+    let destination: ChannelOpenTarget?
 
     var body: some View {
-        AgentMark(kind: kind)
+        AgentMark(kind: kind, destination: destination)
             .overlay(alignment: .bottomTrailing) { AgentBadgeDot(color: badge.color) }
     }
 }
@@ -355,7 +364,7 @@ struct AgentRow: View {
 
     var body: some View {
         HStack(alignment: .center, spacing: 10) {
-            AgentMark(kind: session.agent)
+            AgentMark(kind: session.agent, destination: session.jumpTarget)
                 .modifier(AgentBreathing(isActive: session.phase.isWorking))
                 .agentMarkMatch(session.agent, holds: holdsMark)
                 .overlay(alignment: .bottomTrailing) {

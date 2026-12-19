@@ -23,6 +23,10 @@ struct HermesChatDemo {
         store.select("atlas", prefill: "草稿")
         store.setVisible(true)
         guard let chat = store.thread else { fatalError("No demo conversation") }
+        let gateway = store.gatewayID!
+        precondition(store.bot(for: "forge", on: gateway)?.id == "forge" && store.selectedID == "atlas")
+        precondition(store.bot(for: "forge", on: "other-gateway") == nil)
+        precondition(store.bot(for: "unknown-bot", on: gateway) == nil)
         let count = chat.state.items.count
         precondition(count >= 160 && chat.contactID == "atlas")
         store.setVisible(false)
