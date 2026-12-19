@@ -35,10 +35,8 @@ final class HermesActivityBridge: ObservableObject {
         store.model.agentAlerted = { [weak self] in self?.received($1, from: $0) }
         store.model.alertWithdrawn = { [weak self] in self?.channel.clearHermesAlerts(requestID: $0) }
         store.model.alertsCleared = { [weak self] in self?.channel.clearHermesAlerts(botID: $0) }
-        store.model.agentRenamed = { [weak self] old, new in
-            guard let self, let gateway = self.store.gatewayID else { return }
-            self.store.followRename(from: old, to: new, on: gateway)
-            self.preferences.moveMute(from: old, to: new, on: gateway)
+        store.onRename = { [weak self] old, new, gateway in
+            self?.preferences.moveMute(from: old, to: new, on: gateway)
         }
 
         coordinator.$screenLocked
@@ -56,11 +54,11 @@ final class HermesActivityBridge: ObservableObject {
     }
 
     @discardableResult
-    func open(gatewayID: String, botID: String) -> Bool {
+    func open(gatewayID: String, botID: String, on model: NotchViewModel) -> Bool {
         guard allowed, !coordinator.screenLocked, store.gatewayID == gatewayID,
               store.allBots.contains(where: { $0.id == botID }) else { return false }
+        coordinator.select(.chat, on: model)
         store.selectFromNotification(botID)
-        coordinator.currentView = .chat
         return true
     }
 

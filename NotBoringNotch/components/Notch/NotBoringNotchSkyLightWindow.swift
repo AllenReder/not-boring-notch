@@ -62,6 +62,7 @@ class NotBoringNotchSkyLightWindow: NSPanel {
     override func close() {
         for monitor in monitors { NSEvent.removeMonitor(monitor) }
         monitors.removeAll()
+        if let model { model.coordinator.dismissKeyboard(on: model) }
         model?.surfaceChanged = nil
         model?.menuInsets = EdgeInsets()
         super.close()
@@ -186,6 +187,9 @@ class NotBoringNotchSkyLightWindow: NSPanel {
     
     /// Answering yes for every state would let a click on the notch take the keyboard from the app
     /// the user is working in.
-    override var canBecomeKey: Bool { NotchViewCoordinator.shared.currentView.usesKeyboard }
+    override var canBecomeKey: Bool {
+        guard let model, let visit = model.coordinator.tabs.keyboard else { return false }
+        return model.owns(visit)
+    }
     override var canBecomeMain: Bool { false }
 }

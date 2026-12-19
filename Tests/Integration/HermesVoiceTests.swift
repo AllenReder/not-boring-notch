@@ -195,8 +195,12 @@ struct HermesVoiceTests {
     private static func playbackAcrossClose(_ store: HermesChatStore) async throws {
         let gateway = store.gatewayID!
         let path = "/demo/voice-test.m4a"
-        let key = HermesVoiceClip.Key(gateway: gateway, botID: "atlas", profile: "atlas", path: path,
-                                      messageID: 7, rowID: 99)
+        let session = store.thread!.storedSessionID!
+        func keyFor(_ gatewayID: String, _ sessionID: String, bot: String = "atlas", message: Int = 7) -> HermesVoiceClip.Key {
+            let file = HermesMediaFile(gateway: gatewayID, botID: bot, profile: bot, sessionID: sessionID, path: path)
+            return HermesVoiceClip.Key(file: file, messageID: message, rowID: 99)
+        }
+        let key = keyFor(gateway, session)
         store.model.media.demoFiles[path] = try syntheticNote(seconds: 5)
         let window = NSWindow(contentRect: .init(x: 0, y: 0, width: 270, height: 52),
                               styleMask: .borderless, backing: .buffered, defer: false)
@@ -228,10 +232,11 @@ struct HermesVoiceTests {
         try await Task.sleep(for: .milliseconds(350))
         guard let clip = HermesVoiceClip.active(for: key) else { fatalError("Lost playback on close") }
         precondition(clip.playing && clip.elapsed > before && clip.levels.count == 44)
-        precondition(HermesVoiceClip.active(for: .init(gateway: gateway, botID: "atlas", profile: "atlas",
-            path: path, messageID: 8, rowID: 99)) === clip)
-        precondition(HermesVoiceClip.active(for: .init(gateway: "other", botID: "atlas", profile: "atlas",
-            path: path, messageID: 7, rowID: 99)) == nil)
+        precondition(HermesVoiceClip.active(for: keyFor(gateway, session, message: 8)) === clip)
+        precondition(HermesVoiceClip.active(for: keyFor("other", session)) == nil)
+        let replacement = keyFor(gateway, "replacement")
+        precondition(!replacement.file.isCurrent && HermesVoiceClip.active(for: replacement) == nil,
+                     "Same Bot, path and row in a different stored chat must not reuse this clip")
         store.setVisible(true)
         mount()
         try await Task.sleep(for: .milliseconds(140))
@@ -250,8 +255,8 @@ struct HermesVoiceTests {
         HermesVoiceClip.pauseCurrent()
         precondition(!clip.playing && HermesVoiceClip.active(for: key) === clip)
         clip.toggle()
-        let second = HermesVoiceClip(key: .init(gateway: gateway, botID: "forge", profile: "forge",
-            path: path, messageID: 7, rowID: 99), player: try AVAudioPlayer(data: syntheticNote()), levels: [])
+        let second = HermesVoiceClip(key: keyFor(gateway, session, bot: "forge"),
+                                      player: try AVAudioPlayer(data: syntheticNote()), levels: [])
         second.toggle()
         precondition(!clip.playing && second.playing && HermesVoiceClip.active(for: key) == nil)
         HermesVoiceClip.stopCurrent()

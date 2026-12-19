@@ -1,6 +1,127 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "Drafts and unsent messages could not be saved on this Mac." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未能在这台 Mac 上保存草稿和待发消息。"
+          }
+        }
+      }
+    },
+    "Unverified drafts" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "待核对的草稿"
+          }
+        }
+      }
+    },
+    "This gateway did not identify the previous account. Verify your Mac login to export its local drafts and unsent messages as JSON. Nothing will be sent." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此网关未能确认之前的账号。验证 Mac 登录身份后，可以将其本地草稿和待发消息导出为 JSON 文件。不会发送任何消息。"
+          }
+        }
+      }
+    },
+    "Export drafts…" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "导出草稿…"
+          }
+        }
+      }
+    },
+    "Delete drafts…" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "删除草稿…"
+          }
+        }
+      }
+    },
+    "Delete unverified drafts and unsent messages from this Mac?" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "要从这台 Mac 删除待核对的草稿和待发消息吗？"
+          }
+        }
+      }
+    },
+    "Manage unverified Hermes drafts on this Mac" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "管理这台 Mac 上待核对的 Hermes 草稿"
+          }
+        }
+      }
+    },
+    "Unassigned drafts" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "待认领的草稿"
+          }
+        }
+      }
+    },
+    "The gateway reused a Bot name. Export these drafts and verify the recipient before sending anything." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "网关重复使用了 Bot 名称。请导出草稿并核实收件人后再发送。"
+          }
+        }
+      }
+    },
+    "Export draft…" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "导出草稿…"
+          }
+        }
+      }
+    },
+    "Discard this draft and its pending messages?" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "丢弃这份草稿和相关待发消息？"
+          }
+        }
+      }
+    },
     "Discard…" : {
       "extractionState" : "manual",
       "localizations" : {

@@ -17,17 +17,6 @@ public enum NotchState {
     case open
 }
 
-public enum NotchViews: Hashable, CaseIterable {
-    case home
-    case shelf
-    case launcher
-    case chat
-    case performance
-    case inbox
-
-    var usesKeyboard: Bool { self == .launcher || self == .chat }
-}
-
 enum MirrorShapeEnum: String, Defaults.Serializable {
     case rectangle = "Rectangular"
     case circle = "Circular"

@@ -15,6 +15,7 @@ struct TabModel: Identifiable {
 }
 
 struct TabSelectionView: View {
+    @EnvironmentObject private var vm: NotchViewModel
     @ObservedObject var coordinator = NotchViewCoordinator.shared
     @StateObject var tvm = ShelfStateViewModel.shared
     @Default(.notchShelf) private var notchShelf
@@ -51,21 +52,18 @@ struct TabSelectionView: View {
     var body: some View {
         HStack(spacing: 0) {
             ForEach(visibleTabs) { tab in
-                TabButton(
-                    label: tab.label,
-                    icon: tab.icon,
-                    selected: coordinator.currentView == tab.id
-                ) {
+                TabButton(icon: tab.icon) {
                     withAnimation(.smooth) {
-                        coordinator.currentView = tab.id
+                        coordinator.select(tab.id, on: vm)
                     }
                 }
                 .frame(height: 26)
                 .accessibilityLabel(Text(LocalizedStringKey(tab.label)))
+                .accessibilityAddTraits(tab.id == vm.currentView ? .isSelected : [])
                 .help(Text(LocalizedStringKey(tab.label)))
-                .foregroundStyle(tab.id == coordinator.currentView ? .white : .gray)
+                .foregroundStyle(tab.id == vm.currentView ? .white : .gray)
                 .background {
-                    if tab.id == coordinator.currentView {
+                    if tab.id == vm.currentView {
                         Capsule()
                             .fill(Color(nsColor: .secondarySystemFill))
                             .matchedGeometryEffect(id: "capsule", in: animation)

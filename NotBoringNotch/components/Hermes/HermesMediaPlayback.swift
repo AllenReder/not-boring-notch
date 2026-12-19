@@ -6,18 +6,14 @@ import Observation
 @MainActor @Observable
 final class HermesVoiceClip: NSObject, AVAudioPlayerDelegate {
     struct Key: Hashable {
-        let gateway: String
-        let botID: String
-        let profile: String
-        let path: String
+        let file: HermesMediaFile
         let messageID: Int
         let rowID: Int?
 
         // History can be re-indexed on reconnect. Live messages only have a local
         // ID until the gateway supplies its stored row.
         func matches(_ other: Key) -> Bool {
-            guard gateway == other.gateway, botID == other.botID,
-                  profile == other.profile, path == other.path else { return false }
+            guard file == other.file else { return false }
             if let rowID, let stored = other.rowID { return rowID == stored }
             return messageID == other.messageID
         }

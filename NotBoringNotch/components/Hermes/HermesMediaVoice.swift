@@ -21,7 +21,7 @@ struct HermesMediaVoice: View {
 
     var body: some View {
         // Reusing the current clip never makes a new request to a web host.
-        HermesMediaConsent(path: key.path, available: clip != nil) {
+        HermesMediaConsent(path: key.file.path, available: clip != nil) {
             controls.task(id: attempt) { await load() }
         }
     }
@@ -129,23 +129,24 @@ struct HermesMediaVoice: View {
     }
 
     private func load() async {
-        guard clip == nil else { return }
+        let file = key.file
+        guard clip == nil, file.isCurrent else { return }
         loadFailed = false
         let media = HermesChatStore.shared.model.media
         do {
             let url: URL
-            let remote = HermesMediaParts.webURL(key.path)
+            let remote = HermesMediaParts.webURL(file.path)
             if let remote {
                 guard !media.isDemo else { throw GatewayError.disconnected }
                 url = try await HermesMediaLoader.webFile(remote)
             } else {
-                url = try await media.localFile(at: key.path, profile: key.profile)
+                url = try await media.localFile(at: file.path, profile: file.profile, sessionID: file.sessionID)
             }
             defer { if remote != nil { try? FileManager.default.removeItem(at: url) } }
             try Task.checkCancellation()
             let waveform = await Self.waveform(url)
             try Task.checkCancellation()
-            guard key.gateway == HermesChatStore.shared.gatewayID else { return }
+            guard file.isCurrent else { return }
             let player = try AVAudioPlayer(contentsOf: url)
             guard player.duration.isFinite, player.duration > 0 else { throw GatewayError.invalidResponse }
             clip = HermesVoiceClip(key: key, player: player, levels: waveform)

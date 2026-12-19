@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 @testable import HermesKit
 
 /// Drive AppModel's actual connection loop with two independent, in-memory gateways.
@@ -107,7 +108,7 @@ enum HermesGatewaySwitchTests {
         await oldLink.value
         model.drafts.save()
         let restored = Drafts(directory: drafts)
-        restored.load(for: other)
+        restored.load(for: model.auth!)
         precondition(model.session == .signedIn(other) && model.link.isOnline)
         precondition(model.contacts.map(\.id) == ["beta", "room:here"] && model.roomCalls == nil)
         precondition(model.threads["beta"] === chat && oldChat.channel() == nil && oldChat.gateway?() == nil)
@@ -119,33 +120,170 @@ enum HermesGatewaySwitchTests {
 
         // A rename interrupts an outstanding prompt before its rejection arrives. A new Bot
         // can immediately reuse the old ID, so the old callback must not write to that ID.
+        let store = HermesChatStore(model: model, preferences: defaults)
+        var order = HermesBotOrder()
+        order.togglePin("beta")
+        store.setBotOrder(order, for: other.baseURL.absoluteString)
+        store.setVisible(true)
+        let files = HermesVoiceDraft.forChat(chat)
+        files.addVoiceNote(data: Data("voice".utf8), duration: 2)
         chat.send("before rename")
         let submission = try await request("prompt.submit", on: second)
         let id = submission["params"]!["submission_id"]!.stringValue!
-        var replacement: ChatThread?
-        model.threadRenamed = { before, after in
-            precondition(before === chat && before.channel() == nil)
-            replacement = after
-        }
-        let renamed: JSONValue = ["profiles": [["name": "gamma", "previous_names": ["beta"]]]]
+        let renamed: JSONValue = ["profiles": [
+            ["name": "beta", "canonical_session": ["id": "replacement"]],
+            ["name": "gamma", "previous_names": ["beta"], "canonical_session": ["id": "beta-chat"]]
+        ]]
         let rows = try renamed.decode(ProfileList.self).profiles
-        model.followProfileChanges(rows)
+        let refreshing = Task { try await model.refreshRoster(on: model.channel!) }
+        try await reply(request("profiles.list", on: second, index: 1), on: second, with: renamed)
+        try await reply(request("groups.list", on: second, index: 1), on: second, with: ["rooms": []])
+        try await refreshing.value
         let moved = model.threads["gamma"]!
-        precondition(replacement === moved && moved.outbox.first?.id == id)
-        model.contacts.append(bot)
+        precondition(chat.channel() == nil && moved.outbox.first?.id == id)
+        precondition(store.selectedID == "gamma" && store.botOrder.pinned == ["gamma"])
+        precondition(model.currentID(for: "beta") == "beta" && model.drafts["beta"].isEmpty)
         let reused = model.thread(for: bot)
+        precondition(HermesVoiceDraft.forChat(moved) === files && HermesVoiceDraft.forChat(reused).attachments.isEmpty)
+        var lateAlerts = 0
+        model.agentAlerted = { _, _ in lateAlerts += 1 }
+        chat.backgroundTaskFinished?("before rename", "late reply")
+        precondition(lateAlerts == 0)
         model.drafts["beta"] = "another Bot"
         try reply(submission, on: second, with: nil)
         try await reply(request("session.detach", on: second), on: second, with: [:])
         await moved.released?.value
-        restored.load(for: other)
+        restored.load(for: model.auth!)
         precondition(moved.outbox.count == 1 && moved.outbox[0].text == "before rename")
         precondition(restored["gamma"] == "second gateway" && restored[outbox: "gamma"].map(\.id) == [id])
         precondition(reused.outbox.isEmpty && restored[outbox: "beta"].isEmpty && model.drafts["beta"] == "another Bot")
-        replacement = nil
-        model.followProfileChanges(rows)
-        precondition(replacement == nil && model.threads["gamma"] === moved && model.drafts["gamma"] == "second gateway")
+        model.followProfileChanges(Array(rows.reversed()))
+        precondition(model.threads["gamma"] === moved && model.drafts["gamma"] == "second gateway")
+        precondition(model.threads["beta"] === reused && model.drafts["beta"] == "another Bot")
+        try checkColdRename(in: directory.appending(path: "cold"), auth: model.auth!)
         model.leave(forgetting: true)
-        print("Passed: a renamed chat keeps pending text and the old ID can be reused safely")
+        print("Passed: simultaneous rename and old name reuse preserve selection, voice, pending sends and drafts")
+        try await checkOldAlerts(in: directory.appending(path: "same"), next: testGateway)
+        try await checkOldAlerts(in: directory.appending(path: "other"), next: other)
+        print("Passed: retired threads cannot post or withdraw alerts after relogin or gateway changes")
+    }
+
+    /// A previous launch may leave drafts but no cached roster. Name reuse and
+    /// old rename claims must resolve to one session independently of row order.
+    private static func checkColdRename(in directory: URL, auth: AuthSession) throws {
+        let suite = UUID().uuidString
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let model = AppModel(tokenStore: MemoryTokenStore(), http: ScriptedHTTP { _ in (404, "{}") },
+                             defaults: defaults, cache: OfflineCache(directory: directory),
+                             draftsDirectory: directory, makeSocket: { _ in FakeSocket() })
+        let saved = Drafts(directory: directory)
+        saved.load(for: auth)
+        saved.rememberSession("original", for: "beta")
+        saved["beta"] = "cold draft"
+        saved.save()
+        model.drafts.load(for: auth)
+        let roster: JSONValue = ["profiles": [
+            ["name": "gamma", "previous_names": ["beta"],
+             "canonical_session": ["id": "base", "resolved_id": "original"]],
+            ["name": "beta", "canonical_session": ["id": "replacement"]],
+            ["name": "delta", "previous_names": ["beta"], "canonical_session": ["id": "other"]]
+        ]]
+        let rows = try roster.decode(ProfileList.self).profiles
+        model.followProfileChanges(rows)
+        precondition(model.currentID(for: "beta") == "beta" && model.drafts["beta"].isEmpty)
+        precondition(model.drafts["gamma"] == "cold draft" && model.drafts["delta"].isEmpty)
+        model.contacts = rows.map(Contact.init(profile:))
+        model.drafts["beta"] = "new draft"
+        model.followProfileChanges(Array(rows.reversed()))
+        precondition(model.drafts["gamma"] == "cold draft" && model.drafts["beta"] == "new draft")
+        let compressed: JSONValue = ["profiles": [
+            ["name": "gamma", "previous_names": ["beta"], "canonical_session": ["id": "original"]],
+            ["name": "beta", "canonical_session": ["id": "replacement", "resolved_id": "compressed"]]
+        ]]
+        model.followProfileChanges(try compressed.decode(ProfileList.self).profiles)
+        precondition(model.drafts["beta"] == "new draft" && model.drafts.sessions["beta"] == "compressed")
+
+        // Two new names claim the same stored chat. Neither gets its contents.
+        let ambiguous: JSONValue = ["profiles": [
+            ["name": "left", "previous_names": ["beta"], "canonical_session": ["id": "compressed"]],
+            ["name": "right", "previous_names": ["beta"], "canonical_session": ["id": "compressed"]],
+            ["name": "beta", "canonical_session": ["id": "different"]]
+        ]]
+        let store = HermesChatStore(model: model)
+        let old = model.thread(for: model.contacts.first { $0.id == "beta" }!)
+        let data = Data("unassigned voice".utf8)
+        HermesVoiceDraft.forChat(old).addVoiceNote(data: data, duration: 2)
+        model.drafts[outbox: "beta"] = [QueuedMessage(id: "held", text: "check before sending", outbox: .failed)]
+        model.followProfileChanges(try ambiguous.decode(ProfileList.self).profiles)
+        let isolated = model.drafts.recoveredDrafts
+        precondition(isolated.count == 1 && isolated.first?.attachments.first?.data == data)
+        precondition(!model.owns(old) && store.thread == nil)
+        saved.load(for: auth)
+        for id in ["beta", "left", "right"] {
+            precondition(saved[id].isEmpty && saved[outbox: id].isEmpty)
+        }
+        let copy = saved.recoveredDrafts.first!
+        precondition(copy.attachments.isEmpty && copy.text == "new draft" && copy.pending.first?.id == "held")
+        saved.discardRecoveredDraft(copy.id)
+        saved.load(for: auth)
+        precondition(saved.recoveredDrafts.isEmpty)
+        print("Passed: cold roster rename, competing claims, compression and unassigned draft recovery")
+    }
+
+    /// The HTTP transport completes a background lookup even after cancellation.
+    private static func checkOldAlerts(in directory: URL, next: GatewayAddress) async throws {
+        let socket = FakeSocket()
+        defer { socket.close() }
+        let gate = Mutex<[CheckedContinuation<Void, Never>]>([])
+        let http = ScriptedHTTP { request in
+            guard request.url?.path.contains("/api/sessions/") == true else { return (404, "{}") }
+            await withCheckedContinuation { continuation in gate.withLock { $0.append(continuation) } }
+            return (200, #"{"messages":[{"role":"assistant","content":"old answer","timestamp":44}]}"#)
+        }
+        let suite = UUID().uuidString
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let model = AppModel(tokenStore: MemoryTokenStore(), http: http, defaults: defaults,
+                             cache: OfflineCache(directory: directory), draftsDirectory: directory,
+                             makeSocket: { _ in socket })
+        let channel = JSONRPCChannel(socket: socket, heartbeatInterval: .noProbe, probeAfter: .noProbe)
+        await channel.start()
+        model.link = .online(.canonical)
+        model.channel = channel
+        model.auth = HermesMediaIsolationTests.auth(http)
+        model.session = .signedIn(testGateway)
+        let bot = Contact(id: "beta", name: "First", chatID: "original")
+        model.contacts = [bot]
+        let old = model.thread(for: bot)
+        model.openThread(for: bot)
+        try await reply(request("session.resume", on: socket), on: socket, with: [
+            "session_id": "original", "running": false, "pending": [], "display_messages": [],
+            "subscription_id": "sub", "execution_generation": 1, "revision": 1
+        ])
+        try await wait { old.canSend }
+        var alerts: [String] = [], withdrawn: [String] = []
+        model.agentAlerted = { alerts.append($0.name + " " + $1.preview) }
+        model.alertWithdrawn = { withdrawn.append($0) }
+        old.backgroundTasks = [BackgroundTask(id: "bg", task: "check")]
+        old.recoverMissed(rejoined: false)
+        let reading = old.recovery!
+        try await wait { gate.withLock { !$0.isEmpty } }
+        model.leave(forgetting: false)
+        model.auth = HermesMediaIsolationTests.auth(http, gateway: next)
+        model.session = .signedIn(next)
+        let replacement = Contact(id: "beta", name: "Second", chatID: "replacement")
+        model.contacts = [replacement]
+        let fresh = model.thread(for: replacement)
+        gate.withLock { $0 }.forEach { $0.resume() }
+        await reading.value
+        old.alert?(AgentAlert(id: "id", kind: .message, subtitle: nil, preview: "stale"))
+        old.alertWithdrawn?("id")
+        old.backgroundTaskFinished?("task", "late")
+        old.goalEnded?("goal", "late")
+        precondition(alerts.isEmpty && withdrawn.isEmpty && old.backgroundResults.isEmpty)
+        fresh.receiveBackgroundResult(["task_id": "bg", "text": "new answer"])
+        fresh.alertWithdrawn?("id")
+        precondition(alerts == ["Second new answer"] && withdrawn == ["id"])
     }
 }

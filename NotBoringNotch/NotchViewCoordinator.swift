@@ -41,41 +41,37 @@ struct ExpandedItem {
 class NotchViewCoordinator: ObservableObject {
     static let shared = NotchViewCoordinator()
 
-    // A previous screen can finish its close transition after Chat has opened elsewhere.
-    private weak var chatOwner: NotchViewModel?
-
-    func showChat(on model: NotchViewModel, focused: Bool) {
-        guard currentView == .chat, !screenLocked, model.notchState == .open else { return }
-        guard focused || chatOwner == nil || chatOwner === model else { return }
-        chatOwner = model
-        HermesChatStore.shared.setVisible(true, focused: focused)
-    }
-
-    func chatFocusChanged(on model: NotchViewModel, focused: Bool) {
-        guard chatOwner === model, currentView == .chat else { return }
-        HermesChatStore.shared.setFocused(focused && !screenLocked)
-    }
-
-    func hideChat(on model: NotchViewModel) {
-        guard chatOwner === model else { return }
-        chatOwner = nil
-        HermesChatStore.shared.setVisible(false)
-    }
+    typealias KeyboardVisit = NotchTabSelection<NotchViewModel>.Keyboard
 
     @Published var screenLocked = false
-    @Published var currentView: NotchViews = .home {
-        didSet {
-            guard currentView != oldValue else { return }
-            // A height belongs to the tab that chose it, so it goes with it.
-            contentHeight = nil
+    @Published private(set) var tabs = NotchTabSelection<NotchViewModel>()
+
+    /// Activate only the requested host. Revoke the old visit before cancelling
+    /// a panel, because AppKit may deliver focus callbacks synchronously.
+    func select(_ tab: NotchViews, on model: NotchViewModel) {
+        let previous = tabs.keyboard
+        tabs.select(tab, on: model, locked: screenLocked)
+        guard let previous, previous !== tabs.keyboard else { return }
+
+        if previous.tab == .chat {
+            if tabs.keyboard?.tab == .chat {
+                HermesChatStore.shared.setFocused(false)
+            } else {
+                HermesChatStore.shared.setVisible(false)
+            }
+            previous.host?.attachmentPicker.cancel()
+            previous.host?.imagePreview.dismiss()
+        }
+        if let old = previous.host, old !== model, !Defaults[.preventAutoClose] {
+            old.close()
         }
     }
 
-    /// The height the current tab asked to be drawn at, when it knows how tall what it is showing
-    /// is. It is the tab's own content: the notch adds the header and the padding around it.
-    /// Nothing else may hold it — the tab that sets it is the tab on screen, and changing tabs
-    /// clears it.
-    @Published var contentHeight: CGFloat?
+    func dismissKeyboard(on model: NotchViewModel) {
+        guard tabs.keyboard?.host === model else { return }
+        select(.home, on: model)
+    }
+
     @Published var helloAnimationRunning: Bool = false
     private var hudEnableTask: Task<Void, Never>?
 
@@ -90,7 +86,7 @@ class NotchViewCoordinator: ObservableObject {
             if !showsEmptyShelfTab {
                 openLastTabByDefault = false
                 if ShelfStateViewModel.shared.isEmpty || !Defaults[.openShelfByDefault] {
-                    currentView = .home
+                    tabs.resetShared()
                 }
             }
         }
@@ -194,8 +190,8 @@ class NotchViewCoordinator: ObservableObject {
             .sink { [weak self] change in
                 guard !change.newValue else { return }
                 Task { @MainActor in
-                    guard let self, self.currentView == .performance else { return }
-                    self.currentView = .home
+                    guard let self, self.tabs.shared == .performance else { return }
+                    self.tabs.resetShared()
                 }
             }
 
@@ -204,8 +200,8 @@ class NotchViewCoordinator: ObservableObject {
             .sink { [weak self] change in
                 guard !change.newValue else { return }
                 Task { @MainActor in
-                    guard let self, self.currentView == .inbox, !NotchChannel.shared.hasHermesActivity else { return }
-                    self.currentView = .home
+                    guard let self, self.tabs.shared == .inbox, !NotchChannel.shared.hasHermesActivity else { return }
+                    self.tabs.resetShared()
                 }
             }
 

@@ -57,8 +57,8 @@ struct HermesChatDemo {
         let forge = store.thread!
         let approvals = forge.approvals.count
         let prompt = forge.approvals[0]
-        store.answer(forge) { forge.answer(prompt, with: .deny) }
-        store.answer(forge) { forge.answer(prompt, with: .deny) }
+        store.answer(forge, request: .approval(prompt.id)) { forge.answer(prompt, with: .deny) }
+        store.answer(forge, request: .approval(prompt.id)) { forge.answer(prompt, with: .deny) }
         precondition(forge.approvals.count == approvals - 1)
         store.select("atlas", prefill: "继续")
         precondition(store.thread === chat && store.model.drafts["atlas"] == "草稿\n继续")
@@ -143,9 +143,13 @@ struct HermesChatDemo {
         // Atlas has a deliberately failed outbox item. New text must not silently queue behind it.
         guard let failed = chat.outbox.first else { fatalError("Missing outbox fixture") }
         precondition(!store.canSend(chat) && chat.canRetry(failed))
-        chat.editUnsent(failed)
-        try await wait(host) { editor.string.contains(failed.text) }
-        precondition(store.canSend(chat) && editor.string == "草稿\n继续\n" + failed.text)
+        let files = HermesVoiceDraft.forChat(chat)
+        files.edit(failed, in: chat, store: store)
+        precondition(chat.outbox.first == failed && store.model.drafts[chat.contactID] == "草稿\n继续")
+        store.model.drafts[chat.contactID] = ""
+        files.edit(failed, in: chat, store: store)
+        try await wait(host) { editor.string == failed.text }
+        precondition(store.canSend(chat) && editor.string == failed.text)
         if let path = ProcessInfo.processInfo.environment["NOTCH_DEMO_SCREENSHOT"] {
             // Keep the render independent of real contacts and files, including the audio.
             let history = chat.state
@@ -246,7 +250,7 @@ struct HermesChatDemo {
         try await draft("/")
         key(126, "\u{f700}")
         key(48, "\t")
-        precondition(store.thread === chat && editor.string == catalog.last!.name + " ", "Up wraps and Tab completes")
+        precondition(store.thread === chat && editor.string == catalog.last!.name + " ", "Up wraps and Tab completes, got \(editor.string.debugDescription), caret \(editor.selectedRange()), bot \(store.selectedID ?? "-")")
         try await draft("前文 📝 /rel")
         key(36, "\r")
         precondition(editor.string == "前文 📝 /release-notes " && chat.sends == sends)
@@ -464,34 +468,42 @@ struct HermesChatDemo {
         try await wait(host) { distance() < 12 }
         precondition(distance() < 12, "User can scroll back to latest")
         event("message.complete", ["text": "Done", "status": "complete"])
-        chat.state = ThreadState(history: [], running: false)
-        try await wait(host) { (panels(host).first?.documentView?.bounds.height ?? 999) <= 30 }
-        event("message.start")
-        event("message.delta", ["text": "First"])
-        // Wait for the first rendered line, not a reused estimate of the long
-        // message above or the empty bubble before asynchronous parsing.
-        try await wait(host) {
-            let height = panels(host).first?.documentView?.bounds.height ?? 0
-            return (50...110).contains(height)
-        }
-        guard let transcript = panels(host).first else { fatalError("Missing transcript") }
-        precondition((50...110).contains(transcript.documentView!.bounds.height), "Show just the new reply's first line")
-        var text = "First"
-        for word in ["Second", "Third"] {
-            let previous = transcript.documentView!.bounds.height
-            let delta = String(repeating: "\n" + word, count: 32)
-            text += delta
-            event("message.delta", ["text": .string(delta)])
-            try await wait(host) {
-                let height = transcript.documentView!.bounds.height
-                return height > previous + 200 && transcript.documentVisibleRect.maxY >= height - 12
+        for count in [0, 1, 3] {
+            chat.state = ThreadState(history: [], running: false)
+            try await wait(host) { long.documentView!.bounds.height <= 30 }
+            if count == 3 {
+                chat.state = ThreadState(history: [HistoryMessage(role: "user", text: "Earlier"),
+                                                   HistoryMessage(role: "assistant", text: "Previous reply")], running: false)
             }
-            let height = transcript.documentView!.bounds.height
-            precondition(chat.state.isRunning && height > previous + 200, "Show each delta before completion")
-            precondition(transcript.documentVisibleRect.maxY >= height - 12,
-                         "Follow a growing reply (height \(height), visible \(transcript.documentVisibleRect))")
+            if count > 0 {
+                chat.noteSent()
+                chat.state.sendLocally("Question")
+            }
+            event("message.start")
+            event("message.delta", ["text": "First"])
+            try await wait(host) { long.documentView!.bounds.height >= 48 + CGFloat(count) * 25 }
+            try await Task.sleep(for: .milliseconds(220))
+            precondition(chat.state.items.count == count && long.documentView!.bounds.height < 350,
+                         "Measure the first line with \(count) preceding rows")
+            var text = "First"
+            for word in ["Second", "Third"] {
+                let previous = long.documentView!.bounds.height
+                let delta = String(repeating: "\n" + word, count: 32)
+                text += delta
+                event("message.delta", ["text": .string(delta)])
+                try await wait(host) { long.documentView!.bounds.height > previous + 200 && distance() <= 12 }
+                let height = long.documentView!.bounds.height
+                precondition(chat.state.isRunning && height > previous + 200,
+                             "Streaming after \(count) rows stalled at \(height) pt")
+                precondition(distance() <= 12, "Stream after \(count) rows missed bottom by \(distance()) pt")
+            }
+            event("message.complete", ["text": .string(text), "status": "complete"])
+            try await Task.sleep(for: .milliseconds(240))
+            try await wait(host) { long.documentView!.bounds.height > 1000 && distance() <= 12 }
+            precondition(long.documentView!.bounds.height > 1000 && distance() <= 12,
+                         "Completed reply after \(count) rows missed bottom by \(distance()) pt")
         }
-        event("message.complete", ["text": .string(text), "status": "complete"])
+        let transcript = long
         let history = chat.state.items
         chat.sideQuestions = [SideQuestion(id: "local-test", question: "Status?", answer: .waiting)]
         try await wait(host) { panels(host).count == 2 }

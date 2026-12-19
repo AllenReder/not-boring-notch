@@ -67,11 +67,16 @@ struct HermesBotOrderStoreTests {
         model.session = .signedIn(try! GatewayAddress(parsing: home))
         precondition(store.botOrder == order)
 
-        model.agentRenamed = { [weak store] old, new in store?.followRename(from: old, to: new, on: home) }
+        var renamed = false
+        store.onRename = { old, new, gateway in
+            precondition(old == second && new == "renamed" && gateway == home)
+            renamed = true
+        }
         let oldThread = model.thread(for: store.bot(for: second, on: home)!)
         let attachmentDraft = HermesVoiceDraft.forChat(oldThread)
         attachmentDraft.addVoiceNote(data: Data("local note".utf8), duration: 2)
         model.moveAgent(from: second, to: "renamed")
+        precondition(renamed && store.botOrder.pinned == ["renamed"])
         model.listNewBot(Contact(id: second, name: "New bot"))
         let renamedThread = model.thread(for: store.bot(for: "renamed", on: home)!)
         let reusedThread = model.thread(for: store.bot(for: second, on: home)!)

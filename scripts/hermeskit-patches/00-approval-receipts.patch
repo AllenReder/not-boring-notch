@@ -1,89 +1,47 @@
---- a/Sources/HermesKit/Chat/ChatThread.swift
-+++ b/Sources/HermesKit/Chat/ChatThread.swift
-@@ -1229,21 +1229,9 @@
-         // The demo has no gateway; its cards answer all the same.
-         guard channel != nil || isDemo else { return nil }
-         approvals.remove(at: index)
--        let session = sessionID
--        let result: JSONValue = ["choice": .string(choice.rawValue)]
--        return Task {
--            // Remove the card immediately to prevent a second click, but record only
--            // a decision the gateway actually accepted for this conversation.
--            let outcome = await channel?.respondConfirmed(to: approval.id, result: result) ?? .done
--            guard outcome == .done, self.channel() === channel, sessionID == session else { return outcome }
--            state.addAnswered(
--                AnsweredApproval(command: approval.shortCommand, choice: choice, subject: .init(approval.kind)))
--            if choice == .session, !allowedInChat.contains(approval.shortCommand) {
--                allowedInChat.append(approval.shortCommand)
--                hidesAllowedLine = false
--            }
--            return outcome
--        }
-+        let answer = AnsweredApproval(command: approval.shortCommand, choice: choice, subject: .init(approval.kind))
-+        return sendAnswer(approval.id, on: channel, result: ["choice": .string(choice.rawValue)],
-+                          showing: .approvals([answer])) { self.receive(approval) }
-     }
-
-     /// Hides the “Allowed in this chat” line. What Hermes allowed stays allowed, and listed.
-@@ -1270,13 +1258,39 @@
-             let values = picked[question.id] ?? []
-             answers[question.id] = values.isEmpty ? .null : .string(ClarifyPrompt.encode(values, for: question))
-         }
--        let session = sessionID
-+        return sendAnswer(prompt.id, on: channel, result: ["answers": .object(answers), "outcome": "submitted"],
-+                          showing: .user(Self.summary(of: prompt, picked: picked))) { self.receive(prompt) }
-+    }
-+
-+    private func sendAnswer(
-+        _ id: String, on channel: JSONRPCChannel?, result: JSONValue, showing content: TranscriptItem.Content,
-+        restore: @escaping @MainActor () -> Void
-+    ) -> Task<NotificationOutcome, Never> {
-+        let session = sessionID, load = transcriptLoad, turn = turnsEnded
-+        let slot = state.reserveAnswer(content)
-         return Task {
--            let outcome = await channel?.respondConfirmed(
--                to: prompt.id, result: ["answers": .object(answers), "outcome": "submitted"]) ?? .done
--            if outcome == .done, self.channel() === channel, sessionID == session {
--                state.steerLocally(Self.summary(of: prompt, picked: picked))
-+            guard self.channel() === channel, sessionID == session, transcriptLoad == load else { return .settled }
-+            let outcome = await channel?.respondConfirmed(to: id, result: result) ?? .done
-+            if case .failed = outcome, await channel?.canRetryAnswer(id) == true,
-+                self.channel() === channel, sessionID == session, transcriptLoad == load, turnsEnded == turn
-+            {
-+                // Only an explicit refusal of a still-open prompt permits another manual answer.
-+                restore()
-             }
-+            guard outcome == .done, self.channel() === channel, sessionID == session, transcriptLoad == load
-+            else { return outcome }
-+            let earlier = turn != turnsEnded
-+            if let index = state.insertAnswer(slot, earlierTurn: earlier), earlier,
-+                let start = elsewhereTurnStart, index <= start
-+            {
-+                elsewhereTurnStart = start + 1
-+            }
-+            if case .approvals(let answers) = content, let answer = answers.first, answer.choice == .session,
-+                !allowedInChat.contains(answer.command)
-+            {
-+                allowedInChat.append(answer.command)
-+                hidesAllowedLine = false
-+            }
-             return outcome
-         }
-     }
-@@ -1305,8 +1319,8 @@
-     public func skip(_ prompt: ClarifyPrompt) {
-         guard let index = questions.firstIndex(where: { $0.id == prompt.id }), let channel = channel() else { return }
-         questions.remove(at: index)
--        state.addNotice(String(localized: "You skipped the question"))
--        Task { await channel.respond(to: prompt.id, result: ["outcome": "cancelled"]) }
-+        _ = sendAnswer(prompt.id, on: channel, result: ["outcome": "cancelled"],
-+                       showing: .notice(String(localized: "You skipped the question"))) { self.receive(prompt) }
-     }
-
-     /// A chat marked unread stays so while on screen; opening it again (`opened()`) reads it.
 --- a/Sources/HermesKit/Chat/Transcript.swift
 +++ b/Sources/HermesKit/Chat/Transcript.swift
-@@ -466,14 +466,42 @@
+@@ -42,6 +42,9 @@
+
+     public let id: Int
+     public var content: Content
++    /// Only needed while concurrently confirmed decisions share a live row.
++    /// After a reload any new reservation follows all of the cached decisions.
++    fileprivate var approvalSlots: [Int]?
+     /// The message's row in the gateway's store, which reactions address. Messages that arrived
+     /// live have none until the chat reloads.
+     public var rowID: Int?
+@@ -162,6 +165,7 @@
+ /// A message from `session.resume`: the gateway's display projection of the stored history.
+ struct HistoryMessage: Decodable, Sendable, Equatable {
+     let role: String
++    var submissionID: String?
+     let text: String?
+     /// Tool rows only.
+     let name: String?
+@@ -211,6 +215,7 @@
+         timestamp = try? container.decodeIfPresent(Double.self, forKey: .timestamp)
+         rowId = try? container.decodeIfPresent(Int.self, forKey: .rowId)
+         let metadata = try? container.decodeIfPresent(JSONValue.self, forKey: .displayMetadata)
++        submissionID = role == "user" ? metadata?["submission_id"]?.stringValue : nil
+         reactions = Reaction.list(metadata?["reactions"])
+         displayKind = try? container.decodeIfPresent(String.self, forKey: .displayKind)
+         displayText = metadata?["display_text"]?.stringValue
+@@ -381,6 +386,14 @@
+         append(.user(text))
+     }
+
++    /// A refused prompt is editable again, not a sent row. Leave later messages intact.
++    mutating func withdrawLocalEcho(_ id: Int?) {
++        guard let id, let index = items.firstIndex(where: { $0.id == id }),
++              items[index].rowID == nil, case .user = items[index].content else { return }
++        items.remove(at: index)
++        if index < turnStart { turnStart -= 1 }
++    }
++
+     /// Shows the user's message right away, before the gateway confirms the turn.
+     mutating func sendLocally(_ text: String) {
+         failure = nil
+@@ -456,14 +469,48 @@
 
      /// Adds an answer to this turn's approvals line (`AnsweredApproval`), or starts one.
      mutating func addAnswered(_ answer: AnsweredApproval) {
@@ -119,9 +77,16 @@
 -            items[index].content = .approvals(answers + [answer])
 -        } else {
 -            append(.approvals([answer]))
-+            items[index].content = .approvals(answers + addition)
+-        }
++            var ids = items[index].approvalSlots ?? Array(repeating: line, count: answers.count)
++            let insert = ids.firstIndex { $0 > slot.item.id } ?? ids.endIndex
++            ids.insert(contentsOf: repeatElement(slot.item.id, count: addition.count), at: insert)
++            var ordered = answers
++            ordered.insert(contentsOf: addition, at: insert)
++            items[index].approvalSlots = ids
++            items[index].content = .approvals(ordered)
 +            return nil
-         }
++        }
 +        let start = slot.after.flatMap { id in items.lastIndex { $0.id == id } }.map { $0 + 1 } ?? 0
 +        let index = items[start...].firstIndex { $0.id > slot.item.id } ?? items.endIndex
 +        items.insert(slot.item, at: index)
@@ -228,10 +193,12 @@
          if dialect == .canonical, let answer = canonical.answer(requestID, result: result) {
              let params = canonical.routed(answer.method, answer.params)
 -            Task { [weak self] in _ = await self?.deliver(answer.method, params: params) }
-+            Task { [weak self] in _ = await self?.deliver(requestID, answer.method, params: params) }
-             return
-         }
+-            return
+-        }
 -        write(["jsonrpc": "2.0", "id": .string(requestID), "result": result])
++            Task { [weak self] in _ = await self?.deliver(requestID, answer.method, params: params) }
++            return
++        }
 +        _ = reply(to: requestID, result: result)
      }
 
@@ -241,8 +208,9 @@
      func respondConfirmed(to requestID: String, result: JSONValue) async -> NotificationOutcome {
          if dialect == .canonical, let answer = canonical.answer(requestID, result: result) {
 -            return await deliver(answer.method, params: canonical.routed(answer.method, answer.params))
+-        }
 +            return await deliver(requestID, answer.method, params: canonical.routed(answer.method, answer.params))
-         }
++        }
 +        return reply(to: requestID, result: result)
 +    }
 +
@@ -302,3 +270,26 @@
              requestSink.yield(ServerRequest(id: id, method: method, params: frame["params"] ?? .null))
              return
          }
+--- a/Tests/HermesKitTests/ApprovalTests.swift
++++ b/Tests/HermesKitTests/ApprovalTests.swift
+@@ -50,7 +50,8 @@
+     @Test func allowingInThisChatIsShownUntilHiddenAndStaysListed() async throws {
+         let (thread, _) = try await openThread(waiting: request(command))
+         let approval = try #require(thread.approvals.first)
+-        thread.answer(approval, with: .session)
++        let outcome = await thread.answer(approval, with: .session)?.value
++        #expect(outcome == .done)
+         #expect(thread.allowedInChat == ["git push -u origin main"])
+         #expect(!thread.hidesAllowedLine)
+         thread.hideAllowedInChat()
+@@ -61,7 +62,9 @@
+
+     @Test func allowingOnceShowsNoLine() async throws {
+         let (thread, _) = try await openThread(waiting: request(command))
+-        thread.answer(try #require(thread.approvals.first), with: .once)
++        let approval = try #require(thread.approvals.first)
++        let outcome = await thread.answer(approval, with: .once)?.value
++        #expect(outcome == .done)
+         #expect(thread.allowedInChat.isEmpty)
+     }
+ }

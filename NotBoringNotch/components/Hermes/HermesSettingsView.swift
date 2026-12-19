@@ -2,6 +2,7 @@ import AppKit
 import HermesKit
 import KeyboardShortcuts
 import SwiftUI
+import UniformTypeIdentifiers
 
 extension Notification.Name {
     static let showHermesSettings = Notification.Name("showHermesSettings")
@@ -15,12 +16,13 @@ enum HermesSettingsPage: String, CaseIterable {
 
     var terms: [String] {
         switch self {
-        case .general: ["Gateway", "Chat", "Keyboard shortcuts", "Sign in with browser"]
+        case .general: ["Gateway", "Chat", "Keyboard shortcuts", "Toggle Hermes Chat", "Sign in with browser",
+                        "Unverified drafts", "Unassigned drafts"]
         case .bots: ["Bot order", "Default bot", "Pin", "Hide bot", "Hidden bots", "Agents"]
         case .notifications: ["Show active bots on the notch", "Replies and completed tasks", "Approvals and questions",
                               "Show reply previews", "Muted bots", "Reply banner duration"]
         case .appearance: ["Chat appearance", "Chat width", "Chat height", "Message text size", "Message avatar size",
-                           "Sent bubble color", "Working indicator"]
+                           "Sent bubble color", "Agent bubble color", "Working indicator"]
         }
     }
 
@@ -41,7 +43,7 @@ struct HermesSettingsView: View {
     @State private var page: HermesSettingsPage
     let query: String
 
-    init(query: String = "") {
+    init(query: String) {
         self.query = query
         _page = State(initialValue: HermesSettingsPage.matching(query)
             ?? (HermesChatStore.shared.gatewayID == nil ? .general : .bots))
@@ -72,7 +74,6 @@ struct HermesSettingsView: View {
             .id(page)
         }
         .navigationTitle("Hermes")
-        .onAppear { store.start() }
         .onReceive(NotificationCenter.default.publisher(for: .showHermesSettings)) { _ in
             if store.gatewayID == nil { page = .general }
         }
@@ -132,6 +133,12 @@ struct HermesSettingsView: View {
                 }
             }
         }
+        if store.gatewayID != nil { HermesRecoveredDrafts() }
+        if !store.demo, !model.isRestoring, let gateway = try? GatewayAddress(parsing: model.gatewayInput),
+           model.drafts.hasUnverifiedFiles(for: gateway) {
+            HermesUnverifiedDrafts(gateway: gateway, drafts: model.drafts)
+                .id(gateway)
+        }
         Section {
             KeyboardShortcuts.Recorder("Toggle Hermes Chat", name: .toggleHermesChat)
             LabeledContent("Select a bot by position", value: "⌘1 – ⌘9")
@@ -147,6 +154,59 @@ struct HermesSettingsView: View {
     private func signIn() {
         guard case .signedOut = store.model.session else { return }
         store.model.signIn(presenter: HermesBrowserPresenter())
+    }
+}
+
+/// A gateway may omit the account ID. Let the Mac owner recover the local
+/// content explicitly without importing it into whichever login comes next.
+private struct HermesUnverifiedDrafts: View {
+    let gateway: GatewayAddress
+    let drafts: Drafts
+    @State private var available = true
+    @State private var confirming = false
+    @State private var busy = false
+
+    var body: some View {
+        if available {
+            Section("Unverified drafts") {
+                Text("This gateway did not identify the previous account. Verify your Mac login to export its local drafts and unsent messages as JSON. Nothing will be sent.")
+                    .foregroundStyle(.secondary)
+                HStack {
+                    Button("Export drafts…") { manage(exporting: true) }
+                    Spacer()
+                    Button("Delete drafts…", role: .destructive) { confirming = true }
+                        .confirmationDialog("Delete unverified drafts and unsent messages from this Mac?",
+                                            isPresented: $confirming) {
+                            Button("Remove", role: .destructive) { manage(exporting: false) }
+                        }
+                }
+                .disabled(busy)
+            }
+        }
+    }
+
+    private func manage(exporting: Bool) {
+        busy = true
+        Task { @MainActor in
+            defer { busy = false }
+            do {
+                let action: Drafts.UnverifiedAction
+                if exporting {
+                    let panel = NSSavePanel()
+                    panel.nameFieldStringValue = "Hermes-Drafts.json"
+                    panel.allowedContentTypes = [.json]
+                    guard await panel.begin() == .OK, let url = panel.url else { return }
+                    action = .export(url)
+                } else {
+                    action = .delete
+                }
+                try await drafts.manageUnverifiedFiles(
+                    for: gateway, action: action, reason: String(localized: "Manage unverified Hermes drafts on this Mac"))
+                available = drafts.hasUnverifiedFiles(for: gateway)
+            } catch {
+                NSApp.presentError(error)
+            }
+        }
     }
 }
 

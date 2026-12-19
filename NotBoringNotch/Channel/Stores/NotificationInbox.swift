@@ -9,7 +9,7 @@
 import Foundation
 
 struct NotificationInbox: Codable, Equatable {
-    /// How many notifications are kept. Past this the oldest is forgotten.
+    /// Limit temporary Hermes alerts and persistent notifications independently.
     static let capacity = 50
 
     /// Newest first.
@@ -24,7 +24,7 @@ struct NotificationInbox: Codable, Equatable {
     /// into the channel's independent, persistent notification history.
     var forPersistence: Self {
         var copy = self
-        for item in items where item.open?.isHermes == true { copy.remove(id: item.id) }
+        copy.update { $0.open?.isHermes == true ? nil : $0 }
         return copy
     }
 
@@ -51,9 +51,14 @@ struct NotificationInbox: Codable, Equatable {
             unread.insert(notification.id)
         }
 
-        while items.count > Self.capacity {
-            let dropped = items.removeLast()
-            unread.remove(dropped.id)
+        let temporary = notification.open?.isHermes == true
+        var count = 0
+        items.removeAll { row in
+            guard (row.open?.isHermes == true) == temporary else { return false }
+            count += 1
+            guard count > Self.capacity else { return false }
+            unread.remove(row.id)
+            return true
         }
     }
 
@@ -69,10 +74,6 @@ struct NotificationInbox: Codable, Equatable {
 
     mutating func markRead(_ ids: Set<String>) {
         unread.subtract(ids)
-    }
-
-    mutating func markAllRead() {
-        unread = []
     }
 
     func notification(id: String) -> ChannelNotification? {

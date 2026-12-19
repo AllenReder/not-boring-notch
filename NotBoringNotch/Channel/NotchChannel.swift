@@ -308,10 +308,10 @@ final class NotchChannel: ObservableObject {
         inbox = stored
     }
 
-    private func saveInbox() {
-        guard Defaults[.notchChannelKeepsHistory],
-              let directory = Self.directory,
-              let data = try? JSONEncoder().encode(inbox.forPersistence) else { return }
+    private func saveInbox(unlessUnchangedFrom previous: NotificationInbox? = nil) {
+        guard Defaults[.notchChannelKeepsHistory], let directory = Self.directory else { return }
+        let stored = inbox.forPersistence
+        guard previous?.forPersistence != stored, let data = try? JSONEncoder().encode(stored) else { return }
         let url = directory.appendingPathComponent(Self.inboxFileName)
         inboxWriter.async {
             try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -329,6 +329,7 @@ final class NotchChannel: ObservableObject {
     // MARK: - Delivery
 
     func deliver(_ notification: ChannelNotification) {
+        let previous = inbox
         let leavesTheBanner = notification.level == .passive || isInboxOnScreen
         if leavesTheBanner, banners.visible?.id == notification.id { resetClock() }
 
@@ -347,17 +348,18 @@ final class NotchChannel: ObservableObject {
         if isInboxOnScreen, notification.level != .passive, notification.sound == .standard {
             playAlert()
         }
-        saveInbox()
+        saveInbox(unlessUnchangedFrom: previous)
     }
 
     /// The sender took it back: it leaves the banner and the Inbox alike.
     func withdraw(id: String) {
+        let previous = inbox
         if banners.visible?.id == id { resetClock() }
         withAnimation(.smooth(duration: 0.35)) {
             banners.remove(id: id)
             inbox.remove(id: id)
         }
-        saveInbox()
+        saveInbox(unlessUnchangedFrom: previous)
     }
 
     // MARK: - Agents
@@ -436,9 +438,9 @@ final class NotchChannel: ObservableObject {
     }
 
     /// Brings the user back to the session: its T3 thread, or the app it runs in.
-    func jump(to session: AgentSession) {
+    func jump(to session: AgentSession, on model: NotchViewModel) {
         guard let target = session.jumpTarget else { return }
-        perform(target)
+        perform(target, on: model)
     }
 
     // MARK: - In-process chats
@@ -476,9 +478,9 @@ final class NotchChannel: ObservableObject {
     }
 
     /// A direct click on the banner goes straight to Chat. Hovering still opens the Inbox.
-    func openHermes(_ notification: ChannelNotification) -> Bool {
+    func openHermes(_ notification: ChannelNotification, on model: NotchViewModel) -> Bool {
         guard case let .hermes(gatewayID, botID) = notification.open,
-              HermesActivityBridge.shared.open(gatewayID: gatewayID, botID: botID) else { return false }
+              HermesActivityBridge.shared.open(gatewayID: gatewayID, botID: botID, on: model) else { return false }
         remove(id: notification.id)
         return true
     }
@@ -565,17 +567,18 @@ final class NotchChannel: ObservableObject {
     // MARK: - The Inbox
 
     func markInboxRead() {
+        let previous = inbox
         let unread = visibleInbox.unread
         guard !unread.isEmpty else { return }
         inbox.markRead(unread)
-        saveInbox()
+        saveInbox(unlessUnchangedFrom: previous)
     }
 
     /// The notification's default action, as a click on it performs. A notification acted on is
     /// done, as on iOS: it leaves the Inbox. One with nowhere to go stays.
-    func open(_ notification: ChannelNotification) {
+    func open(_ notification: ChannelNotification, on model: NotchViewModel) {
         guard let target = notification.clickTarget else { return }
-        perform(target)
+        perform(target, on: model)
         remove(id: notification.id)
     }
 
@@ -592,28 +595,30 @@ final class NotchChannel: ObservableObject {
 
     /// The user cleared it.
     func remove(id: String) {
+        let previous = inbox
         if banners.visible?.id == id { resetClock() }
         withAnimation(.smooth(duration: 0.35)) {
             banners.remove(id: id)
             inbox.remove(id: id)
         }
-        saveInbox()
+        saveInbox(unlessUnchangedFrom: previous)
     }
 
     func clearInbox() {
+        let previous = inbox
         guard isEnabled else { return clearHermesAlerts() }
         resetClock()
         withAnimation(.smooth(duration: 0.35)) {
             banners.removeAll()
             inbox.removeAll()
         }
-        saveInbox()
+        saveInbox(unlessUnchangedFrom: previous)
     }
 
-    private func perform(_ target: ChannelOpenTarget) {
+    private func perform(_ target: ChannelOpenTarget, on model: NotchViewModel) {
         switch target {
         case let .hermes(gatewayID, botID):
-            HermesActivityBridge.shared.open(gatewayID: gatewayID, botID: botID)
+            HermesActivityBridge.shared.open(gatewayID: gatewayID, botID: botID, on: model)
         case let .url(url):
             NSWorkspace.shared.open(url)
         case let .app(identifier):

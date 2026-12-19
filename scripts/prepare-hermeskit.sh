@@ -7,8 +7,16 @@ commit=e133e93cc49e04a7eb58d2a756bcbec9e84fb07e
 package=Vendor/HermesKit
 patches=(scripts/hermeskit-patches/*.patch)
 stamp="$commit $(git hash-object scripts/prepare-hermeskit.sh "${patches[@]}")"
+# Check generated files as well as the inputs. Local edits and partial copies
+# (including a missing avatar) must not be mistaken for a prepared package.
+fingerprint() (
+    cd "$1"
+    export LC_ALL=C
+    find -s Sources Tests HermesAvatars Package.swift LICENSE -type f -exec shasum -a 256 {} + | shasum -a 256
+)
 if [[ -f "$package/HermesAvatars/hermes-mark.png" && -f "$package/Package.swift" && -f "$package/.notch-source" &&
-      $(cat "$package/.notch-source") == "$stamp" ]]; then
+      $(cat "$package/.notch-source") == "$stamp" && -f "$package/.notch-files" &&
+      $(cat "$package/.notch-files") == "$(fingerprint "$package")" ]]; then
     exit 0
 fi
 if [[ -L "$package" || ( -e "$package" && ! -f "$package/.notch-source" ) ]]; then
@@ -18,7 +26,16 @@ fi
 
 mkdir -p Vendor
 work=$(mktemp -d Vendor/.hermeskit-XXXXXXXX)
-trap 'rm -rf "$work"' EXIT
+cleanup() {
+    if [[ -d "$work/old" && ! -e "$package" ]]; then
+        if ! mv "$work/old" "$package"; then
+            echo "Could not restore the previous package. It remains in $work/old." >&2
+            return 1
+        fi
+    fi
+    rm -rf "$work"
+}
+trap cleanup EXIT
 repo=${USUAL_BOT_REPO:-}
 if [[ -z "$repo" ]]; then
     repo="$work/upstream"
@@ -52,6 +69,7 @@ for patch in "${patches[@]}"; do
     GIT_CEILING_DIRECTORIES="$(cd "$new/.." && pwd -P)" \
         git -C "$new" apply --whitespace=error "$PWD/$patch"
 done
+fingerprint "$new" > "$new/.notch-files"
 echo "$stamp" > "$new/.notch-source"
 if [[ -d "$package" ]]; then mv "$package" "$work/old"; fi
 mv "$new" "$package"

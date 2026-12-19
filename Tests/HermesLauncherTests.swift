@@ -4,6 +4,8 @@ import Foundation
 @main
 struct HermesLauncherTests {
     static func main() {
+        func unexpected() -> [HermesLauncher.Bot] { fatalError("Ordinary searches must not read the roster") }
+        precondition(HermesLauncher(query: "Finder", bots: unexpected()) == nil)
         let bots = [
             HermesLauncher.Bot(id: "three", name: "Hermes", profile: "research"),
             HermesLauncher.Bot(id: "two", name: "Hermes", profile: "default"),

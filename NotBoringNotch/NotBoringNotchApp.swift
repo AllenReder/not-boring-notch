@@ -219,10 +219,10 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         
         if Defaults[.showOnAllDisplays], let viewModel = viewModels[uuid] {
             viewModel.open()
-            coordinator.currentView = .shelf
+            coordinator.select(.shelf, on: viewModel)
         } else if !Defaults[.showOnAllDisplays], let windowScreen = window?.screen, screen == windowScreen {
             vm.open()
-            coordinator.currentView = .shelf
+            coordinator.select(.shelf, on: vm)
         }
     }
 
@@ -377,14 +377,14 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                 guard let self else { return }
 
                 self.cancelPendingClose()
-                let viewModel = self.notchUnderPointer()
+                guard let viewModel = self.notchUnderPointer() else { return }
                 switch viewModel.notchState {
                 case .closed:
                     viewModel.open()
                     self.closeNotchTask = Task { [weak viewModel] in
                         do {
                             try await Task.sleep(for: .seconds(3))
-                            if viewModel?.coordinator.currentView.usesKeyboard != true {
+                            if viewModel?.currentView.usesKeyboard != true {
                                 viewModel?.close()
                             }
                         } catch {}
@@ -448,22 +448,18 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
     @MainActor
     private func closeKeyboardTabs() {
-        guard coordinator.currentView.usesKeyboard else { return }
-        for model in [vm] + Array(viewModels.values) where model.notchState == .open {
-            model.close()
-        }
-        coordinator.currentView = .home
+        guard let owner = coordinator.tabs.keyboard?.host else { return }
+        // Lock and window teardown always relinquish the keyboard, even if
+        // sharing temporarily prevents collapsing the notch itself.
+        coordinator.dismissKeyboard(on: owner)
+        owner.close()
     }
 
     @MainActor
     private func toggleKeyboardTab(_ tab: NotchViews) {
         guard !coordinator.screenLocked else { return }
         cancelPendingClose()
-        let target = notchUnderPointer()
-        for model in viewModels.values where model !== target && model.notchState == .open {
-            model.close()
-        }
-        target.toggleKeyboardTab(tab)
+        notchUnderPointer()?.toggleKeyboardTab(tab)
     }
 
     /// A scheduled close should not interrupt typing.
@@ -476,8 +472,11 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     /// The notch a shortcut acts on: the one on the display the pointer is over, when every display
     /// has one of its own.
     @MainActor
-    private func notchUnderPointer() -> NotchViewModel {
-        guard Defaults[.showOnAllDisplays] else { return vm }
+    private func notchUnderPointer() -> NotchViewModel? {
+        guard Defaults[.showOnAllDisplays] else {
+            guard let window, window.isVisible, window.alphaValue > 0 else { return nil }
+            return vm
+        }
 
         let mouseLocation = NSEvent.mouseLocation
         for screen in NSScreen.screens where screen.frame.contains(mouseLocation) {
@@ -485,7 +484,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                 return screenViewModel
             }
         }
-        return vm
+        // Never route to the detached single-display model.
+        return NSScreen.main?.displayUUID.flatMap { viewModels[$0] } ?? viewModels.values.first
     }
 
     func playWelcomeSound() {
@@ -571,6 +571,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                 selectedScreen = mainScreen
             } else {
                 if let window = window {
+                    closeKeyboardTabs()
                     window.alphaValue = 0
                 }
                 return

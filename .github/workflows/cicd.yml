@@ -34,6 +34,10 @@ jobs:
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
     - name: Prepare the pinned HermesKit package
       run: ./scripts/prepare-hermeskit.sh
+    - name: Exercise patched HermesKit behavior
+      run: |
+        swift test --package-path Vendor/HermesKit --scratch-path build/HermesKitTests \
+          --filter '(AgentAlert|Approval|AttachRace|Attachment|AuthSession|BotState|ChatAlerts|ChatOpening|CommandCatalog|CommandRun|Drafts|DraftExpiry|GatewaySwitching|MediaStore|Outbox|Queue|QueueHold|Reconnect|Recovery)Tests'
     - name: Run tests
       run: ./scripts/run-tests.sh
     # Two promises this repository had no way to enforce: the version settings RELEASING.md

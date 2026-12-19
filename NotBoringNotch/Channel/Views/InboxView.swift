@@ -13,7 +13,6 @@ import SwiftUI
 struct InboxView: View {
     @EnvironmentObject var vm: NotchViewModel
     @ObservedObject private var channel = NotchChannel.shared
-    @ObservedObject private var coordinator = NotchViewCoordinator.shared
 
     @State private var expanded: Set<String> = []
     @State private var contentHeight: CGFloat = 0
@@ -43,7 +42,7 @@ struct InboxView: View {
             channel.focusedID = nil
         }
         .onChange(of: desiredHeight, initial: true) { _, height in
-            coordinator.contentHeight = height
+            vm.measure(height, for: .inbox)
         }
     }
 
@@ -93,7 +92,7 @@ struct InboxView: View {
                         let markHolders = channel.agents.markHolders
                         ForEach(channel.agents.ordered, id: \.key.raw) { session in
                             AgentRow(session: session, holdsMark: markHolders.contains(session.key)) {
-                                channel.jump(to: session)
+                                channel.jump(to: session, on: vm)
                                 if session.jumpTarget?.isHermes == false { vm.close() }
                             }
                             .id("agent-row:" + session.key.raw)
@@ -144,7 +143,7 @@ struct InboxView: View {
 
     private func click(_ notification: ChannelNotification) {
         if notification.clickTarget != nil {
-            channel.open(notification)
+            channel.open(notification, on: vm)
             if notification.open?.isHermes != true { vm.close() }
         } else {
             withAnimation(.smooth(duration: 0.25)) {

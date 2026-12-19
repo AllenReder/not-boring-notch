@@ -4,7 +4,8 @@ import SwiftUI
 /// Launcher and Chat share the same key window. Moving between them must not give
 /// the keyboard back to the previous app in the middle of the transition.
 struct KeyboardNotchTab: ViewModifier {
-    let tab: NotchViews
+    let visit: NotchViewCoordinator.KeyboardVisit
+    private var isChat: Bool { visit.tab == .chat }
     var isLaunching = false
     var onFocus: () -> Void = {}
     @EnvironmentObject private var vm: NotchViewModel
@@ -13,25 +14,24 @@ struct KeyboardNotchTab: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .onExitCommand { vm.close() }
-            .onAppear {
-                if tab == .chat { coordinator.showChat(on: vm, focused: window?.isKeyWindow == true) }
-            }
+            .onExitCommand { if vm.owns(visit) { vm.close() } }
             .background(WindowReader { attached in
-                guard coordinator.currentView == tab, vm.notchState == .open else { return }
+                guard vm.owns(visit) else { return }
                 window = attached
                 NSApp.activate()
+                guard vm.owns(visit) else { return }
                 attached.makeKey()
-                if tab == .chat { coordinator.showChat(on: vm, focused: attached.isKeyWindow) }
+                guard vm.owns(visit) else { return }
+                if isChat { HermesChatStore.shared.setVisible(true, focused: attached.isKeyWindow) }
                 onFocus()
             })
             .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) {
-                guard tab == .chat, let active = $0.object as? NSWindow, active === window else { return }
-                coordinator.showChat(on: vm, focused: true)
+                guard isChat, vm.owns(visit), let active = $0.object as? NSWindow, active === window else { return }
+                HermesChatStore.shared.setFocused(true)
             }
             .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-                guard tab == .chat, window?.isKeyWindow == true else { return }
-                coordinator.chatFocusChanged(on: vm, focused: true)
+                guard isChat, vm.owns(visit), window?.isKeyWindow == true else { return }
+                HermesChatStore.shared.setFocused(true)
             }
             .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) {
                 guard let resigning = $0.object as? NSWindow, resigning === window else { return }
@@ -41,7 +41,7 @@ struct KeyboardNotchTab: ViewModifier {
                 closeIfUnfocused()
             }
             .onDisappear {
-                guard !isLaunching, !coordinator.currentView.usesKeyboard,
+                guard !isLaunching, coordinator.tabs.keyboard?.host == nil,
                       NSApp.keyWindow == nil || NSApp.keyWindow === window else { return }
                 NSApp.deactivate()
             }
@@ -49,10 +49,11 @@ struct KeyboardNotchTab: ViewModifier {
 
     private func closeIfUnfocused() {
         // A hovered panel, sheet or picker can keep Chat mounted without the keyboard.
-        if tab == .chat { coordinator.chatFocusChanged(on: vm, focused: false) }
-        guard vm.notchState == .open, coordinator.currentView == tab, !vm.isMouseHovering(),
+        guard vm.owns(visit) else { return }
+        if isChat { HermesChatStore.shared.setFocused(false) }
+        guard !vm.isMouseHovering(),
               NSApp.modalWindow == nil, window?.attachedSheet == nil,
-              tab != .chat || (!vm.presentingChatPanel && !HermesVoiceRecorder.requestingPermission) else { return }
+              !isChat || (!vm.presentingChatPanel && !HermesVoiceRecorder.requestingPermission) else { return }
         vm.close()
     }
 }

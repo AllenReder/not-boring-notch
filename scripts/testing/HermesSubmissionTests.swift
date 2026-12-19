@@ -92,29 +92,67 @@ struct HermesSubmissionTests {
         let original = chat.state.items
         try ask("approval", "a1")
         try await wait { chat.approvals.count == 1 }
-        store.answer(chat) { chat.answer(chat.approvals[0], with: .session) }
+        store.answer(chat, request: .approval(chat.approvals[0].id)) { chat.answer(chat.approvals[0], with: .session) }
         _ = try await next("approval.respond")
         precondition(chat.approvals.isEmpty && chat.state.items == original)
         try reply(["status": "already_resolved"])
-        try await wait { store.answerProblems["scout"] != nil }
+        try await wait { store.firstProblem(in: chat) != nil }
         precondition(chat.state.items == original && chat.allowedInChat.isEmpty)
-        store.dismissProblem(in: chat)
+        store.dismissProblem(store.firstProblem(in: chat)!)
         try ask("clarify", "q1")
         try await wait { chat.questions.count == 1 }
-        store.answer(chat) { chat.answer(chat.questions[0], with: ["q1": ["yes"]]) }
+        store.answer(chat, request: .question(chat.questions[0].id)) { chat.answer(chat.questions[0], with: ["q1": ["yes"]]) }
         _ = try await next("clarify.respond")
         try reply(["status": "already_resolved"])
-        try await wait { store.answerProblems["scout"] != nil }
+        try await wait { store.firstProblem(in: chat) != nil }
         precondition(chat.state.items == original)
-        store.dismissProblem(in: chat)
+        // Leave the first problem visible while a different response succeeds.
+        let unresolved = store.firstProblem(in: chat)!
         try ask("approval", "a2")
         try await wait { chat.approvals.count == 1 }
-        store.answer(chat) { chat.answer(chat.approvals[0], with: .deny) }
+        store.answer(chat, request: .approval(chat.approvals[0].id)) { chat.answer(chat.approvals[0], with: .deny) }
         _ = try await next("approval.respond")
         try reply(["status": "ok"])
         try await wait { chat.state.items.count == original.count + 1 }
         guard case .approvals(let answered) = chat.state.items.last?.content,
               answered.first?.choice == .deny else { fatalError("Lost confirmed decision") }
+        precondition(store.firstProblem(in: chat)?.id == unresolved.id)
+        store.dismissProblem(unresolved)
+
+        // Concurrent decisions settle in reverse order. Dismiss only the visible problem.
+        try ask("approval", "a3")
+        try ask("clarify", "q3")
+        try await wait { chat.approvals.count == 1 && chat.questions.count == 1 }
+        store.answer(chat, request: .approval("a3")) { chat.answer(chat.approvals[0], with: .deny) }
+        _ = try await next("approval.respond")
+        let approvalID = socket.sent[seen - 1]["id"]!
+        store.answer(chat, request: .question("q3")) { chat.answer(chat.questions[0], with: ["q3": ["yes"]]) }
+        _ = try await next("clarify.respond")
+        try reply(["status": "already_resolved"])
+        try await wait { store.firstProblem(in: chat)?.request == .question("q3") }
+        let settled: JSONValue = ["jsonrpc": "2.0", "id": approvalID, "result": ["status": "already_resolved"]]
+        socket.deliver(String(decoding: try JSONEncoder().encode(settled), as: UTF8.self))
+        store.dismissProblem(store.firstProblem(in: chat)!)
+        try await wait { store.firstProblem(in: chat)?.request == .approval("a3") }
+
+        // Even the same canonical session can be attached again during a response.
+        for session in ["fixture", "replacement"] {
+            try ask("approval", "retired")
+            try await wait { chat.approvals.count == 1 }
+            store.answer(chat, request: .approval("retired")) { chat.answer(chat.approvals[0], with: .deny) }
+            _ = try await next("approval.respond")
+            let late: JSONValue = ["jsonrpc": "2.0", "id": socket.sent[seen - 1]["id"]!,
+                                   "result": ["status": "already_resolved"]]
+            chat.detach()
+            store.refreshChat()
+            try await resume(session: session)
+            socket.deliver(String(decoding: try JSONEncoder().encode(late), as: UTF8.self))
+            try await Task.sleep(for: .milliseconds(80))
+            precondition(store.firstProblem(in: chat) == nil)
+        }
+        chat.detach()
+        store.refreshChat()
+        try await resume()
         print("Passed: empty transcription, settled approval and question, confirmed decision")
         let pixel = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 1, pixelsHigh: 1, bitsPerSample: 8,
             samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
@@ -137,7 +175,7 @@ struct HermesSubmissionTests {
         precondition(failed.id == photoID && draft.attachments.isEmpty && !chat.state.isRunning && chat.lastSent == nil)
         draft.edit(failed, in: chat, store: store)
         precondition(chat.outbox == [failed] && model.drafts["scout"] == "unrelated" && draft.attachments.isEmpty)
-        chat.retry(failed)
+        store.retry(failed, in: chat)
         let retriedPhoto = try await next("prompt.submit")
         precondition(retriedPhoto["submission_id"] == image["submission_id"])
         precondition(retriedPhoto["text"] == image["text"] && retriedPhoto["attachments"] == image["attachments"])
@@ -180,9 +218,20 @@ struct HermesSubmissionTests {
         precondition(chat.outbox.count == 1 && chat.canChange(chat.outbox[0]) && chat.canRetry(chat.outbox[0]))
         precondition(model.drafts["scout"] == "typed while waiting")
 
-        chat.retry(chat.outbox[0])
+        let refused = chat.outbox[0]
+        chat.apply(GatewayEvent(type: "session.info", sessionID: "fixture", seq: nil, payload: [
+            "pending": [["status": "unknown", "admission_id": "lost", "text": "earlier"]]]))
+        precondition(chat.lostTurns.count == 1 && !store.canRetry(refused, in: chat))
+        store.retry(refused, in: chat)
+        precondition(chat.outbox == [refused] && socket.sent.count == seen)
+        chat.apply(GatewayEvent(type: "session.info", sessionID: "fixture", seq: nil, payload: ["pending": []]))
+        precondition(store.canRetry(refused, in: chat))
+        store.retry(refused, in: chat)
         let retry = try await next("prompt.submit")
         precondition(retry["submission_id"]?.stringValue == id && retry["attachments"] == nil)
+        precondition(!store.canSend(chat) && !store.canRetry(refused, in: chat))
+        store.send(chat)
+        precondition(chat.outbox.count == 1 && model.drafts["scout"] == "typed while waiting")
         try reply(["status": "started"])
         try await wait { chat.outbox.isEmpty && chat.lastSent?.content == .user("just text") }
         precondition(model.drafts["scout"] == "typed while waiting")

@@ -42,6 +42,7 @@ struct HermesChatView: View {
         .padding(.top, 4)
         .environment(\.colorScheme, .dark)
         .onChange(of: store.thread.map(ObjectIdentifier.init)) { preview.dismiss() }
+        .onChange(of: store.thread?.storedSessionID) { preview.dismiss() }
         .onDisappear { preview.dismiss() }
         .onChange(of: store.selectedID, initial: true) { store.refreshChat() }
         .onChange(of: store.gatewayID) { store.refreshChat() }
@@ -168,19 +169,23 @@ private struct HermesHistory: View {
         let items = state.items
         let lastPair = items.count - 2
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 0) {
-                ForEach(items.enumerated(), id: \.element.id) { index, item in
-                    let next = index + 1 < items.count ? items[index + 1] : nil
-                    HermesMessage(item: item, previous: index > 0 ? items[index - 1] : nil,
-                                  next: next, chat: chat, bot: bot)
-                        .offset(y: item.id == flight.active?.itemID ? 0 : flight.historyOffset)
-                        .onGeometryChange(for: CGFloat.self) { proxy in
-                            index >= lastPair ? proxy.frame(in: .named(FlightSpace.chat)).maxY : 0
-                        } action: { before, after in
-                            if let next, flight.active?.itemID == next.id, before > 0 {
-                                flight.moveHistory(by: before - after)
+            // Keep the changing bubble out of the lazy history. AppKit needs
+            // its measured height even when one user row fills the lazy stack.
+            VStack(alignment: .leading, spacing: 0) {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    ForEach(items.enumerated(), id: \.element.id) { index, item in
+                        let next = index + 1 < items.count ? items[index + 1] : nil
+                        HermesMessage(item: item, previous: index > 0 ? items[index - 1] : nil,
+                                      next: next, chat: chat, bot: bot)
+                            .offset(y: item.id == flight.active?.itemID ? 0 : flight.historyOffset)
+                            .onGeometryChange(for: CGFloat.self) { proxy in
+                                index >= lastPair ? proxy.frame(in: .named(FlightSpace.chat)).maxY : 0
+                            } action: { before, after in
+                                if let next, flight.active?.itemID == next.id, before > 0 {
+                                    flight.moveHistory(by: before - after)
+                                }
                             }
-                        }
+                    }
                 }
                 if !state.draft.isEmpty || state.isRunning {
                     HermesBubble(bot: bot, outgoing: false) {
@@ -195,10 +200,8 @@ private struct HermesHistory: View {
                     }
                     .offset(y: flight.historyOffset)
                     .background {
-                        if items.isEmpty {
-                            FirstReplyAnchor { following && !scrolling }
-                                .allowsHitTesting(false)
-                        }
+                        LiveReplyAnchor { following && !scrolling }
+                            .allowsHitTesting(false)
                     }
                     // Lazy history re-estimates its height while a reader scrolls.
                     // Only growth of the live reply should request a move to the end.
@@ -278,10 +281,10 @@ private struct HermesHistory: View {
     }
 }
 
-/// On macOS 26 a bottom-aligned first reply can outgrow its viewport before
+/// On macOS 26 a bottom-aligned reply can outgrow its viewport before
 /// AppKit commits the new scroll range. Check the real document after layout,
 /// only on growth of the live bubble and never while reading older text.
-private struct FirstReplyAnchor: NSViewRepresentable {
+private struct LiveReplyAnchor: NSViewRepresentable {
     let following: () -> Bool
 
     func makeNSView(context: Context) -> Anchor { Anchor() }

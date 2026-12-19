@@ -12,14 +12,14 @@ struct HermesLauncher {
     let matches: [Bot]
     let draft: String
 
-    init?(query: String, bots: [Bot]) {
+    init?(query: String, bots: @autoclosure () -> [Bot]) {
         guard query.first == "@" else { return nil }
         let body = query.dropFirst()
         let handle = body.prefix { !$0.isWhitespace }
         draft = String(body.dropFirst(handle.count).drop(while: { $0.isWhitespace }))
         let key = handle.lowercased()
         // Swift's stable sort preserves the user's tab order within each match rank.
-        matches = bots.compactMap { bot -> (Int, Bot)? in
+        matches = bots().compactMap { bot -> (Int, Bot)? in
             let names = [bot.profile.lowercased(), bot.name.lowercased()]
             if key.isEmpty || names.contains(key) { return (0, bot) }
             if names.contains(where: { $0.hasPrefix(key) }) { return (1, bot) }

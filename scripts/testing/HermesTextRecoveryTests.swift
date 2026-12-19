@@ -67,6 +67,7 @@ enum HermesTextRecoveryTests {
 
     static func run(in directory: URL) async throws {
         try await relaunch(in: directory.appending(path: "relaunch"))
+        try await unbound(in: directory.appending(path: "unbound"))
         try await steering(in: directory.appending(path: "steering"))
         try await held(in: directory.appending(path: "held"))
         try await lateReceipt(in: directory.appending(path: "reclaimed"))
@@ -107,6 +108,25 @@ enum HermesTextRecoveryTests {
                                              "display_metadata": ["submission_id": .string(pending.id)]]])
         precondition(chat.outbox.isEmpty && restored.drafts[outbox: "scout"].isEmpty)
         precondition(restored.socket.sentMethods == ["session.resume", "session.resume", "session.resume"])
+    }
+
+    private static func unbound(in directory: URL) async throws {
+        let disk = Drafts(directory: directory)
+        disk.load(for: testGateway)
+        disk[outbox: "scout"] = [QueuedMessage(id: "old", text: "wrong target", outbox: .sending),
+                                 QueuedMessage(id: "later", text: "waiting", outbox: .waiting)]
+        disk.save()
+        let client = try await Client(directory)
+        defer { client.socket.close() }
+        try await client.attach("replacement")
+        let chat = client.chat
+        precondition(chat.outbox.count == 2)
+        for message in chat.outbox {
+            precondition(chat.needsReview(message) && !chat.canRetry(message) && chat.canChange(message))
+            chat.retry(message)
+            chat.deleteUnsent(message)
+        }
+        precondition(client.socket.sentMethods == ["session.resume"])
     }
 
     private static func steering(in directory: URL) async throws {

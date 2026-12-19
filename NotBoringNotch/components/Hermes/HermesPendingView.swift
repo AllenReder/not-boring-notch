@@ -37,8 +37,8 @@ struct HermesPendingView: View {
                         .help(canEdit ? Text("Edit") : Text("Clear the message box before restoring this draft."))
                 }
                 if chat.canRetry(message) {
-                    Button("Retry") { chat.retry(message) }
-                        .disabled(!chat.canSend || !store.model.link.isOnline)
+                    Button("Retry") { store.retry(message, in: chat) }
+                        .disabled(!store.canRetry(message, in: chat))
                 }
                 if chat.canChange(message) {
                     Button("Discard…") { discard = message }
@@ -55,11 +55,20 @@ struct HermesPendingView: View {
             .controlSize(.small)
             .disabled(store.thread !== chat)
         }
-        if let error = store.answerProblems[chat.contactID] {
+        if store.model.drafts.saveFailed {
             HStack {
-                Text(error).lineLimit(2).help(error)
+                Text("Drafts and unsent messages could not be saved on this Mac.")
                 Spacer()
-                Button("Dismiss") { store.dismissProblem(in: chat) }
+                Button("Retry") { store.model.drafts.save() }
+            }
+            .font(.caption)
+            .foregroundStyle(.orange)
+        }
+        if let problem = store.firstProblem(in: chat) {
+            HStack {
+                Text(problem.message).lineLimit(2).help(problem.message)
+                Spacer()
+                Button("Dismiss") { store.dismissProblem(problem) }
             }
             .font(.caption)
             .foregroundStyle(.orange)
@@ -74,7 +83,7 @@ struct HermesPendingView: View {
                         }
                         ForEach(chat.questions) { prompt in
                             HermesQuestions(prompt: prompt) { answers in
-                                store.answer(chat) { chat.answer(prompt, with: answers) }
+                                store.answer(chat, request: .question(prompt.id)) { chat.answer(prompt, with: answers) }
                             }
                             Divider()
                         }
@@ -122,11 +131,11 @@ struct HermesPendingView: View {
             }
             HStack {
                 Button("Deny", role: .destructive) {
-                    store.answer(chat) { chat.answer(prompt, with: .deny) }
+                    store.answer(chat, request: .approval(prompt.id)) { chat.answer(prompt, with: .deny) }
                 }
                 if prompt.choices.contains(.once), !prompt.command.isEmpty {
                     Button("Allow once") {
-                        store.answer(chat) { chat.answer(prompt, with: .once) }
+                        store.answer(chat, request: .approval(prompt.id)) { chat.answer(prompt, with: .once) }
                     }
                 } else {
                     Text("Open Usual Bot for more options.").font(.caption)

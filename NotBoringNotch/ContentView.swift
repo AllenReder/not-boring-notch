@@ -61,7 +61,7 @@ struct ContentView: View {
     /// comes and goes with the tab gives the surface a new identity on every switch, and a surface
     /// with a new identity does not animate its size — it only fades.
     private var swipeUpBelongsToTheList: Bool {
-        coordinator.currentView.usesKeyboard || coordinator.currentView == .inbox
+        vm.currentView.usesKeyboard || vm.currentView == .inbox
     }
 
     private var topCornerRadius: CGFloat {
@@ -79,13 +79,13 @@ struct ContentView: View {
     // The notch's straight side walls begin where the top curves end.
     private var wallInset: CGFloat {
         guard vm.notchState == .open else { return cornerRadiusInsets.closed.bottom }
-        if coordinator.currentView == .chat { return topCornerRadius }
+        if vm.currentView == .chat { return topCornerRadius }
         return Defaults[.cornerRadiusScaling] ? cornerRadiusInsets.opened.top : cornerRadiusInsets.opened.bottom
     }
 
     private var contentInset: CGFloat {
         guard vm.notchState == .open else { return 0 }
-        return coordinator.currentView == .chat ? HermesChatLayout.edgeInset : openNotchBottomPadding
+        return vm.currentView == .chat ? HermesChatLayout.edgeInset : openNotchBottomPadding
     }
 
     private var currentNotchShape: NotchShape {
@@ -174,7 +174,7 @@ struct ContentView: View {
     }
 
     var body: some View {
-        let chatOpen = vm.notchState == .open && coordinator.currentView == .chat && !coordinator.screenLocked
+        let chatOpen = vm.notchState == .open && vm.currentView == .chat && !coordinator.screenLocked
         // Calculate scale based on gesture progress only
         let gestureScale: CGFloat = {
             guard gestureProgress != 0 else { return 1.0 }
@@ -278,7 +278,7 @@ struct ContentView: View {
                                 try? await Task.sleep(for: .milliseconds(100))
                                 guard !Task.isCancelled else { return }
                                 await MainActor.run {
-                                    if !self.coordinator.currentView.usesKeyboard && self.vm.notchState == .open && !self.isHovering && !self.vm.isBatteryPopoverActive && !SharingStateManager.shared.preventNotchClose {
+                                    if !self.vm.currentView.usesKeyboard && self.vm.notchState == .open && !self.isHovering && !self.vm.isBatteryPopoverActive && !SharingStateManager.shared.preventNotchClose {
                                         self.vm.close()
                                     }
                                 }
@@ -303,7 +303,7 @@ struct ContentView: View {
                                 try? await Task.sleep(for: .milliseconds(100))
                                 guard !Task.isCancelled else { return }
                                 await MainActor.run {
-                                    if !self.coordinator.currentView.usesKeyboard && !self.vm.isBatteryPopoverActive && !self.isHovering && self.vm.notchState == .open && !SharingStateManager.shared.preventNotchClose && !Defaults[.preventAutoClose] {
+                                    if !self.vm.currentView.usesKeyboard && !self.vm.isBatteryPopoverActive && !self.isHovering && self.vm.notchState == .open && !SharingStateManager.shared.preventNotchClose && !Defaults[.preventAutoClose] {
                                         self.vm.close()
                                     }
                                 }
@@ -366,7 +366,7 @@ struct ContentView: View {
 
             if isTargeted {
                 if vm.notchState == .closed {
-                    coordinator.currentView = .shelf
+                    coordinator.select(.shelf, on: vm)
                     doOpen()
                 }
                 return
@@ -382,7 +382,7 @@ struct ContentView: View {
                 }
 
                 vm.dropEvent = false
-                if !SharingStateManager.shared.preventNotchClose {
+                if !SharingStateManager.shared.preventNotchClose && !vm.currentView.usesKeyboard {
                     vm.close()
                 }
             }
@@ -508,22 +508,27 @@ struct ContentView: View {
             if vm.notchState == .open {
                 VStack {
                     Group {
-                        switch coordinator.currentView {
+                        switch vm.currentView {
                         case .home:
                             NotchHomeView(albumArtNamespace: albumArtNamespace)
                         case .shelf:
                             ShelfView()
                         case .launcher:
-                            LauncherView()
+                            if let visit = coordinator.tabs.keyboard, vm.owns(visit) {
+                                LauncherView(visit: visit)
+                                    .id(ObjectIdentifier(visit))
+                                    .transition(.identity)
+                            }
                         case .chat:
-                            if !coordinator.screenLocked {
-                                HermesChatView(onClose: vm.close)
+                            if let visit = coordinator.tabs.keyboard, vm.owns(visit) {
+                                HermesChatView(onClose: { if vm.owns(visit) { vm.close() } })
                                     .environment(vm.attachmentPicker)
                                     .environment(vm.imagePreview)
                                     .opacity(vm.presentingChatPanel ? 0 : 1)
                                     .accessibilityHidden(vm.presentingChatPanel)
-                                    .modifier(KeyboardNotchTab(tab: .chat))
-                                    .onDisappear { coordinator.hideChat(on: vm) }
+                                    .modifier(KeyboardNotchTab(visit: visit))
+                                    .id(ObjectIdentifier(visit))
+                                    .transition(.identity)
                             }
                         case .performance:
                             PerformanceView()
@@ -697,8 +702,8 @@ struct ContentView: View {
     }
 
     private func handleClosedTap() {
-        guard vm.notchState == .closed, !coordinator.currentView.usesKeyboard else { return }
-        if case let .banner(banner) = closedContent, channel.openHermes(banner) {
+        guard vm.notchState == .closed, !vm.currentView.usesKeyboard else { return }
+        if case let .banner(banner) = closedContent, channel.openHermes(banner, on: vm) {
             doOpen()
         } else {
             openAtPointer(tapped: true)
@@ -708,20 +713,20 @@ struct ContentView: View {
     /// Hover and swipe can open the Inbox without taking focus. Only an explicit
     /// tap on a single Hermes portrait enters the keyboard-driven Chat tab.
     private func openAtPointer(tapped: Bool = false) {
-        guard !coordinator.currentView.usesKeyboard else { return }
+        guard !vm.currentView.usesKeyboard else { return }
         let content = closedContent ?? .nothing
         let split = content.sharesMusicWithAgents(channel.agents.summary)
         if split, let screen = getScreenFrame(vm.screenUUID), NSEvent.mouseLocation.x < screen.midX {
-            coordinator.currentView = .home
+            coordinator.select(.home, on: vm)
         } else if tapped && (split || content.residents.first == .agents) {
             let active = channel.agents.ordered.filter { $0.phase != .idle }
             if active.count == 1, let only = active.first, only.agent == .hermes {
-                channel.jump(to: only)
+                channel.jump(to: only, on: vm)
             } else {
-                coordinator.currentView = .inbox
+                coordinator.select(.inbox, on: vm)
             }
         } else if split {
-            coordinator.currentView = .inbox
+            coordinator.select(.inbox, on: vm)
         }
         doOpen()
     }
@@ -735,12 +740,12 @@ struct ContentView: View {
         case .open:
             // An opening that chose its own tab is not the user reaching for the banner, and does
             // not count as seeing it.
-            guard !coordinator.currentView.usesKeyboard, !vm.anyDropZoneTargeting else { return }
+            guard !vm.currentView.usesKeyboard, !vm.anyDropZoneTargeting else { return }
             // The banner the closed notch was drawing a moment ago — not merely the one whose turn
             // it is, which a HUD or the battery notice may have been covering.
             guard case let .banner(shown) = ClosedNotchArbiter.resolve(closedSituation),
                   channel.notchOpened(showingBanner: shown) else { return }
-            coordinator.currentView = .inbox
+            coordinator.select(.inbox, on: vm)
         case .closed:
             channel.notchClosed()
         }
@@ -788,7 +793,7 @@ struct ContentView: View {
                     }
                     
                     // A keyboard tab closes on Escape or focus loss, even if the pointer leaves.
-                    if self.vm.notchState == .open && !self.vm.isBatteryPopoverActive && !SharingStateManager.shared.preventNotchClose && !Defaults[.preventAutoClose] && !self.coordinator.currentView.usesKeyboard {
+                    if self.vm.notchState == .open && !self.vm.isBatteryPopoverActive && !SharingStateManager.shared.preventNotchClose && !Defaults[.preventAutoClose] && !self.vm.currentView.usesKeyboard {
                         self.vm.close()
                     }
                 }

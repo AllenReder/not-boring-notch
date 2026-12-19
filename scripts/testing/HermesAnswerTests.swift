@@ -14,6 +14,19 @@ enum HermesAnswerTests {
     }
 
     static func run(in _: URL) async throws {
+        var state = ThreadState(history: [HistoryMessage(role: "user", text: "Start")], running: true)
+        func reserve(_ command: String) -> ThreadState.AnswerSlot {
+            state.reserveAnswer(.approvals([AnsweredApproval(command: command, choice: .once)]))
+        }
+        let firstSlot = reserve("a")
+        state.insertAnswer(firstSlot, earlierTurn: false)
+        let b = reserve("b")
+        let c = reserve("c")
+        state.insertAnswer(c, earlierTurn: false)
+        state.insertAnswer(b, earlierTurn: false)
+        guard case .approvals(let decisions) = state.items.last?.content else { fatalError("Missing decisions") }
+        precondition(decisions.map(\.command) == ["a", "b", "c"])
+
         let socket = FakeSocket()
         defer { socket.close() }
         let channel = JSONRPCChannel(socket: socket, heartbeatInterval: .noProbe, probeAfter: .noProbe)

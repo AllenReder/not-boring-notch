@@ -8,9 +8,7 @@
 import SwiftUI
 
 struct TabButton: View {
-    let label: String
     let icon: String
-    let selected: Bool
     let onClick: () -> Void
     
     var body: some View {
@@ -24,7 +22,7 @@ struct TabButton: View {
 }
 
 #Preview {
-    TabButton(label: "Home", icon: "tray.fill", selected: true) {
+    TabButton(icon: "tray.fill") {
         print("Tapped")
     }
 }

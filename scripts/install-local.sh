@@ -19,6 +19,9 @@ previous="$dest/.$name.previous"
 
 verify() {
     local helper entitlements key
+    local required=(app-sandbox network.client network.server device.audio-input files.user-selected.read-write)
+    # Existing installs and the rollback copy can predate one-click image downloads.
+    if [[ ${2:-existing} == new ]]; then required+=(files.downloads.read-write); fi
     [[ -d "$1" && ! -L "$1" ]] || die "Missing or invalid app: $1"
     [[ $(plutil -extract CFBundleIdentifier raw "$1/Contents/Info.plist") == "$identifier" ]] ||
         die "Unexpected bundle ID at $1"
@@ -29,7 +32,7 @@ verify() {
         die "Missing or unexpected personal XPC helper at $1"
     entitlements=$(codesign -d --entitlements - --xml "$1" 2>/dev/null) ||
         die "Cannot read signed entitlements at $1"
-    for key in app-sandbox network.client network.server device.audio-input files.user-selected.read-write; do
+    for key in "${required[@]}"; do
         [[ $(plutil -extract "com\.apple\.security\.${key//./\\.}" raw -expect bool - \
             <<< "$entitlements" 2>/dev/null) == true ]] || die "Missing signed entitlement $key at $1"
     done
@@ -77,7 +80,7 @@ if [[ "$mode" == --rollback ]]; then
     ditto "$previous" "$new"
 else
     if [[ "$mode" == --from-app ]]; then
-        verify "$2"
+        verify "$2" new
         ditto "$2" "$new"
         if [[ -f Vendor/HermesKit/LICENSE && ! -e "$new/Contents/Resources/HermesKit-LICENSE" ]]; then
             mkdir -p "$new/Contents/Resources"
@@ -103,7 +106,7 @@ else
     codesign --force --deep --sign - --preserve-metadata=entitlements "$new"
 fi
 
-verify "$new"
+if [[ "$mode" == --rollback ]]; then verify "$new"; else verify "$new" new; fi
 check_idle
 if [[ -d "$app" ]]; then mv "$app" "$work/old"; fi
 mv "$new" "$app"

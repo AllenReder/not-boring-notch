@@ -48,6 +48,10 @@ cp NotBoringNotch/NotBoringNotch.entitlements "$work/partial.plist"
 plutil -replace 'com\.apple\.security\.device\.audio-input' -bool false "$work/partial.plist"
 codesign --force --sign - --entitlements "$work/partial.plist" "$bundle"
 expect_failure --from-app "$bundle"
+cp NotBoringNotch/NotBoringNotch.entitlements "$work/legacy.plist"
+plutil -remove 'com\.apple\.security\.files\.downloads\.read-write' "$work/legacy.plist"
+codesign --force --sign - --entitlements "$work/legacy.plist" "$bundle"
+expect_failure --from-app "$bundle"
 [[ ! -e "$installed" ]] || exit 1
 sign_fixture "$helper_id"
 "$installer" --from-app "$bundle"
@@ -56,6 +60,9 @@ expect_failure --rollback
 [[ $(codesign -d --entitlements - --xml "$installed" 2>/dev/null |
     plutil -extract 'com\.apple\.security\.app-sandbox' raw -) == true ]] || exit 1
 
+# The installer must still upgrade from, inspect and roll back to an older signed version.
+codesign --force --sign - --entitlements "$work/legacy.plist" "$installed"
+"$installer" --status
 plutil -replace CFBundleShortVersionString -string 2.0 "$plist"
 expect_failure --from-app "$bundle"  # Broken signature.
 sign_fixture "$helper_id"

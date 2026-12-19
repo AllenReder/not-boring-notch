@@ -13,9 +13,10 @@
 import SwiftUI
 
 struct InboxHeaderButton: View {
+    @EnvironmentObject private var vm: NotchViewModel
     @ObservedObject private var channel = NotchChannel.shared
     @ObservedObject private var coordinator = NotchViewCoordinator.shared
-    private var isSelected: Bool { coordinator.currentView == .inbox }
+    private var isSelected: Bool { vm.currentView == .inbox }
 
     var body: some View {
         // Stay visible until the user leaves the Inbox, even after clearing its last item.
@@ -24,7 +25,7 @@ struct InboxHeaderButton: View {
             Button {
                 withAnimation(.smooth) {
                     // A second press goes back where the notch normally opens, like a toggle.
-                    coordinator.currentView = isSelected ? .home : .inbox
+                    coordinator.select(isSelected ? .home : .inbox, on: vm)
                 }
             } label: {
                 Capsule()

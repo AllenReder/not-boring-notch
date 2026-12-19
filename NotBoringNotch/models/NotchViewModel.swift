@@ -39,10 +39,23 @@ class NotchViewModel: NSObject, ObservableObject {
     /// The middle of the closed notch that content keeps out of: the camera housing and a margin.
     @Published var closedNotchGap: CGFloat = getClosedNotchGap()
 
+    var currentView: NotchViews { coordinator.tabs.tab(on: self) }
+
+    func owns(_ visit: NotchViewCoordinator.KeyboardVisit) -> Bool {
+        notchState == .open && !coordinator.screenLocked && coordinator.tabs.owns(visit, on: self)
+    }
+
+    // Launcher and Inbox can occupy different screens at the same time.
+    @Published private var measuredContent: (tab: NotchViews, height: CGFloat)?
+    func measure(_ height: CGFloat, for tab: NotchViews) {
+        guard notchState == .open, currentView == tab else { return }
+        measuredContent = (tab, height)
+    }
+
     let attachmentPicker = HermesAttachmentPicker()
     let imagePreview = HermesImagePreview()
     var presentingChatPanel: Bool {
-        notchState == .open && coordinator.currentView == .chat && (attachmentPicker.isActive || imagePreview.isActive)
+        notchState == .open && currentView == .chat && (attachmentPicker.isActive || imagePreview.isActive)
     }
 
     var chatSize: CGSize {
@@ -55,16 +68,16 @@ class NotchViewModel: NSObject, ObservableObject {
     /// Derived, so the open state and the tab can never disagree about it.
     var notchSize: CGSize {
         guard notchState == .open else { return closedNotchSize }
-        if coordinator.currentView == .chat {
+        if currentView == .chat {
             guard presentingChatPanel else { return chatSize }
             return HermesChatLayout.pickerSize(expanded: chatSize, header: notchHeaderHeight,
                                                bottomClearance: bottomClearance)
         }
-        let declared = coordinator.currentView.expandedSize
+        let declared = currentView.expandedSize
         // A tab that knows how tall what it is showing is asks for that instead of the whole
         // surface: the header and the padding below the content are the notch's, not the tab's.
-        guard let content = coordinator.contentHeight else { return declared }
-        let height = notchHeaderHeight + content + openNotchBottomPadding
+        guard let content = measuredContent, content.tab == currentView else { return declared }
+        let height = notchHeaderHeight + content.height + openNotchBottomPadding
         // Never taller than the tab declared: that height is what the window was sized for.
         return CGSize(width: declared.width, height: min(height, declared.height))
     }
@@ -242,11 +255,11 @@ class NotchViewModel: NSObject, ObservableObject {
 
     func toggleKeyboardTab(_ tab: NotchViews) {
         guard tab.usesKeyboard, !coordinator.screenLocked else { return }
-        if notchState == .open, coordinator.currentView == tab {
+        if notchState == .open, currentView == tab {
             close()
             return
         }
-        coordinator.currentView = tab
+        coordinator.select(tab, on: self)
         open()
     }
 
@@ -262,17 +275,21 @@ class NotchViewModel: NSObject, ObservableObject {
             isCameraExpanded = false
         }
         self.notchState = .closed
+        measuredContent = nil
         self.isBatteryPopoverActive = false
-        self.coordinator.sneakPeek.show = false
         self.edgeAutoOpenActive = false
+        // Background windows are also laid out and closed on a display change.
+        // Closing them must not reset the editor on the active display.
+        if let owner = coordinator.tabs.keyboard?.host, owner !== self { return }
+        self.coordinator.sneakPeek.show = false
 
         // Set the current view to shelf if it contains files and the user enables openShelfByDefault
         // Otherwise, if the user has not enabled openLastShelfByDefault, set the view to home
         if !ShelfStateViewModel.shared.isEmpty && Defaults[.openShelfByDefault] {
-            coordinator.currentView = .shelf
-        } else if !coordinator.openLastTabByDefault || coordinator.currentView.usesKeyboard {
+            coordinator.select(.shelf, on: self)
+        } else if !coordinator.openLastTabByDefault || currentView.usesKeyboard {
             // Hovering over the notch must never take focus from the active app.
-            coordinator.currentView = .home
+            coordinator.select(.home, on: self)
         }
     }
 

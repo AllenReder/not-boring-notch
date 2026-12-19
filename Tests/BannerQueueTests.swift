@@ -268,7 +268,7 @@ struct BannerQueueTestsRunner {
         checkQueue(inbox.items.first?.title ?? "", "a again", "with its new content")
         checkQueue(inbox.unreadCount == 2, "both unread")
 
-        inbox.markAllRead()
+        inbox.markRead(inbox.unread)
         inbox.deliver(reminder("c"), read: true)
         checkQueue(inbox.unreadCount == 0, "delivered while the Inbox is on screen is read")
 

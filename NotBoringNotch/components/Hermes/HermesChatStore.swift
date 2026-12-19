@@ -11,11 +11,30 @@ final class HermesChatStore {
     let demo: Bool
     private var displayedThread: ChatThread?
     private var displayedGateway: String?
-    var thread: ChatThread? { gatewayID == displayedGateway ? displayedThread : nil }
+    var thread: ChatThread? {
+        guard gatewayID == displayedGateway, let displayedThread, model.owns(displayedThread) else { return nil }
+        return displayedThread
+    }
+    @ObservationIgnored var onRename: ((_ old: String, _ new: String, _ gateway: String) -> Void)?
     private var visible = false
     private var focused = false
     private var started = false
-    private(set) var answerProblems: [String: String] = [:]
+    enum AnswerID: Equatable {
+        case approval(String)
+        case question(String)
+    }
+
+    struct AnswerProblem: Identifiable {
+        let id = UUID()
+        fileprivate weak var owner: ChatThread?
+        fileprivate let target: ChatThread.AttachmentTarget
+        let request: AnswerID
+        let message: String
+
+        @MainActor fileprivate var current: Bool { owner?.attachmentTarget == target }
+    }
+
+    private var answerProblems: [AnswerProblem] = []
     private var recipients: [String: String] = [:]
     private var orders: [String: HermesBotOrder] = [:]
     private let preferences: UserDefaults?
@@ -51,6 +70,22 @@ final class HermesChatStore {
         self.demo = demo
         self.preferences = preferences
         model.threadRenamed = { old, new in HermesVoiceDraft.move(from: old, to: new) }
+        model.agentRenamed = { [weak self] old, new in
+            guard let self, let gateway = self.gatewayID else { return }
+            self.followRename(from: old, to: new, on: gateway)
+            self.onRename?(old, new, gateway)
+        }
+        model.unresolvedAttachments = { [weak self] old in
+            // An ambiguous replacement may keep the same selected ID. Re-open only
+            // after the roster mutation finishes and the retired chat is gone.
+            if self?.displayedThread === old {
+                Task { @MainActor [weak self] in
+                    if self?.displayedThread === old { self?.refreshChat() }
+                }
+            }
+            let draft = HermesVoiceDraft.forChat(old)
+            return (draft.unuploaded?.caption ?? "", draft.attachments + (draft.unuploaded?.files ?? []))
+        }
         recipients = preferences?.dictionary(forKey: Self.recipientKey) as? [String: String] ?? [:]
         if let data = preferences?.data(forKey: Self.orderKey) {
             orders = (try? JSONDecoder().decode([String: HermesBotOrder].self, from: data)) ?? [:]
@@ -93,8 +128,7 @@ final class HermesChatStore {
 
     /// HermesKit's rename map lasts only for this connection. Persist the new ID
     /// now, without opening a chat while the gateway is still updating its roster.
-    func followRename(from old: String, to new: String, on gateway: String) {
-        guard gateway == gatewayID else { return }
+    private func followRename(from old: String, to new: String, on gateway: String) {
         if let order = orders[gateway] {
             let updated = order.followingRenames(model.currentID(for:))
             if updated != order { saveOrder(updated, for: gateway) }
@@ -249,27 +283,48 @@ final class HermesChatStore {
         model.drafts[id] = HermesChatPolicy.appending(text, to: model.drafts[id])
     }
 
-    func dismissProblem(in chat: ChatThread) {
-        guard thread === chat else { return }
-        answerProblems[chat.contactID] = nil
+    func firstProblem(in chat: ChatThread) -> AnswerProblem? {
+        answerProblems.first { $0.owner === chat && $0.current }
     }
 
-    /// HermesKit removes a prompt synchronously if it is still live and a reply can be sent.
-    /// Never submit a replacement decision automatically after a lost acknowledgement.
-    func answer(_ chat: ChatThread, submit: () -> Task<NotificationOutcome, Never>?) {
-        guard thread === chat, let gatewayID, model.link.isOnline, chat.canSend, let task = submit() else { return }
+    func dismissProblem(_ problem: AnswerProblem) {
+        answerProblems.removeAll { $0.id == problem.id || !$0.current }
+    }
+
+    /// A settled card can be followed by an unrelated success on the same Bot.
+    /// Match both the request and the live attachment before changing feedback.
+    func answer(_ chat: ChatThread, request: AnswerID, submit: () -> Task<NotificationOutcome, Never>?) {
+        guard thread === chat, let gatewayID, model.link.isOnline,
+              let target = chat.attachmentTarget, let task = submit() else { return }
         Task {
             let outcome = await task.value
-            guard let contact = bot(for: chat.contactID, on: gatewayID),
+            guard chat.attachmentTarget == target, let contact = bot(for: chat.contactID, on: gatewayID),
                   model.thread(for: contact) === chat else { return }
+            answerProblems.removeAll { !$0.current || ($0.owner === chat && $0.request == request) }
+            let message: String
             switch outcome {
-            case .done: answerProblems[chat.contactID] = nil
+            case .done: return
             case .settled:
-                answerProblems[chat.contactID] = String(localized: "This request was already handled or expired. Your answer was not applied.")
-            case .failed(let reason): answerProblems[chat.contactID] = reason
-            @unknown default: break
+                message = String(localized: "This request was already handled or expired. Your answer was not applied.")
+            case .failed(let reason): message = reason
+            @unknown default: return
             }
+            answerProblems.append(AnswerProblem(owner: chat, target: target, request: request, message: message))
         }
+    }
+
+    private func allowsDelivery(_ chat: ChatThread) -> Bool {
+        model.link.isOnline && model.owns(chat) && chat.canSend && chat.lostTurns.isEmpty && chat.approvals.isEmpty
+            && chat.questions.isEmpty && chat.secrets.isEmpty && chat.vaultPrompts.isEmpty && chat.connection == nil
+    }
+
+    func canRetry(_ message: QueuedMessage, in chat: ChatThread) -> Bool {
+        thread === chat && allowsDelivery(chat) && chat.outbox.first == message && chat.canRetry(message)
+    }
+
+    func retry(_ message: QueuedMessage, in chat: ChatThread) {
+        guard canRetry(message, in: chat) else { return }
+        chat.retry(message)
     }
 
     func canSend(_ chat: ChatThread, hasAttachments: Bool = false) -> Bool {
@@ -285,10 +340,8 @@ final class HermesChatStore {
     }
 
     private func readyToSend(_ chat: ChatThread, hasAttachments: Bool) -> Bool {
-        guard case .online = model.link, chat.canSend, chat.lostTurns.isEmpty,
-              chat.approvals.isEmpty, chat.questions.isEmpty, chat.secrets.isEmpty,
-              chat.vaultPrompts.isEmpty, chat.connection == nil,
-              !chat.outbox.contains(where: { $0.outbox == .failed }) else { return false }
+        // Keep the next draft in the editor until the local retry has a receipt.
+        guard allowsDelivery(chat), chat.outbox.isEmpty else { return false }
         if hasAttachments { return chat.canSendAttachments }
         return !model.drafts[chat.contactID].trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }

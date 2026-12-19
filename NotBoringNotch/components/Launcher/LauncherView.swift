@@ -9,6 +9,7 @@ import SwiftUI
 
 /// Search apps, or start with @ to compose a draft for a Hermes Bot.
 struct LauncherView: View {
+    let visit: NotchViewCoordinator.KeyboardVisit
     @EnvironmentObject var vm: NotchViewModel
     @ObservedObject private var coordinator = NotchViewCoordinator.shared
     @ObservedObject private var recents = LauncherRecents.shared
@@ -42,11 +43,10 @@ struct LauncherView: View {
     }
 
     private var results: Results {
-        if query.hasPrefix("@") {
-            let bots = HermesChatStore.shared.launcherBots.map {
-                HermesLauncher.Bot(id: $0.id, name: $0.name, profile: $0.details?.profile ?? $0.id)
-            }
-            if let search = HermesLauncher(query: query, bots: bots) { return .bots(search) }
+        if let search = HermesLauncher(query: query, bots: HermesChatStore.shared.launcherBots.map {
+            HermesLauncher.Bot(id: $0.id, name: $0.name, profile: $0.details?.profile ?? $0.id)
+        }) {
+            return .bots(search)
         }
         return .apps(LauncherList(apps: model.apps, recents: recentApps, query: query, metrics: metrics))
     }
@@ -67,7 +67,7 @@ struct LauncherView: View {
         }
         .padding(.horizontal, 6)
         .onAppear { model.refresh() }
-        .modifier(KeyboardNotchTab(tab: .launcher, isLaunching: isLaunching) { isSearching = true })
+        .modifier(KeyboardNotchTab(visit: visit, isLaunching: isLaunching) { isSearching = true })
         // A new query is a new list: it starts at the top, on its first row.
         .onChange(of: query) { _, _ in
             selection = 0
@@ -76,7 +76,7 @@ struct LauncherView: View {
         // The surface follows what is on it: a search with two matches has no reason to be the
         // height of a list it is not showing. The window was sized for the maximum already.
         .onChange(of: height(for: results), initial: true) { _, height in
-            if coordinator.currentView == .launcher { coordinator.contentHeight = height }
+            if vm.owns(visit) { vm.measure(height, for: .launcher) }
         }
     }
 
@@ -166,6 +166,7 @@ struct LauncherView: View {
             Group {
                 if HermesChatStore.shared.gatewayID == nil {
                     Button("Sign in to Hermes…") {
+                        guard vm.owns(visit) else { return }
                         vm.close()
                         SettingsWindowController.shared.showHermesSettings()
                     }.buttonStyle(.plain)
@@ -270,14 +271,14 @@ struct LauncherView: View {
 
     private func compose(to bot: HermesLauncher.Bot, draft: String) {
         let store = HermesChatStore.shared
-        guard !coordinator.screenLocked, store.launcherBots.contains(where: { $0.id == bot.id }) else { return }
+        guard vm.owns(visit), store.launcherBots.contains(where: { $0.id == bot.id }) else { return }
         store.select(bot.id, prefill: draft)
-        coordinator.currentView = .chat
+        coordinator.select(.chat, on: vm)
     }
 
     /// Launches, and leaves focus to the app that opens: this surface is done.
     private func open(_ app: LauncherApp?) {
-        guard let app else { return }
+        guard vm.owns(visit), let app else { return }
         isLaunching = true
         NSWorkspace.shared.openApplication(
             at: app.url, configuration: NSWorkspace.OpenConfiguration())
@@ -328,9 +329,13 @@ final class LauncherModel: ObservableObject {
 }
 
 #Preview {
-    LauncherView()
-        .environmentObject(NotchViewModel())
-        .frame(width: 578, height: 396)
-        .padding()
-        .background(.black)
+    let vm = NotchViewModel()
+    let _ = vm.coordinator.select(.launcher, on: vm)
+    if let visit = vm.coordinator.tabs.keyboard {
+        LauncherView(visit: visit)
+            .environmentObject(vm)
+            .frame(width: 578, height: 396)
+            .padding()
+            .background(.black)
+    }
 }

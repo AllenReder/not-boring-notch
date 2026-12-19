@@ -224,42 +224,6 @@
 
      /// The words after one of `commands` that starts `text`, if there are any.
      nonisolated static func words(after commands: Set<String>, in text: String) -> String? {
---- a/Sources/HermesKit/Chat/ChatThread.swift
-+++ b/Sources/HermesKit/Chat/ChatThread.swift
-@@ -63,6 +63,7 @@
-     public internal(set) var sentImages: [String: Data] = [:]
-     /// Skills and commands this chat's `/` menu offers; loaded by `loadCommands()`.
-     public internal(set) var commands: [SlashCommand] = []
-+    @ObservationIgnored var commandLoad = 0
-     /// Text a command put back for you to edit and send (`/retry`); the message box takes it.
-     public var prefill: String?
-     /// Files a queued message you're editing put back; the message box takes them.
-@@ -661,6 +662,7 @@
-         processCheck = nil
-         branchCheck?.cancel()
-         sessionID = nil
-+        if !commands.isEmpty { commands = [] }
-         // A reply that ends while the link is down isn't timed.
-         turnTiming = TurnTiming()
-         vaultPrompts = []
-@@ -901,14 +903,15 @@
-             runInBackground(task)
-             return
-         }
--        if text.split(separator: " ").first?.lowercased() == "/reasoning" {
-+        if text.split(separator: " ").first?.lowercased() == SlashCommand.reasoning {
-             runReasoningCommand(text)
-             return
-         }
-         if let command = command(in: text),
-             !state.isRunning || Self.goalCommands.contains(command.name.lowercased())
-         {
--            Task { await run(command, text: text, sessionID: sessionID, channel: channel) }
-+            let token = openToken
-+            Task { await run(command, text: text, sessionID: sessionID, channel: channel, token: token) }
-             return
-         }
-         if let prompt = questionTheBoxAnswers {
 --- a/Tests/HermesKitTests/CommandTests.swift
 +++ b/Tests/HermesKitTests/CommandTests.swift
 @@ -50,6 +50,107 @@

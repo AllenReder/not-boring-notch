@@ -21,6 +21,22 @@ struct HermesNotificationTests {
         precondition(prefs.applying(to: request) == request)
         precondition(prefs.showsActivity(for: "atlas", on: "work"))
 
+        var full = NotificationInbox()
+        for n in 0..<NotificationInbox.capacity {
+            let data = Data("{\"id\":\"external-\(n)\",\"title\":\"Other\"}".utf8)
+            full.deliver(try ChannelNotification.decode(data))
+        }
+        let saved = full
+        for n in 0...NotificationInbox.capacity {
+            full.deliver(atlas.notice(badge: .waiting, subtitle: "Local", preview: nil, requestID: "r\(n)"))
+        }
+        precondition(full.hermesOnly.items.count == NotificationInbox.capacity)
+        full.markRead(full.hermesOnly.unread)
+        precondition(full.forPersistence == saved && full.unread == saved.unread)
+        full.update { $0.open?.isHermes == true ? nil : $0 }
+        let restoredInbox = try JSONDecoder().decode(NotificationInbox.self, from: JSONEncoder().encode(full.forPersistence))
+        precondition(restoredInbox == saved && full == saved)
+
         var queue = BannerQueue()
         var inbox = NotificationInbox()
         for notice in [reply, external, failure, request] {

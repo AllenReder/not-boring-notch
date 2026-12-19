@@ -54,6 +54,22 @@ extension HermesMediaParts {
     }
 }
 
+/// A file belongs to the stored Bot Chat. Reconnecting to it can change the
+/// live RPC session without changing the file or interrupting its playback.
+struct HermesMediaFile: Hashable {
+    let gateway: String
+    let botID: String
+    let profile: String
+    let sessionID: String
+    let path: String
+
+    @MainActor var isCurrent: Bool {
+        let store = HermesChatStore.shared
+        return store.gatewayID == gateway && store.thread?.contactID == botID
+            && store.thread?.storedSessionID == sessionID
+    }
+}
+
 struct HermesMediaContent<Words: View>: View {
     let text: String
     let item: TranscriptItem
@@ -72,18 +88,24 @@ struct HermesMediaContent<Words: View>: View {
                     switch part {
                     case .text(let plain):
                         if !plain.isEmpty { words(plain) }
-                    case .image(let path):
-                        HermesMediaConsent(path: path) {
-                            HermesMediaImage(path: path, profile: profile, sent: chat.sentImages[path])
-                        }
-                        .id(path)
-                    case .audio(let path):
-                        if let gateway = store.gatewayID {
-                            let key = HermesVoiceClip.Key(gateway: gateway, botID: chat.contactID,
-                                                         profile: profile, path: path,
-                                                         messageID: item.id, rowID: item.rowID)
-                            HermesMediaVoice(key: key, transcript: transcripts[path])
-                                .id(key)
+                    case .image(let path), .audio(let path):
+                        if let gateway = store.gatewayID, let sessionID = chat.storedSessionID {
+                            let file = HermesMediaFile(gateway: gateway, botID: chat.contactID, profile: profile,
+                                                       sessionID: sessionID, path: path)
+                            if case .image = part {
+                                HermesMediaConsent(path: path) {
+                                    HermesMediaImage(file: file, sent: chat.sentImages[path])
+                                }
+                                .id(file)
+                            } else {
+                                let key = HermesVoiceClip.Key(file: file, messageID: item.id, rowID: item.rowID)
+                                HermesMediaVoice(key: key, transcript: transcripts[path])
+                                    .id(key)
+                            }
+                        } else {
+                            // The offline transcript has no confirmed media owner until the first attach.
+                            Label((path as NSString).lastPathComponent, systemImage: "icloud.slash")
+                                .font(.callout).lineLimit(1).truncationMode(.middle)
                         }
                     case .file(let path):
                         Label((path as NSString).lastPathComponent, systemImage: "doc")
@@ -161,8 +183,7 @@ enum HermesMediaLoader {
 }
 
 private struct HermesMediaImage: View {
-    let path: String
-    let profile: String
+    let file: HermesMediaFile
     let sent: Data?
     private struct Loaded {
         let thumbnail: CGImage
@@ -196,7 +217,8 @@ private struct HermesMediaImage: View {
             }
         }
         .task(id: attempt) {
-            guard image == nil else { return }
+            guard image == nil, file.isCurrent else { return }
+            let path = file.path
             failed = false
             let media = HermesChatStore.shared.model.media
             do {
@@ -209,12 +231,13 @@ private struct HermesMediaImage: View {
                     defer { try? FileManager.default.removeItem(at: file) }
                     data = try Data(contentsOf: file, options: .mappedIfSafe)
                 } else {
-                    data = try await media.file(at: path, profile: profile)
+                    data = try await media.file(at: path, profile: file.profile, sessionID: file.sessionID)
                 }
                 try Task.checkCancellation()
                 guard let decoded = await HermesMediaLoader.thumbnail(data),
                       let original = HermesImageAsset(data: data, path: path) else { throw GatewayError.invalidResponse }
                 try Task.checkCancellation()
+                guard file.isCurrent else { return }
                 image = Loaded(thumbnail: decoded, original: original)
             } catch {
                 if !Task.isCancelled { failed = true }
