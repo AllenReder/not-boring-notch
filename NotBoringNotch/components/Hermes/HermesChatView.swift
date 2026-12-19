@@ -1,3 +1,4 @@
+import AppKit
 import HermesKit
 import SwiftUI
 
@@ -145,14 +146,9 @@ private struct HermesSideQuestions: View {
 }
 
 private struct HermesHistory: View {
-    private struct End: Equatable {
-        let offset: CGFloat
-        let visible: Bool
-
-        init(_ geometry: ScrollGeometry) {
-            offset = max(0, geometry.contentSize.height - geometry.containerSize.height)
-            visible = offset == 0 || geometry.visibleRect.maxY >= geometry.contentSize.height - 12
-        }
+    private static func atEnd(_ geometry: ScrollGeometry) -> Bool {
+        geometry.contentSize.height <= geometry.containerSize.height ||
+            geometry.visibleRect.maxY >= geometry.contentSize.height - 12
     }
 
     let chat: ChatThread
@@ -193,6 +189,12 @@ private struct HermesHistory: View {
                         }
                     }
                     .offset(y: flight.historyOffset)
+                    .background {
+                        if items.isEmpty {
+                            FirstReplyAnchor { following && !scrolling }
+                                .allowsHitTesting(false)
+                        }
+                    }
                     // Lazy history re-estimates its height while a reader scrolls.
                     // Only growth of the live reply should request a move to the end.
                     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { previous, current in
@@ -231,22 +233,15 @@ private struct HermesHistory: View {
                 flight.cancel()
                 scrolling = true
             case .idle:
-                if scrolling { following = End(context.geometry).visible }
+                if scrolling { following = Self.atEnd(context.geometry) }
                 flight.scrolling = false
                 scrolling = false
             default: break
             }
         }
-        .onScrollGeometryChange(for: End.self) { End($0) } action: { previous, end in
-            flight.nearBottom = end.visible
-            if end.visible || scrolling {
-                following = end.visible
-            } else if following, items.isEmpty, state.isRunning, end.offset > previous.offset {
-                // On a first reply the bubble can grow past the viewport before
-                // the scroll view commits its new range. Use the committed offset.
-                // With history, lazy estimates can change without a new word.
-                position.scrollTo(y: end.offset)
-            }
+        .onScrollGeometryChange(for: Bool.self) { Self.atEnd($0) } action: { _, atEnd in
+            flight.nearBottom = atEnd
+            if atEnd || scrolling { following = atEnd }
         }
         .onChange(of: items.isEmpty) { _, empty in
             guard empty else { return }
@@ -275,6 +270,32 @@ private struct HermesHistory: View {
     private func jumpToLatest() {
         following = true
         position.scrollTo(edge: .bottom)
+    }
+}
+
+/// On macOS 26 a bottom-aligned first reply can outgrow its viewport before
+/// AppKit commits the new scroll range. Check the real document after layout,
+/// only on growth of the live bubble and never while reading older text.
+private struct FirstReplyAnchor: NSViewRepresentable {
+    let following: () -> Bool
+
+    func makeNSView(context: Context) -> Anchor { Anchor() }
+    func updateNSView(_ view: Anchor, context: Context) { view.following = following }
+
+    final class Anchor: NSView {
+        var following: () -> Bool = { false }
+
+        override func setFrameSize(_ size: NSSize) {
+            let grew = size.height > frame.height
+            super.setFrameSize(size)
+            guard grew else { return }
+            DispatchQueue.main.async { [weak self] in
+                guard let self, window != nil, following(),
+                      let scroll = enclosingScrollView, let document = scroll.documentView,
+                      scroll.documentVisibleRect.maxY < document.bounds.maxY - 12 else { return }
+                document.scrollToVisible(NSRect(x: 0, y: document.bounds.maxY - 1, width: 1, height: 1))
+            }
+        }
     }
 }
 
