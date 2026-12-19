@@ -32,7 +32,7 @@ class SettingsWindowController: NSWindowController {
     private func setupWindow() {
         guard let window = window else { return }
         
-        window.title = "Not Boring Notch Settings"
+        window.title = "Not Boring Notch Local Settings"
         window.titlebarAppearsTransparent = false
         window.titleVisibility = .visible
         window.toolbarStyle = .unified
@@ -58,6 +58,13 @@ class SettingsWindowController: NSWindowController {
         window.delegate = self
     }
     
+    func showHermesSettings() {
+        showWindow()
+        DispatchQueue.main.async {
+            NotificationCenter.default.post(name: .showHermesSettings, object: nil)
+        }
+    }
+
     func showWindow() {
         // Set app to regular mode first
         NSApp.setActivationPolicy(.regular)

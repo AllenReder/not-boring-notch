@@ -116,6 +116,10 @@ For the full payload, interruption levels, withdrawal, and the v1 `/reminder` ro
 
 ---
 
+## Personal build with Hermes Chat
+
+The `local` branch targets macOS 26 or later. Follow the [personal build guide](docs/local-build.md) to prepare HermesKit before opening Xcode. Press `⌥Return` to resume a conversation or type `@bot` in the launcher to open a draft. The Homebrew and DMG instructions below install the public release.
+
 ## 🚀 Installation
 
 **System Requirements:**

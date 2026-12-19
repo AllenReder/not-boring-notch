@@ -27,7 +27,7 @@ enum AgentAdapter {
         guard let json = (try? JSONSerialization.jsonObject(with: payload)) as? [String: Any] else {
             throw AgentAdapterError.malformed
         }
-        let dialect = dialect(of: agent)
+        guard let dialect = dialect(of: agent) else { return nil }
         let hook = Hook(json: json, askUserTools: dialect.askUserTools)
 
         guard let name = hook.string("hook_event_name"),
@@ -82,12 +82,13 @@ enum AgentAdapter {
         let events: [String: (Hook) -> AgentEvent?]
     }
 
-    private static func dialect(of agent: AgentKind) -> Dialect {
+    private static func dialect(of agent: AgentKind) -> Dialect? {
         switch agent {
         case .claudeCode: return claudeCode
         case .codex: return codex
         case .pi: return pi
         case .opencode: return opencode
+        case .hermes: return nil
         }
     }
 

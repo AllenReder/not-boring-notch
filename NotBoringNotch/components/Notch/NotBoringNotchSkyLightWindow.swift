@@ -62,6 +62,7 @@ class NotBoringNotchSkyLightWindow: NSPanel {
     override func close() {
         for monitor in monitors { NSEvent.removeMonitor(monitor) }
         monitors.removeAll()
+        if let model { model.coordinator.dismissKeyboard(on: model) }
         model?.surfaceChanged = nil
         model?.menuInsets = EdgeInsets()
         super.close()
@@ -102,8 +103,10 @@ class NotBoringNotchSkyLightWindow: NSPanel {
         let insets = EdgeInsets(top: 0, leading: visible.minX - bounds.minX,
                                 bottom: 0, trailing: bounds.maxX - visible.maxX)
         if model.menuInsets != insets { model.menuInsets = insets }
-        let ignore = !dragging && model.notchState == .closed
-            && !visible.insetBy(dx: visible == bounds ? -2 : 0, dy: -4).contains(point)
+        // The backing panel fits Chat, but a smaller tab must leave the desktop below it clickable.
+        // The open panel can overlap even the header, especially on short screens.
+        let ignore = model.presentingChatPanel
+            || (!dragging && !visible.insetBy(dx: visible == bounds ? -2 : 0, dy: -4).contains(point))
         if ignoresMouseEvents != ignore { ignoresMouseEvents = ignore }
     }
 
@@ -182,9 +185,11 @@ class NotBoringNotchSkyLightWindow: NSPanel {
     
     private var observers: Set<AnyCancellable> = []
     
-    /// Only the launcher asks for the keyboard: it is the one surface with a field to type in.
     /// Answering yes for every state would let a click on the notch take the keyboard from the app
     /// the user is working in.
-    override var canBecomeKey: Bool { NotchViewCoordinator.shared.currentView == .launcher }
+    override var canBecomeKey: Bool {
+        guard let model, let visit = model.coordinator.tabs.keyboard else { return false }
+        return model.owns(visit)
+    }
     override var canBecomeMain: Bool { false }
 }

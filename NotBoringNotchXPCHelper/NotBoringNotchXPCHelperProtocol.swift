@@ -38,7 +38,7 @@ import Foundation
 /*
  To use the service from an application or other process, use NSXPCConnection to establish a connection to the service by doing something like this:
 
-     connectionToService = NSXPCConnection(serviceName: "com.allenreder.notboringnotch.NotBoringNotchXPCHelper")
+     connectionToService = NSXPCConnection(serviceName: "com.allenreder.notboringnotch.local.NotBoringNotchXPCHelper")
      connectionToService.remoteObjectInterface = NSXPCInterface(with: (any NotBoringNotchXPCHelperProtocol).self)
      connectionToService.resume()
 

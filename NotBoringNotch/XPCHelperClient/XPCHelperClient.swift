@@ -5,7 +5,7 @@ import AsyncXPCConnection
 final class XPCHelperClient: NSObject {
     nonisolated static let shared = XPCHelperClient()
     
-    private let serviceName = "com.allenreder.notboringnotch.NotBoringNotchXPCHelper"
+    private let serviceName = "com.allenreder.notboringnotch.local.NotBoringNotchXPCHelper"
     
     private var remoteService: RemoteXPCService<NotBoringNotchXPCHelperProtocol>?
     private var connection: NSXPCConnection?

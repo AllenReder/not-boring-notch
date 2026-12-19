@@ -1,0 +1,336 @@
+--- a/Sources/HermesKit/Chat/ChatModel.swift
++++ b/Sources/HermesKit/Chat/ChatModel.swift
+@@ -234,7 +234,7 @@
+     func runReasoningCommand(_ text: String) {
+         guard let sessionID, let channel = channel() else { return }
+         state.showCommand(text)
+-        let words = (Self.words(after: ["/reasoning"], in: text) ?? "").split(separator: " ").map(String.init)
++        let words = (Self.words(after: [SlashCommand.reasoning], in: text) ?? "").split(separator: " ").map(String.init)
+         let global = words.contains { ["--global", "-g", "global"].contains($0.lowercased()) }
+         let typed = words.filter {
+             !["--global", "-g", "global", "--session", "-s", "session"].contains($0.lowercased())
+@@ -248,7 +248,9 @@
+         // A level the model doesn't take goes as the one Hermes would send; other words go as typed.
+         let asked = ReasoningLevel(rawValue: typed.lowercased())
+         let value = model.flatMap { asked?.nearest(in: reasoningLevels(for: $0)) }?.rawValue ?? typed
++        let token = openToken
+         Task {
++            guard attached(sessionID, channel, token) else { return }
+             var params: [String: JSONValue] = [
+                 "session_id": .string(sessionID), "key": "reasoning", "value": .string(value),
+             ]
+@@ -259,6 +261,7 @@
+             }
+             do {
+                 let result = try await channel.call("config.set", params: .object(params))
++                guard attached(sessionID, channel, token) else { return }
+                 let applied = result["value"]?.stringValue ?? value
+                 if let level = ReasoningLevel(rawValue: applied.lowercased()) { model?.reasoning = level }
+                 state.addNotice(
+@@ -266,6 +269,7 @@
+                         ? String(localized: "Thinking set to \(applied) for this Bot")
+                         : String(localized: "Thinking set to \(applied) in this chat"))
+             } catch {
++                guard attached(sessionID, channel, token) else { return }
+                 state.addNotice(String(localized: "/reasoning didn't run: \(AppModel.describe(error))"))
+             }
+         }
+--- a/Sources/HermesKit/Chat/ChatThread+Background.swift
++++ b/Sources/HermesKit/Chat/ChatThread+Background.swift
+@@ -20,7 +20,7 @@
+ extension ChatThread {
+     /// `/bg` (or `/background`) and its words: the background task in a message, if it is one.
+     nonisolated static func backgroundTask(in text: String) -> String? {
+-        words(after: ["/bg", "/background"], in: text)
++        words(after: SlashCommand.backgroundTasks, in: text)
+     }
+
+     /// Starts `text` on a fresh agent in the background. Works while the agent replies, too.
+--- a/Sources/HermesKit/Chat/ChatThread+Commands.swift
++++ b/Sources/HermesKit/Chat/ChatThread+Commands.swift
+@@ -15,6 +15,16 @@
+     public let kind: Kind
+
+     public var id: String { name }
++
++    static let sideQuestions: Set<String> = ["/btw"]
++    static let backgroundTasks: Set<String> = ["/bg", "/background"]
++    static let reasoning = "/reasoning"
++
++    /// The messenger routes these commands separately only with a non-empty argument.
++    public var requiresArgument: Bool {
++        let key = name.lowercased()
++        return Self.sideQuestions.contains(key) || Self.backgroundTasks.contains(key)
++    }
+
+     public init(name: String, description: String, kind: Kind) {
+         self.name = name
+@@ -54,13 +64,32 @@
+             localized: "\(name) doesn't work here: it's one chat per Bot. Nothing was sent.")
+     }
+
+-    /// Loads the `/` menu: the agent's skills, its quick and plugin commands, and Hermes's
+-    /// built-ins that make sense here. Keeps the old list if the gateway can't answer.
+-    public func loadCommands() async {
+-        guard let sessionID, let channel = channel() else { return }
+-        guard let catalog = try? await channel.call("commands.catalog", params: ["session_id": .string(sessionID)])
+-        else { return }
++    /// During a reply most slash words would steer the Bot as ordinary text.
++    /// Only offer the routes that send() can still dispatch in this state.
++    public var availableCommands: [SlashCommand] {
++        guard canSend else { return [] }
++        guard state.isRunning else { return commands }
++        return commands.filter {
++            let name = $0.name.lowercased()
++            return $0.requiresArgument || name == SlashCommand.reasoning || Self.goalCommands.contains(name)
++        }
++    }
++
++    /// Refresh from this attachment only. A failed refresh keeps the last good
++    /// list, but an old attachment or a superseded load must never replace it.
++    @discardableResult
++    public func loadCommands() async -> Bool {
++        guard canSend, !Task.isCancelled else { return false }
++        if isDemo { return true }
++        guard let sessionID, let channel = channel() else { return false }
++        let token = openToken
++        commandLoad += 1
++        let load = commandLoad
++        guard let catalog = try? await channel.call("commands.catalog", params: ["session_id": .string(sessionID)]),
++              !Task.isCancelled, load == commandLoad, attached(sessionID, channel, token),
++              case .array = catalog["pairs"] else { return false }
+         commands = Self.commands(in: catalog)
++        return true
+     }
+
+     nonisolated static func commands(in catalog: JSONValue) -> [SlashCommand] {
+@@ -77,17 +106,14 @@
+         }()
+         var seen: Set<String> = []
+         return pairs.compactMap { pair -> SlashCommand? in
+-            guard case .array(let fields) = pair, let name = fields.first?.stringValue, name.hasPrefix("/"),
+-                seen.insert(name).inserted
+-            else { return nil }
++            guard case .array(let fields) = pair, let name = fields.first?.stringValue,
++                  name.hasPrefix("/"), name.count > 1, !name.contains(where: \.isWhitespace) else { return nil }
++            let key = name.lowercased()
++            guard !typedNotInMessenger.contains(key), !noUseInMessenger.contains(key),
++                  (registry[name] ?? registry[key])?["desktop"]?.stringValue == nil,
++                  seen.insert(key).inserted else { return nil }
+             let description = fields.dropFirst().first?.stringValue ?? ""
+-            if skills.contains(name) { return SlashCommand(name: name, description: description, kind: .skill) }
+-            if let meta = registry[name] {
+-                guard meta["desktop"]?.stringValue == nil, !notInMessenger.contains(name),
+-                    !noUseInMessenger.contains(name)
+-                else { return nil }
+-            }
+-            return SlashCommand(name: name, description: description, kind: .command)
++            return SlashCommand(name: name, description: description, kind: skills.contains(name) ? .skill : .command)
+         }
+     }
+
+@@ -100,9 +126,10 @@
+
+     /// Runs a command through `command.dispatch` and does what it answers: send a message (a
+     /// skill), show output, put text back in the message box, or run the command it aliases.
+-    func run(_ command: SlashCommand, text: String, sessionID: String, channel: JSONRPCChannel, depth: Int = 0)
+-        async
+-    {
++    func run(
++        _ command: SlashCommand, text: String, sessionID: String, channel: JSONRPCChannel, token: Int, depth: Int = 0
++    ) async {
++        guard attached(sessionID, channel, token) else { return }
+         let argument = String(text.dropFirst(command.name.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+         // The goal shows above the message box, so what its commands print is said there instead.
+         let isGoal = Self.goalCommands.contains(command.name.lowercased())
+@@ -119,6 +146,7 @@
+                     "session_id": .string(sessionID), "name": .string(String(command.name.dropFirst())),
+                     "arg": .string(argument),
+                 ])
++            guard attached(sessionID, channel, token) else { return }
+             switch result["type"]?.stringValue {
+             case "skill", "send":
+                 guard let message = result["message"]?.stringValue, !message.isEmpty else { break }
+@@ -136,11 +164,12 @@
+                 let aliased = SlashCommand(name: "/" + target.trimmingPrefix("/"), description: "", kind: .command)
+                 await run(
+                     aliased, text: aliased.name + (argument.isEmpty ? "" : " " + argument), sessionID: sessionID,
+-                    channel: channel, depth: depth + 1)
++                    channel: channel, token: token, depth: depth + 1)
+             default:
+                 // `exec` and `plugin`: output to read, no turn.
+                 if isGoal {
+                     await loadGoal()
++                    guard attached(sessionID, channel, token) else { return }
+                     if goal != goalBefore { break }
+                 }
+                 state.showCommand(text)
+@@ -153,17 +182,22 @@
+         } catch GatewayError.rpc(code: 4018, let message) where message.hasPrefix("not a quick/plugin") {
+             // Not a quick, plugin or skill command: a Hermes built-in, which runs as Hermes's own
+             // slash command (on the live chat where the gateway applies it there).
+-            await runBuiltin(command, text: text, sessionID: sessionID, channel: channel)
++            await runBuiltin(command, text: text, sessionID: sessionID, channel: channel, token: token)
+         } catch {
++            guard attached(sessionID, channel, token) else { return }
+             state.addNotice(String(localized: "\(command.name) didn't run: \(AppModel.describe(error))"))
+         }
+     }
+
+-    private func runBuiltin(_ command: SlashCommand, text: String, sessionID: String, channel: JSONRPCChannel) async {
++    private func runBuiltin(
++        _ command: SlashCommand, text: String, sessionID: String, channel: JSONRPCChannel, token: Int
++    ) async {
++        guard attached(sessionID, channel, token) else { return }
+         do {
+             let result = try await channel.call(
+                 "slash.exec", params: ["session_id": .string(sessionID), "command": .string(text)],
+                 timeout: .seconds(120))
++            guard attached(sessionID, channel, token) else { return }
+             if result["type"]?.stringValue == "send", let message = result["message"]?.stringValue?.nonBlank {
+                 // A command that composed the next message (/prompt): send it as yours.
+                 state.sendLocally(message)
+@@ -174,6 +208,7 @@
+             state.addOutput(result["output"]?.stringValue?.nonBlank ?? String(localized: "(no output)"))
+             if let warning = result["warning"]?.stringValue?.nonBlank { state.addNotice(warning) }
+         } catch {
++            guard attached(sessionID, channel, token) else { return }
+             state.addNotice(String(localized: "\(command.name) didn't run: \(AppModel.describe(error))"))
+         }
+     }
+--- a/Sources/HermesKit/Chat/ChatThread+Goal.swift
++++ b/Sources/HermesKit/Chat/ChatThread+Goal.swift
+@@ -31,10 +31,11 @@
+     /// nothing shows.
+     func loadGoal() async {
+         guard let sessionID = liveSessionID, let channel = channel() else { return }
++        let token = openToken
+         let seen = goalUpdates
+         let result = try? await channel.call("session.control.read", params: ["session_id": .string(sessionID)])
+         // An update that came while this was read is newer than it.
+-        guard goalUpdates == seen, liveSessionID == sessionID else { return }
++        guard goalUpdates == seen, attached(sessionID, channel, token) else { return }
+         adoptGoal(result?["control"], live: false)
+     }
+
+--- a/Sources/HermesKit/Chat/ChatThread+SideQuestions.swift
++++ b/Sources/HermesKit/Chat/ChatThread+SideQuestions.swift
+@@ -17,7 +17,7 @@
+
+ extension ChatThread {
+     /// `/btw` and its words: the side question in a message, if it is one.
+-    nonisolated static func sideQuestion(in text: String) -> String? { words(after: ["/btw"], in: text) }
++    nonisolated static func sideQuestion(in text: String) -> String? { words(after: SlashCommand.sideQuestions, in: text) }
+
+     /// The words after one of `commands` that starts `text`, if there are any.
+     nonisolated static func words(after commands: Set<String>, in text: String) -> String? {
+--- a/Tests/HermesKitTests/CommandTests.swift
++++ b/Tests/HermesKitTests/CommandTests.swift
+@@ -50,6 +50,107 @@
+         return (thread, gateway)
+     }
+
++    @Test func catalogShowsOnlyUsableNamesAndRoutesForTheCurrentTurn() async throws {
++        let (thread, gateway) = try await openThread()
++        let load = Task { await thread.loadCommands() }
++        let params = try await gateway.answer(1, method: "commands.catalog", result: [
++            "pairs": [
++                ["/Help", "Help"], ["/help", "Duplicate"], ["/research", "Lookup"],
++                ["/new", "Reset"], ["/RESET", "Alias"], ["/save", "Save"], ["/model", "Terminal"],
++                ["/", "Empty"], ["/foo bar", "Multiple words"], ["/btw"], ["/bg"], ["/background"],
++                ["/reasoning"], ["/goal"], ["/subgoal"],
++            ],
++            "commands": ["/model": ["desktop": "hidden"]],
++            "skills": ["/research": [:], "/new": [:]],
++        ])
++        #expect(params == ["session_id": "live-1"])
++        #expect(await load.value)
++        let names = ["/btw", "/bg", "/background", "/reasoning", "/goal", "/subgoal"]
++        #expect(thread.availableCommands.map(\.name) == ["/Help", "/research"] + names)
++        #expect(thread.availableCommands.filter(\.requiresArgument).map(\.name) == ["/btw", "/bg", "/background"])
++        thread.state = ThreadState(history: [], running: true)
++        #expect(thread.availableCommands.map(\.name) == names)
++        #expect(thread.commands.count == 8)
++        thread.detach()
++        #expect(thread.commands.isEmpty && thread.availableCommands.isEmpty)
++    }
++
++    @Test func aFailedRefreshKeepsTheLatestCatalogButNotAnOlderResponse() async throws {
++        let (thread, gateway) = try await openThread()
++        let slow = Task { await thread.loadCommands() }
++        try await waitUntil { gateway.socket.sent.count == 2 }
++        let fast = Task { await thread.loadCommands() }
++        _ = try await gateway.answer(2, method: "commands.catalog", result: ["pairs": [["/current"]]])
++        #expect(await fast.value)
++        _ = try await gateway.answer(1, method: "commands.catalog", result: ["pairs": [["/old"]]])
++        #expect(await slow.value == false)
++        let failed = Task { await thread.loadCommands() }
++        _ = try await gateway.answer(3, method: "commands.catalog", error: (-32601, "unsupported"))
++        #expect(await failed.value == false)
++        #expect(thread.commands.map(\.name) == ["/current"])
++    }
++
++    /// Reuse both the channel and the session ID. Neither proves we still own the request.
++    private func reattach(_ thread: ChatThread, _ gateway: ScriptedGateway, index: Int) async throws {
++        thread.detach()
++        thread.open(knownID: "stored-1", dialect: .legacy)
++        _ = try await gateway.answer(
++            index, method: "session.resume", result: ["session_id": "live-1", "running": false, "messages": .array([])])
++        try await waitUntilOnMain { thread.isAttached }
++    }
++
++    @Test func aSupersededAttachmentCannotLoadCommandsOrStartADispatch() async throws {
++        let (thread, gateway) = try await openThread()
++        let slow = Task { await thread.loadCommands() }
++        try await waitUntil { gateway.socket.sent.count == 2 }
++        thread.send("/deploy")
++        try await reattach(thread, gateway, index: 2)
++        _ = try await gateway.answer(1, method: "commands.catalog", result: ["pairs": [["/old"]]])
++        #expect(await slow.value == false)
++        #expect(thread.availableCommands.isEmpty)
++        #expect(gateway.socket.sentMethods == ["session.resume", "commands.catalog", "session.resume"])
++    }
++
++    @Test(arguments: ["prefill", "alias", "skill", "exec", "error", "fallback", "builtin", "builtinSend"])
++    func staleCommandCompletionsCannotAffectTheNextAttachment(_ kind: String) async throws {
++        let (thread, gateway) = try await openThread()
++        let command = try #require(thread.commands.first)
++        let channel = try #require(thread.channel())
++        let token = thread.openToken
++        let task = Task {
++            await thread.run(command, text: command.name, sessionID: "live-1", channel: channel, token: token)
++        }
++        let fallback = (4018, "not a quick/plugin command")
++        let builtin = kind == "builtin" || kind == "builtinSend"
++        if builtin { _ = try await gateway.answer(1, method: "command.dispatch", error: fallback) }
++        let index = builtin ? 2 : 1
++        try await waitUntil { gateway.socket.sent.count == index + 1 }
++        try await reattach(thread, gateway, index: index + 1)
++        switch kind {
++        case "fallback", "error":
++            _ = try await gateway.answer(
++                index, method: "command.dispatch", error: kind == "fallback" ? fallback : (4018, "old error"))
++        default:
++            _ = try await gateway.answer(index, method: builtin ? "slash.exec" : "command.dispatch", result: [
++                "type": .string(kind == "builtinSend" ? "send" : kind),
++                "message": "stale", "output": "old", "target": "deploy",
++            ])
++        }
++        await task.value
++        #expect(thread.prefill == nil && thread.state.items.isEmpty && !thread.state.isRunning)
++        #expect(gateway.socket.sent.count == index + 2)
++    }
++
++    #if DEBUG
++        @Test func aDemoCatalogDoesNotRequireAGateway() async {
++            let thread = ChatThread.sample("demo", state: ThreadState(history: [], running: false))
++            thread.playsDemoReplies = true
++            thread.commands = [SlashCommand(name: "/status", description: "Status", kind: .command)]
++            #expect(await thread.loadCommands())
++            #expect(thread.availableCommands.map(\.name) == ["/status"])
++        }
++    #endif
++
+     @Test func aSkillSendsItsMessageButShowsWhatYouTyped() async throws {
+         let (thread, gateway) = try await openThread()
+         thread.send("/web-research pricing for Qdrant")

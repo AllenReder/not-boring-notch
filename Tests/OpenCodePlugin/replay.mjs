@@ -38,7 +38,7 @@ const server = http.createServer((request, response) => {
   });
 });
 await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
-const discoveryDirectory = join(home, "Library/Containers/com.allenreder.notboringnotch/Data/Library/Application Support/NotBoringNotch");
+const discoveryDirectory = join(home, "Library/Containers/com.allenreder.notboringnotch.local/Data/Library/Application Support/NotBoringNotch");
 mkdirSync(discoveryDirectory, { recursive: true });
 writeFileSync(join(discoveryDirectory, "notch-channel.json"), JSON.stringify({ port: server.address().port, token: "tok" }));
 

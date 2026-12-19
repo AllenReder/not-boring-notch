@@ -45,9 +45,9 @@ struct ChannelNotification: Codable, Equatable, Hashable, Identifiable {
     let title: String
     let subtitle: String?
     /// Markdown. Inline syntax is rendered; anything else is shown as written.
-    let body: String?
+    var body: String?
     /// Seconds the banner stays in the closed notch.
-    let duration: TimeInterval
+    var duration: TimeInterval
     let banner: ChannelBannerPersistence
     let sound: ChannelSound
     /// What clicking the notification does — iOS's default action.
@@ -347,6 +347,13 @@ enum ChannelOpenTarget: Codable, Equatable, Hashable {
     case url(URL)
     /// An application, brought forward or launched, by bundle identifier.
     case app(String)
+    /// An in-process chat. No wire payload can set this.
+    case hermes(gatewayID: String, botID: String)
+
+    var isHermes: Bool {
+        if case .hermes = self { return true }
+        return false
+    }
 }
 
 struct ChannelAction: Codable, Equatable, Hashable {

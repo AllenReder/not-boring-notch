@@ -1,0 +1,592 @@
+--- a/Sources/HermesKit/Auth/AuthSession.swift
++++ b/Sources/HermesKit/Auth/AuthSession.swift
+@@ -7,6 +7,8 @@
+ /// every rotation is written to the store at once.
+ public actor AuthSession {
+     public nonisolated let gateway: GatewayAddress
++    /// Stable account identity supplied by the sign-in, never the bearer credentials.
++    nonisolated let draftOwner: [String]?
+     private var tokens: TokenSet
+     private let store: any TokenStore
+     private let http: any HTTPTransport
+@@ -36,6 +38,8 @@
+         self.renews = renews
+         self.renewal = renewal
+         self.gateway = gateway
++        draftOwner = tokens.provider.nonBlank != nil && tokens.userID.nonBlank != nil
++            ? [tokens.provider, tokens.userID] : nil
+         self.tokens = tokens
+         self.store = store
+         self.http = http
+@@ -148,18 +152,28 @@
+         // doesn't any more, but an older one did): then ours is spent, so take its pair, and
+         // renew only if that's about to expire as well.
+         if let stored = try? store.load(for: gateway), stored.refreshToken != tokens.refreshToken {
++            // Never turn a refresh of the old sign-in into an account switch.
++            guard let draftOwner, draftOwner == [stored.provider, stored.userID] else {
++                throw GatewayError.signInRequired
++            }
+             tokens = stored
+             if !stored.expires(within: Self.refreshMargin, now: now()) { return stored }
+         }
+         let request = URLRequest.json(
+             gateway.url("/auth/native/refresh"), method: "POST",
+             body: Body(refreshToken: tokens.refreshToken, provider: tokens.provider))
+-        let fresh: TokenSet
++        var fresh: TokenSet
+         do {
+             fresh = try await http.json(TokenResponse.self, for: request).tokenSet
+         } catch GatewayError.http(status: 401, _) {
+             // The refresh token is spent or revoked: nothing left to retry with.
+-            try? store.delete(for: gateway)
++            signOut()
++            throw GatewayError.signInRequired
++        }
++        // Some refresh responses omit the unchanged identity fields.
++        if fresh.provider.isEmpty { fresh.provider = tokens.provider }
++        if fresh.userID.isEmpty { fresh.userID = tokens.userID }
++        guard fresh.provider == tokens.provider, fresh.userID == tokens.userID else {
+             throw GatewayError.signInRequired
+         }
+         tokens = fresh
+@@ -170,6 +184,8 @@
+
+     /// Forgets the tokens on this device.
+     public func signOut() {
++        // A delayed cleanup must not remove the next login's keychain item.
++        guard let saved = try? store.load(for: gateway), saved == tokens else { return }
+         try? store.delete(for: gateway)
+     }
+ }
+--- a/Sources/HermesKit/Stores/AppModel+Gateways.swift
++++ b/Sources/HermesKit/Stores/AppModel+Gateways.swift
+@@ -110,20 +110,15 @@
+                 return
+             }
+         #endif
+-        loadCache(for: gateway)
+         session = .signedIn(gateway)
+         linkStartsAfresh()
+-        sections.load(for: gateway)
+-        sections.reconcile(contacts)
+-        snoozes.load(for: gateway)
+-        pauses.load(for: gateway)
+-        drafts.load(for: gateway)
+-        restoreOutboxes()
++        // Wait for the saved sign-in before exposing its cached chats or drafts.
+         let store = tokenStore
+         signInTask = Task {
+             let tokens = await Task.detached { try? store.load(for: gateway) }.value
+             guard !Task.isCancelled, auth == nil, activeGateway?.id == saved.id else { return }
+             guard let tokens else { return signInEnded(on: gateway) }
++            loadCache(for: gateway)
+             begin(authSession(for: gateway, tokens: tokens))
+         }
+     }
+@@ -133,7 +128,9 @@
+     func signInEnded(on gateway: GatewayAddress) {
+         let other = gateways.first { $0.address != gateway }
+         alertsCleared?(nil)
+-        leave(forgetting: true)
++        // Expiry invalidates access but has no consent to destroy unsent content.
++        // Save after detaching, so in-flight submissions keep the interrupted status.
++        leave(forgetting: true, retainingDrafts: true)
+         gateways.removeAll { $0.address == gateway }
+         gatewayList.save(gateways)
+         gatewayList.activeAddress = other?.address
+@@ -158,18 +155,21 @@
+
+     /// Lets go of the gateway in use: disconnects and empties what's shown. `forgetting` also
+     /// deletes what this device kept for it and signs out; otherwise it's saved for coming back.
+-    func leave(forgetting: Bool) {
++    func leave(forgetting: Bool, retainingDrafts: Bool = false) {
+         linkTask?.cancel()
+         linkTask = nil
++        channel = nil
+         signInTask?.cancel()
+         if let auth {
+             if forgetting {
+                 cache.delete(for: auth.gateway)
+                 forgetShareRanking(for: auth.gateway)
+-                // Off the gateway's push list first, while the sign-in still works.
++                // An expired session cannot unregister devices. Don't retry with a new login.
+                 Task { [push, phone] in
+-                    await phone.forget(on: auth)
+-                    await push.forget(on: auth)
++                    if !retainingDrafts {
++                        await phone.forget(on: auth)
++                        await push.forget(on: auth)
++                    }
+                     await auth.signOut()
+                 }
+             } else {
+@@ -186,8 +186,6 @@
+         hiddenBots = []
+         // A limit's retry would otherwise send the old session's turn on whichever gateway comes next.
+         for thread in threads.values { thread.cancelRetryAtReset() }
+-        // A send under way stops with the link, rather than finishing against the next gateway.
+-        for thread in threads.values { thread.detach() }
+         threads = [:]
+         routineLists = [:]
+         routineFeatureRead = nil
+@@ -212,7 +210,7 @@
+         if forgetting {
+             sections.clear()
+             snoozes.clear()
+-            drafts.clear()
++            if retainingDrafts { drafts.unload() } else { drafts.clear() }
+             shared.clear()
+         } else {
+             sections.unload()
+--- a/Sources/HermesKit/Stores/Drafts.swift
++++ b/Sources/HermesKit/Stores/Drafts.swift
+@@ -1,3 +1,4 @@
++import CryptoKit
+ import Foundation
+ import Observation
+ import os
+@@ -24,7 +25,7 @@
+ /// each chat and room, and the messages each chat holds to send once it's connected
+ /// (`ChatThread+Outbox.swift`). It never goes to the gateway, so your other devices don't have it.
+ /// On disk it lives in Application Support, because the system may empty Caches; it's left out of
+-/// backups, and deleted on sign-out.
++/// backups. Expiry unloads it, while explicit sign-out removes this account's file.
+ @MainActor
+ public final class Drafts {
+     /// One chat's draft, watched on its own: typing in one chat used to redraw the message box of
+@@ -41,9 +42,34 @@
+     private var entries: [Contact.ID: Entry] = [:]
+     /// Messages waiting to send, by chat. Not watched: the chat shows its own copy.
+     private var outboxes: [Contact.ID: [QueuedMessage]] = [:]
++    /// A draft can outlive the cache that held the profile's last known Bot Chat.
++    private(set) var sessions: [Contact.ID: String] = [:]
++
++    /// A profile name changed hands and the former recipient is ambiguous. Export only:
++    /// no active chat can adopt an unresolved submission, including its uploaded file references.
++    public struct RecoveredDraft: Identifiable, Codable, Sendable {
++        public let id: UUID
++        public let profile: Contact.ID
++        let session: String?
++        let text: String
++        let quotes: [DraftQuote]
++        let pins: [PinnedMessage]
++        let pending: [QueuedMessage]
++        public internal(set) var attachments: [Attachment] = []
++
++        private enum CodingKeys: CodingKey { case id, profile, session, text, quotes, pins, pending }
++    }
++
++    @MainActor @Observable fileprivate final class Recovery { var items: [RecoveredDraft] = [] }
++    private let recovery = Recovery()
++    public var recoveredDrafts: [RecoveredDraft] { recovery.items }
++
+     /// `nil` keeps drafts only while the app runs, as the demo does.
+     private let directory: URL?
+-    private var gateway: GatewayAddress?
++    private var fileURL: URL?
++    @MainActor @Observable final class StorageStatus { var failed = false }
++    private let status = StorageStatus()
++    public var saveFailed: Bool { status.failed }
+     /// A change waiting to be written.
+     private var pendingSave: Task<Void, Never>?
+     /// The file is there but couldn't be read, as when iOS starts the app before the phone was
+@@ -117,11 +143,48 @@
+         return entry
+     }
+
++    var savedProfileIDs: Set<Contact.ID> {
++        var ids = Set(outboxes.keys)
++        for (id, entry) in entries where !entry.text.isEmpty || !entry.quotes.isEmpty || !entry.pins.isEmpty {
++            ids.insert(id)
++        }
++        return ids.filter { !$0.hasPrefix("room:") }
++    }
++
++    func rememberSession(_ session: String, for id: Contact.ID) {
++        guard sessions[id] != session else { return }
++        sessions[id] = session
++        if outboxes[id] != nil || entries[id] != nil { saveSoon() }
++    }
++
++    func isolate(_ id: Contact.ID, caption: String, attachments: [Attachment]) {
++        let old = entry(id)
++        let text = [old.text, caption].filter { !$0.isEmpty }.joined(separator: "\n\n")
++        let waiting = self[outbox: id]
++        guard !text.isEmpty || !old.quotes.isEmpty || !old.pins.isEmpty || !waiting.isEmpty || !attachments.isEmpty
++        else { return }
++        recovery.items.append(RecoveredDraft(
++            id: UUID(), profile: id, session: sessions[id], text: text, quotes: old.quotes,
++            pins: old.pins, pending: waiting, attachments: attachments + waiting.flatMap(\.originals)))
++        forget(id)
++        saveSoon()
++        save()
++    }
++
++    public func discardRecoveredDraft(_ id: UUID) {
++        recovery.items.removeAll { $0.id == id }
++        saveSoon()
++        save()
++    }
++
+     /// Puts these drafts in place of all the others, telling only the message boxes whose draft changed.
+     private func show(
+         texts: [Contact.ID: String], quotes: [Contact.ID: [DraftQuote]], outboxes: [Contact.ID: [QueuedMessage]] = [:],
+-        pins: [Contact.ID: [PinnedMessage]] = [:]
++        pins: [Contact.ID: [PinnedMessage]] = [:], sessions: [Contact.ID: String] = [:],
++        isolated: [RecoveredDraft] = []
+     ) {
++        self.sessions = sessions
++        recovery.items = isolated
+         self.outboxes = outboxes
+         for id in Set(entries.keys).union(texts.keys).union(quotes.keys).union(pins.keys) {
+             let entry = entry(id)
+@@ -140,6 +203,8 @@
+         var outbox: [Contact.ID: [QueuedMessage]]?
+         /// Missing from files written before pins were kept.
+         var pins: [Contact.ID: [PinnedMessage]]?
++        var sessions: [Contact.ID: String]?
++        var isolated: [RecoveredDraft]?
+     }
+
+     /// Whether the file still has the chats earlier versions kept from New Chat, which is gone. Only
+@@ -156,22 +221,28 @@
+
+     /// Writes a change that's still waiting, before the app goes away.
+     public func save() {
+-        guard pendingSave != nil else { return }
++        guard pendingSave != nil || status.failed else { return }
+         pendingSave?.cancel()
+         pendingSave = nil
+         guard let url = fileURL, var directory else { return }
+         guard !unreadable || recover(from: url) else {
++            status.failed = true
+             Self.log.error("Drafts aren't readable yet, so they weren't saved")
+             return
+         }
+         // Spaces and line breaks alone aren't a draft worth keeping.
++        let profiles = savedProfileIDs
+         let kept = Stored(
+             texts: entries.compactMapValues { $0.text.nonBlank != nil ? $0.text : nil },
+             quotes: entries.compactMapValues { $0.quotes.isEmpty ? nil : $0.quotes },
+             outbox: outboxes.isEmpty ? nil : outboxes,
+-            pins: entries.compactMapValues { $0.pins.isEmpty ? nil : $0.pins })
++            pins: entries.compactMapValues { $0.pins.isEmpty ? nil : $0.pins },
++            sessions: sessions.filter { profiles.contains($0.key) },
++            isolated: recovery.items.isEmpty ? nil : recovery.items)
+         do {
+-            guard !kept.texts.isEmpty || !kept.quotes.isEmpty || kept.outbox != nil || kept.pins?.isEmpty == false
++            status.failed = false
++            guard kept.isolated != nil || !kept.texts.isEmpty || !kept.quotes.isEmpty
++                || kept.outbox != nil || kept.pins?.isEmpty == false
+             else {
+                 if FileManager.default.fileExists(atPath: url.path) { try FileManager.default.removeItem(at: url) }
+                 return
+@@ -186,19 +257,52 @@
+             try JSONEncoder().encode(kept).write(
+                 to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+         } catch {
++            status.failed = true
+             Self.log.error("Couldn't save drafts: \(error.localizedDescription, privacy: .public)")
+         }
+     }
+
+-    /// Reads what this device keeps for `gateway`.
++    /// Only a returning sign-in can adopt a legacy, gateway-only file. A fresh
++    /// browser sign-in calls isolateLegacyFile first, before saving its tokens.
++    func load(for auth: AuthSession, login: String? = nil) {
++        guard let directory else { return }
++        let gateway = auth.gateway
++        let owner = auth.draftOwner ?? [login ?? UUID().uuidString]
++        let digest = SHA256.hash(data: Data(owner.map { "\($0.utf8.count):\($0)" }.joined().utf8))
++        let scope = (auth.draftOwner == nil ? "local-" : "account-")
++            + digest.prefix(16).map { String(format: "%02x", $0) }.joined()
++        let target = directory.appending(path: gateway.fileName + "." + scope)
++        let legacy = directory.appending(path: gateway.fileName)
++        if FileManager.default.fileExists(atPath: legacy.path) {
++            do {
++                if FileManager.default.fileExists(atPath: target.path) {
++                    try isolateLegacyFile(for: gateway)
++                } else {
++                    try FileManager.default.moveItem(at: legacy, to: target)
++                }
++            } catch {
++                // Do not overwrite the old file after a failed migration.
++                Self.log.error("Couldn't move the legacy drafts file")
++            }
++        }
++        load(at: target)
++    }
++
++    /// Earlier versions wrote these files before binding them to a sign-in.
+     func load(for gateway: GatewayAddress) {
+-        self.gateway = gateway
+-        guard let url = fileURL else { return }
++        guard let directory else { return }
++        load(at: directory.appending(path: gateway.fileName))
++    }
++
++    private func load(at url: URL) {
++        fileURL = url
++        status.failed = false
+         let data = try? Data(contentsOf: url)
+         unreadable = data == nil && FileManager.default.fileExists(atPath: url.path)
+         if let data, let stored = try? JSONDecoder().decode(Stored.self, from: data) {
+             show(
+-                texts: stored.texts, quotes: stored.quotes, outboxes: stored.outbox ?? [:], pins: stored.pins ?? [:])
++                texts: stored.texts, quotes: stored.quotes, outboxes: stored.outbox ?? [:], pins: stored.pins ?? [:],
++                sessions: stored.sessions ?? [:], isolated: stored.isolated ?? [])
+             if (try? JSONDecoder().decode(LeftOver.self, from: data))?.hasEarlierChats == true { saveSoon() }
+         } else {
+             show(
+@@ -218,7 +322,19 @@
+     private func recover(from url: URL) -> Bool {
+         guard let data = try? Data(contentsOf: url) else { return false }
+         unreadable = false
+-        guard let stored = try? JSONDecoder().decode(Stored.self, from: data) else { return true }
++        guard var stored = try? JSONDecoder().decode(Stored.self, from: data) else { return true }
++        recovery.items.append(contentsOf: stored.isolated ?? [])
++        // The roster may already have refreshed while the file was locked. Restoring
++        // that file by profile name alone would bypass the normal rename checks.
++        for (id, session) in stored.sessions ?? [:] {
++            if sessions[id] == nil { sessions[id] = session }
++            guard sessions[id] != session else { continue }
++            recovery.items.append(RecoveredDraft(
++                id: UUID(), profile: id, session: session, text: stored.texts.removeValue(forKey: id) ?? "",
++                quotes: stored.quotes.removeValue(forKey: id) ?? [], pins: stored.pins?.removeValue(forKey: id) ?? [],
++                pending: stored.outbox?.removeValue(forKey: id) ?? []))
++            saveSoon()
++        }
+         for (id, text) in stored.texts where entry(id).text.isEmpty { entry(id).text = text }
+         for (id, quotes) in stored.quotes where entry(id).quotes.isEmpty { entry(id).quotes = quotes }
+         for (id, pins) in stored.pins ?? [:] where entry(id).pins.isEmpty { entry(id).pins = pins }
+@@ -235,7 +351,8 @@
+         unreadable = false
+         if let url = fileURL { try? FileManager.default.removeItem(at: url) }
+         show(texts: [:], quotes: [:])
+-        gateway = nil
++        fileURL = nil
++        status.failed = false
+     }
+
+     /// Lets go of this gateway's, saved for coming back to it.
+@@ -243,11 +360,13 @@
+         save()
+         unreadable = false
+         show(texts: [:], quotes: [:])
+-        gateway = nil
++        fileURL = nil
++        status.failed = false
+     }
+
+     /// A Bot renamed on the gateway keeps its draft and pins.
+     func move(from old: Contact.ID, to new: Contact.ID) {
++        if let session = sessions.removeValue(forKey: old) { sessions[new] = session }
+         if let waiting = outboxes.removeValue(forKey: old) {
+             outboxes[new, default: []] += waiting
+             saveSoon()
+@@ -265,6 +384,7 @@
+
+     /// Drops the draft and pins of a Bot or room that's gone.
+     func forget(_ id: Contact.ID) {
++        sessions[id] = nil
+         if outboxes.removeValue(forKey: id) != nil { saveSoon() }
+         guard let entry = entries[id], !entry.text.isEmpty || !entry.quotes.isEmpty || !entry.pins.isEmpty
+         else { return }
+@@ -285,8 +405,54 @@
+         }
+     }
+
+-    private var fileURL: URL? {
+-        guard let directory, let gateway else { return nil }
+-        return directory.appending(path: gateway.fileName)
++    func isolateLegacyFile(for gateway: GatewayAddress) throws {
++        guard let directory else { return }
++        let legacy = directory.appending(path: gateway.fileName)
++        guard FileManager.default.fileExists(atPath: legacy.path) else { return }
++        try FileManager.default.moveItem(at: legacy, to: legacy.appendingPathExtension("local-" + UUID().uuidString))
++    }
++
++    /// Files without an account identity are available only for a local export
++    /// or deletion. No message from these files enters a chat or a send queue.
++    private func unverifiedFiles(for gateway: GatewayAddress) -> [URL] {
++        guard let directory, let files = try? FileManager.default.contentsOfDirectory(
++            at: directory, includingPropertiesForKeys: nil) else { return [] }
++        let name = gateway.fileName
++        return files.filter {
++            $0.lastPathComponent != fileURL?.lastPathComponent
++                && ($0.lastPathComponent == name || $0.lastPathComponent.hasPrefix(name + ".local-"))
++        }
++    }
++
++    public func hasUnverifiedFiles(for gateway: GatewayAddress) -> Bool {
++        !unverifiedFiles(for: gateway).isEmpty
++    }
++
++    public enum UnverifiedAction: Sendable {
++        case export(URL)
++        case delete
++    }
++
++    public func manageUnverifiedFiles(for gateway: GatewayAddress, action: UnverifiedAction, reason: String) async throws {
++        try await manageUnverifiedFiles(for: gateway, action: action, authenticate: {
++            await DeviceOwner.authenticate(reason)
++        })
++    }
++
++    func manageUnverifiedFiles(
++        for gateway: GatewayAddress, action: UnverifiedAction, authenticate: () async -> Bool
++    ) async throws {
++        let files = unverifiedFiles(for: gateway)
++        guard !files.isEmpty, await authenticate() else { return }
++        // A sign-in or sign-out during authentication could change the selection.
++        guard Set(files) == Set(unverifiedFiles(for: gateway)) else { return }
++        switch action {
++        case .export(let url):
++            let saved = try files.map { try JSONSerialization.jsonObject(with: Data(contentsOf: $0)) }
++            try JSONSerialization.data(withJSONObject: saved, options: [.prettyPrinted, .sortedKeys])
++                .write(to: url, options: [.atomic, .completeFileProtection])
++        case .delete:
++            for file in files { try FileManager.default.removeItem(at: file) }
++        }
+     }
+ }
+--- /dev/null
++++ b/Tests/HermesKitTests/DraftExpiryTests.swift
+@@ -0,0 +1,137 @@
++import Foundation
++import Testing
++
++@testable import HermesKit
++
++@MainActor
++struct DraftExpiryTests {
++    private let directory = URL.temporaryDirectory.appending(path: "notch-expiry-" + UUID().uuidString)
++    private let http = ScriptedHTTP { _ in (401, "{}") }
++
++    private func auth(_ user: String, provider: String = "nous", on gateway: GatewayAddress = testGateway) -> AuthSession {
++        AuthSession(
++            gateway: gateway,
++            tokens: TokenSet(
++                accessToken: "a0", refreshToken: "r0", expiresAt: .distantFuture, provider: provider, userID: user),
++            store: MemoryTokenStore(), http: http)
++    }
++
++    private func model() -> AppModel {
++        let model = AppModel(
++            tokenStore: MemoryTokenStore(), http: http, defaults: UserDefaults(suiteName: UUID().uuidString)!,
++            cache: OfflineCache(directory: directory.appending(path: "cache")), draftsDirectory: directory)
++        model.gatewayList.keepsNames = false
++        return model
++    }
++
++    @Test func expirationPreservesOnlyTheOriginalAccountsUnsentContent() async throws {
++        defer { try? FileManager.default.removeItem(at: directory) }
++        // Start from a pre-upgrade gateway-only file, as a returning sign-in would.
++        let saved = Drafts(directory: directory)
++        saved.load(for: testGateway)
++        saved["scout"] = "draft"
++        var item = QueuedMessage(id: "pending", text: "not delivered", outbox: .failed)
++        item.delivery = .prompt(session: "fixture")
++        saved[outbox: "scout"] = [item]
++        let old = model()
++        old.begin(auth("alice"))
++        old.drafts["scout"] = "edited immediately before expiry"
++        await old.linkTask?.value
++        #expect(old.session == .signedOut && old.auth == nil)
++        #expect(old.threads.isEmpty && old.drafts["scout"].isEmpty && old.drafts[outbox: "scout"].isEmpty)
++        #expect(http.requests.map { $0.url?.path } == ["/api/auth/ws-ticket", "/auth/native/refresh"])
++
++        let other = try GatewayAddress(parsing: "https://elsewhere.example.com")
++        for unrelated in [auth("bob"), auth("alice", provider: "other"), auth("alice", on: other), auth("")] {
++            let fresh = model()
++            fresh.setForeground(false)
++            fresh.begin(unrelated)
++            #expect(fresh.drafts["scout"].isEmpty && fresh.drafts[outbox: "scout"].isEmpty)
++            fresh.drafts["scout"] = "private to this sign-in"
++            fresh.drafts.save()
++            fresh.signOut()
++        }
++        let relaunched = model()
++        relaunched.setForeground(false)
++        relaunched.begin(auth("alice"))
++        #expect(relaunched.drafts["scout"] == "edited immediately before expiry")
++        #expect(relaunched.drafts[outbox: "scout"] == [item])
++        let chat = relaunched.thread(for: Contact(id: "scout", name: "Scout"))
++        #expect(chat.outbox == [item])
++        relaunched.signOut()
++        let cleared = Drafts(directory: directory)
++        cleared.load(for: auth("alice"))
++        #expect(cleared["scout"].isEmpty && cleared[outbox: "scout"].isEmpty)
++    }
++
++    @Test func aLoginWithoutAccountIdentityIsIsolatedAfterExpiry() async throws {
++        defer { try? FileManager.default.removeItem(at: directory) }
++        let previous = Drafts(directory: directory)
++        previous.load(for: auth(""), login: "original")
++        previous["scout"] = "unverified"
++        previous.unload()
++        let next = Drafts(directory: directory)
++        next.load(for: auth(""), login: "original")
++        #expect(next["scout"] == "unverified" && !next.hasUnverifiedFiles(for: testGateway))
++        next.unload()
++        next.load(for: auth(""), login: "fresh")
++        #expect(next["scout"].isEmpty && next.hasUnverifiedFiles(for: testGateway))
++        next["scout"] = "current"
++        next.save()
++        let export = directory.appending(path: "export.json")
++        try await next.manageUnverifiedFiles(for: testGateway, action: .export(export)) { false }
++        #expect(!FileManager.default.fileExists(atPath: export.path))
++        try await next.manageUnverifiedFiles(for: testGateway, action: .delete) { false }
++        #expect(next.hasUnverifiedFiles(for: testGateway))
++        try await next.manageUnverifiedFiles(for: testGateway, action: .export(export)) { true }
++        let data = try Data(contentsOf: export)
++        let records = try #require(JSONSerialization.jsonObject(with: data) as? [[String: Any]])
++        #expect(records.count == 1)
++        #expect(records.first?["texts"] as? [String: String] == ["scout": "unverified"])
++        try await next.manageUnverifiedFiles(for: testGateway, action: .delete) { true }
++        #expect(!next.hasUnverifiedFiles(for: testGateway))
++        next.load(for: auth(""), login: "fresh")
++        #expect(next["scout"] == "current")
++    }
++
++    @Test func legacyDraftsWithoutASavedSignInStaySeparate() throws {
++        defer { try? FileManager.default.removeItem(at: directory) }
++        let drafts = Drafts(directory: directory)
++        drafts.load(for: testGateway)
++        drafts["scout"] = "unverified"
++        drafts.unload()
++        try drafts.isolateLegacyFile(for: testGateway)
++        drafts.load(for: auth("alice"))
++        #expect(drafts["scout"].isEmpty && drafts.hasUnverifiedFiles(for: testGateway))
++    }
++
++    @Test func aDiskFailureCanBeRetriedWithoutAnotherEdit() throws {
++        defer { try? FileManager.default.removeItem(at: directory) }
++        try Data().write(to: directory)  // Not a directory, even for a privileged test process.
++        let drafts = Drafts(directory: directory)
++        drafts.load(for: auth("alice"))
++        drafts["scout"] = "important"
++        drafts.save()
++        #expect(drafts.saveFailed && drafts["scout"] == "important")
++        try FileManager.default.removeItem(at: directory)
++        drafts.save()
++        #expect(!drafts.saveFailed)
++        let restored = Drafts(directory: directory)
++        restored.load(for: auth("alice"))
++        #expect(restored["scout"] == "important")
++    }
++
++    @Test func aLateRefreshDoesNotAdoptOrDeleteTheNextLogin() async throws {
++        let store = MemoryTokenStore()
++        let bob = TokenSet(accessToken: "b", refreshToken: "b", expiresAt: .distantFuture, provider: "nous", userID: "bob")
++        try store.save(bob, for: testGateway)
++        let previous = AuthSession(
++            gateway: testGateway,
++            tokens: TokenSet(accessToken: "a", refreshToken: "a", expiresAt: .distantPast, provider: "nous", userID: "alice"),
++            store: store, http: http)
++        await #expect(throws: GatewayError.signInRequired) { try await previous.accessToken() }
++        await previous.signOut()
++        #expect(try store.load(for: testGateway) == bob)
++        #expect(http.requests.isEmpty)
++    }
++}

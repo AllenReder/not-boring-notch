@@ -12,10 +12,10 @@ import SwiftUI
 /// Draws whatever a sender named as an icon, falling back to the notch's own bell rather than
 /// leaving a hole when the name means nothing to us.
 struct ChannelIconView: View {
-    let icon: ChannelIcon?
+    let notification: ChannelNotification
 
     var body: some View {
-        switch icon {
+        switch notification.icon {
         case let .symbol(name):
             symbol(named: NSImage(systemSymbolName: name, accessibilityDescription: nil) != nil ? name : "bell")
         case let .image(data):
@@ -36,7 +36,7 @@ struct ChannelIconView: View {
                 symbol(named: "app")
             }
         case let .agent(kind, badge):
-            AgentBadgedMark(kind: kind, badge: badge)
+            AgentBadgedMark(kind: kind, badge: badge, destination: notification.open)
         case nil:
             symbol(named: "bell")
         }
@@ -191,7 +191,7 @@ struct BannerView: View {
 
     private var leftWing: some View {
         HStack(spacing: 6) {
-            ChannelIconView(icon: notification.icon)
+            ChannelIconView(notification: notification)
                 .frame(width: 18, height: 18)
 
             ScrollableBannerText(

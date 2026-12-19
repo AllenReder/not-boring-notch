@@ -13,7 +13,6 @@ import SwiftUI
 struct InboxView: View {
     @EnvironmentObject var vm: NotchViewModel
     @ObservedObject private var channel = NotchChannel.shared
-    @ObservedObject private var coordinator = NotchViewCoordinator.shared
 
     @State private var expanded: Set<String> = []
     @State private var contentHeight: CGFloat = 0
@@ -23,7 +22,7 @@ struct InboxView: View {
     /// the tab does not jump in height as the first few arrive.
     private static let minimumHeight: CGFloat = 110
 
-    private var isEmpty: Bool { channel.inbox.isEmpty && channel.agents.isEmpty }
+    private var isEmpty: Bool { channel.visibleInbox.isEmpty && channel.agents.isEmpty }
 
     var body: some View {
         Group {
@@ -43,7 +42,7 @@ struct InboxView: View {
             channel.focusedID = nil
         }
         .onChange(of: desiredHeight, initial: true) { _, height in
-            coordinator.contentHeight = height
+            vm.measure(height, for: .inbox)
         }
     }
 
@@ -64,7 +63,7 @@ struct InboxView: View {
         HStack {
             sectionHeader("Notifications")
             Spacer()
-            if !channel.inbox.isEmpty {
+            if !channel.visibleInbox.isEmpty {
                 Button("Clear All") { channel.clearInbox() }
                     .buttonStyle(.plain)
                     .font(.system(size: 11, weight: .medium))
@@ -93,8 +92,8 @@ struct InboxView: View {
                         let markHolders = channel.agents.markHolders
                         ForEach(channel.agents.ordered, id: \.key.raw) { session in
                             AgentRow(session: session, holdsMark: markHolders.contains(session.key)) {
-                                channel.jump(to: session)
-                                if session.jumpTarget != nil { vm.close() }
+                                channel.jump(to: session, on: vm)
+                                if session.jumpTarget?.isHermes == false { vm.close() }
                             }
                             .id("agent-row:" + session.key.raw)
                             .transition(.opacity.combined(with: .move(edge: .top)))
@@ -102,14 +101,14 @@ struct InboxView: View {
                     }
 
                     notificationsHeader
-                    if channel.inbox.isEmpty {
+                    if channel.visibleInbox.isEmpty {
                         Text("No notifications")
                             .font(.system(size: 11.5))
                             .foregroundStyle(.gray)
                             .padding(.horizontal, 10)
                             .padding(.bottom, 8)
                     }
-                    ForEach(channel.inbox.items) { notification in
+                    ForEach(channel.visibleInbox.items) { notification in
                         InboxRow(
                             notification: notification,
                             isFocused: notification.id == channel.focusedID,
@@ -144,8 +143,8 @@ struct InboxView: View {
 
     private func click(_ notification: ChannelNotification) {
         if notification.clickTarget != nil {
-            channel.open(notification)
-            vm.close()
+            channel.open(notification, on: vm)
+            if notification.open?.isHermes != true { vm.close() }
         } else {
             withAnimation(.smooth(duration: 0.25)) {
                 if expanded.contains(notification.id) {
@@ -170,7 +169,7 @@ private struct InboxRow: View {
 
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
-            ChannelIconView(icon: notification.icon)
+            ChannelIconView(notification: notification)
                 .padding(4)
                 .frame(width: 28, height: 28)
 

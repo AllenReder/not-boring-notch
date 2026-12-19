@@ -52,6 +52,16 @@ enum ClosedNotchContent: Equatable {
     case face
     case nothing
 
+    /// Music can share the left wing in either priority order. Only Hermes leaves
+    /// it free when agents lead; coding agents need it for their own marks.
+    func sharesMusicWithAgents(_ summary: AgentSummary) -> Bool {
+        switch self {
+        case .residents(.music, .agents): return true
+        case .residents(.agents, .music): return summary.kinds == [.hermes]
+        default: return false
+        }
+    }
+
     var residents: [NotchResident] {
         guard case let .residents(primary, secondary) = self else { return [] }
         return [primary] + (secondary.map { [$0] } ?? [])

@@ -24,6 +24,7 @@ private struct NotchSurface: Equatable {
 @MainActor
 struct ContentView: View {
     @EnvironmentObject var vm: NotchViewModel
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ObservedObject var webcamManager = WebcamManager.shared
 
     @ObservedObject var coordinator = NotchViewCoordinator.shared
@@ -53,14 +54,14 @@ struct ContentView: View {
     // Shared interactive spring for movement/resizing to avoid conflicting animations
     private let animationSpring = Animation.interactiveSpring(response: 0.38, dampingFraction: 0.8, blendDuration: 0)
 
-    /// The launcher scrolls a list of its own, so the two-finger swipe up belongs to that list
+    /// These tabs scroll lists of their own, so the two-finger swipe up belongs to the list
     /// while it is on screen.
     ///
     /// Read by the gesture's handler rather than by the modifier that installs it: a modifier that
     /// comes and goes with the tab gives the surface a new identity on every switch, and a surface
     /// with a new identity does not animate its size — it only fades.
     private var swipeUpBelongsToTheList: Bool {
-        coordinator.currentView == .launcher || coordinator.currentView == .inbox
+        vm.currentView.usesKeyboard || vm.currentView == .inbox
     }
 
     private var topCornerRadius: CGFloat {
@@ -73,6 +74,18 @@ struct ContentView: View {
         ((vm.notchState == .open) && Defaults[.cornerRadiusScaling])
             ? cornerRadiusInsets.opened.bottom
             : cornerRadiusInsets.closed.bottom
+    }
+
+    // The notch's straight side walls begin where the top curves end.
+    private var wallInset: CGFloat {
+        guard vm.notchState == .open else { return cornerRadiusInsets.closed.bottom }
+        if vm.currentView == .chat { return topCornerRadius }
+        return Defaults[.cornerRadiusScaling] ? cornerRadiusInsets.opened.top : cornerRadiusInsets.opened.bottom
+    }
+
+    private var contentInset: CGFloat {
+        guard vm.notchState == .open else { return 0 }
+        return vm.currentView == .chat ? HermesChatLayout.edgeInset : openNotchBottomPadding
     }
 
     private var currentNotchShape: NotchShape {
@@ -161,6 +174,7 @@ struct ContentView: View {
     }
 
     var body: some View {
+        let chatOpen = vm.notchState == .open && vm.currentView == .chat && !coordinator.screenLocked
         // Calculate scale based on gesture progress only
         let gestureScale: CGFloat = {
             guard gestureProgress != 0 else { return 1.0 }
@@ -172,14 +186,15 @@ struct ContentView: View {
             VStack(spacing: 0) {
                 let mainLayout = NotchLayout()
                     .frame(alignment: .top)
-                    .padding(
-                        .horizontal,
-                        vm.notchState == .open
-                        ? Defaults[.cornerRadiusScaling]
-                        ? (cornerRadiusInsets.opened.top) : (cornerRadiusInsets.opened.bottom)
-                        : cornerRadiusInsets.closed.bottom
-                    )
-                    .padding([.horizontal, .bottom], vm.notchState == .open ? openNotchBottomPadding : 0)
+                    .padding(.horizontal, wallInset)
+                    .padding([.horizontal, .bottom], contentInset)
+                    // Clip the mounted chat from below. The transcript keeps its
+                    // scroll position and the text editor keeps the draft and selection.
+                    .frame(height: chatOpen ? vm.chatSize.height - vm.bottomClearance : nil,
+                           alignment: .top)
+                    .frame(height: chatOpen ? vm.notchSize.height - vm.bottomClearance : nil,
+                           alignment: .top)
+                    .allowsHitTesting(!vm.presentingChatPanel)
                     .background {
                         let ambientColor = (musicManager.isPlaying && Defaults[.playerColorTinting]) ? musicManager.avgColor.map { Color(nsColor: $0) } : nil
                         LiquidGlassNotchBackground(
@@ -201,10 +216,7 @@ struct ContentView: View {
                         color: ((vm.notchState == .open || isHovering) && Defaults[.enableShadow])
                             ? .black.opacity(0.7) : .clear, radius: Defaults[.cornerRadiusScaling] ? 6 : 4
                     )
-                    .padding(
-                        .bottom,
-                        vm.effectiveClosedNotchHeight == 0 ? 10 : 0
-                    )
+                    .padding(.bottom, vm.bottomClearance)
                 
                 mainLayout
                     .frame(
@@ -228,10 +240,11 @@ struct ContentView: View {
                     .conditionalModifier(true) { view in
                         let openAnimation = Animation.spring(response: 0.42 / min(2, max(0.5, openSpeed)), dampingFraction: 0.8, blendDuration: 0)
                         let closeAnimation = Animation.spring(response: 0.45, dampingFraction: 1.0, blendDuration: 0)
+                        let resizing = chatOpen && vm.attachmentPicker.isActive ? Animation.easeInOut(duration: 0.24) : openAnimation
                         
                         return view
                             .animation(
-                                vm.notchState == .open ? openAnimation : closeAnimation,
+                                chatOpen && reduceMotion ? nil : (vm.notchState == .open ? resizing : closeAnimation),
                                 value: NotchSurface(isOpen: vm.notchState == .open, size: vm.notchSize)
                             )
                             .animation(.smooth, value: gestureProgress)
@@ -244,7 +257,7 @@ struct ContentView: View {
                         if insets != EdgeInsets() { handleHover(false) }
                     }
                     .onTapGesture {
-                        openAtPointer()
+                        handleClosedTap()
                     }
                     .conditionalModifier(Defaults[.enableGestures]) { view in
                         view
@@ -265,7 +278,7 @@ struct ContentView: View {
                                 try? await Task.sleep(for: .milliseconds(100))
                                 guard !Task.isCancelled else { return }
                                 await MainActor.run {
-                                    if self.vm.notchState == .open && !self.isHovering && !self.vm.isBatteryPopoverActive && !SharingStateManager.shared.preventNotchClose {
+                                    if !self.vm.currentView.usesKeyboard && self.vm.notchState == .open && !self.isHovering && !self.vm.isBatteryPopoverActive && !SharingStateManager.shared.preventNotchClose {
                                         self.vm.close()
                                     }
                                 }
@@ -290,7 +303,7 @@ struct ContentView: View {
                                 try? await Task.sleep(for: .milliseconds(100))
                                 guard !Task.isCancelled else { return }
                                 await MainActor.run {
-                                    if !self.vm.isBatteryPopoverActive && !self.isHovering && self.vm.notchState == .open && !SharingStateManager.shared.preventNotchClose && !Defaults[.preventAutoClose] {
+                                    if !self.vm.currentView.usesKeyboard && !self.vm.isBatteryPopoverActive && !self.isHovering && self.vm.notchState == .open && !SharingStateManager.shared.preventNotchClose && !Defaults[.preventAutoClose] {
                                         self.vm.close()
                                     }
                                 }
@@ -344,12 +357,16 @@ struct ContentView: View {
         .preferredColorScheme(.dark)
         .environmentObject(vm)
         .environment(\.agentMarkNamespace, agentMarkNamespace)
+        .onChange(of: chatOpen) { _, open in
+            // A closing tab can remain mounted until its exit animation ends.
+            if !open { vm.attachmentPicker.cancel() }
+        }
         .onChange(of: vm.anyDropZoneTargeting) { _, isTargeted in
             anyDropDebounceTask?.cancel()
 
             if isTargeted {
                 if vm.notchState == .closed {
-                    coordinator.currentView = .shelf
+                    coordinator.select(.shelf, on: vm)
                     doOpen()
                 }
                 return
@@ -365,7 +382,7 @@ struct ContentView: View {
                 }
 
                 vm.dropEvent = false
-                if !SharingStateManager.shared.preventNotchClose {
+                if !SharingStateManager.shared.preventNotchClose && !vm.currentView.usesKeyboard {
                     vm.close()
                 }
             }
@@ -374,7 +391,9 @@ struct ContentView: View {
 
     @ViewBuilder
     func NotchLayout() -> some View {
-        VStack(alignment: .leading) {
+        let keyboard = coordinator.tabs.keyboard
+        let chatVisit = keyboard.flatMap { $0.tab == .chat && vm.owns($0) ? $0 : nil }
+        VStack(alignment: .leading, spacing: vm.notchState == .open ? nil : 0) {
             VStack(alignment: .leading) {
                 if coordinator.helloAnimationRunning {
                     Spacer()
@@ -392,7 +411,8 @@ struct ContentView: View {
                             .frame(height: vm.notchHeaderHeight)
                             .opacity(gestureProgress != 0 ? 1.0 - min(abs(gestureProgress) * 0.1, 0.3) : 1.0)
                     } else {
-                        switch closedContent ?? .nothing {
+                        let content = closedContent ?? .nothing
+                        switch content {
                         case .batteryNotice:
                             HStack(spacing: 0) {
                                 HStack {
@@ -430,7 +450,13 @@ struct ContentView: View {
                             MusicLiveActivity(trailingAgents: secondary == .agents ? channel.agents.summary : nil)
                                 .frame(alignment: .center)
                         case .residents(.agents, _):
-                            AgentCompactView(summary: channel.agents.summary)
+                            let summary = channel.agents.summary
+                            AgentCompactView(summary: summary)
+                                .overlay(alignment: .leading) {
+                                    if content.sharesMusicWithAgents(summary) {
+                                        closedAlbumArt(maximum: 20).padding(.leading, 8)
+                                    }
+                                }
                                 .transition(.opacity)
                         case .face:
                             NotchFaceAnimation()
@@ -481,16 +507,22 @@ struct ContentView: View {
                       .fixedSize()
               }
               .zIndex(2)
-            if vm.notchState == .open {
+            if vm.notchState == .open && vm.currentView != .chat {
                 VStack {
                     Group {
-                        switch coordinator.currentView {
+                        switch vm.currentView {
                         case .home:
                             NotchHomeView(albumArtNamespace: albumArtNamespace)
                         case .shelf:
                             ShelfView()
                         case .launcher:
-                            LauncherView()
+                            if let visit = coordinator.tabs.keyboard, vm.owns(visit) {
+                                LauncherView(visit: visit)
+                                    .id(ObjectIdentifier(visit))
+                                    .transition(.identity)
+                            }
+                        case .chat:
+                            EmptyView() // The chat keeps a stable position across rapid toggles.
                         case .performance:
                             PerformanceView()
                         case .inbox:
@@ -499,14 +531,35 @@ struct ContentView: View {
                     }
                     .transition(.opacity)
                 }
-                .transition(
-                    .scale(scale: 0.8, anchor: .top)
-                    .combined(with: .opacity)
-                    .animation(.smooth(duration: 0.35))
-                )
+                // The surface already springs to size. Scaling its contents too
+                // makes AppKit remeasure the editor on every animation frame.
+                // Retire keyboard views immediately so a second open has one editor.
+                .transition(reduceMotion ? .identity : .asymmetric(
+                    insertion: .opacity.animation(.easeOut(duration: 0.16)),
+                    removal: vm.currentView.usesKeyboard ? .identity : .opacity.animation(.easeIn(duration: 0.12))
+                ))
                 .zIndex(1)
                 .allowsHitTesting(vm.notchState == .open)
                 .opacity(gestureProgress != 0 ? 1.0 - min(abs(gestureProgress) * 0.1, 0.3) : 1.0)
+            }
+            // Only retain the previous screen's chat while completely closed.
+            // A new keyboard visit always gets a fresh focus handler and editor.
+            if !coordinator.screenLocked && (chatVisit != nil || (vm.notchState == .closed && keyboard == nil)) {
+                HermesChatSlot(active: chatVisit != nil) {
+                    if let chatVisit, vm.owns(chatVisit) { vm.close() }
+                }
+                .environment(vm.attachmentPicker)
+                .environment(vm.imagePreview)
+                .opacity(vm.presentingChatPanel ? 0 : 1)
+                .accessibilityHidden(vm.presentingChatPanel || chatVisit == nil)
+                .background {
+                    if let chatVisit {
+                        Color.clear
+                            .modifier(KeyboardNotchTab(visit: chatVisit))
+                            .id(ObjectIdentifier(chatVisit))
+                    }
+                }
+                .transition(.identity)
             }
         }
         .onDrop(of: [.fileURL, .url, .utf8PlainText, .plainText, .data], delegate: GeneralDropTargetDelegate(isTargeted: $vm.generalDropTargeting))
@@ -533,23 +586,22 @@ struct ContentView: View {
         )
     }
 
+    private func closedAlbumArt(maximum: CGFloat = .infinity) -> some View {
+        let side = min(maximum, max(0, vm.effectiveClosedNotchHeight - 12))
+        return Image(nsImage: musicManager.albumArt)
+            .resizable()
+            .clipped()
+            .clipShape(RoundedRectangle(cornerRadius: MusicPlayerImageSizes.cornerRadiusInset.closed))
+            .matchedGeometryEffect(id: "albumArt", in: albumArtNamespace)
+            .frame(width: side, height: side)
+    }
+
     @ViewBuilder
     /// `trailingAgents` takes the right wing instead of the spectrum: the music holds compact, the
     /// agents minimal.
     func MusicLiveActivity(trailingAgents: AgentSummary?) -> some View {
         HStack {
-            Image(nsImage: musicManager.albumArt)
-                .resizable()
-                .clipped()
-                .clipShape(
-                    RoundedRectangle(
-                        cornerRadius: MusicPlayerImageSizes.cornerRadiusInset.closed)
-                )
-                .matchedGeometryEffect(id: "albumArt", in: albumArtNamespace)
-                .frame(
-                    width: max(0, vm.effectiveClosedNotchHeight - 12),
-                    height: max(0, vm.effectiveClosedNotchHeight - 12)
-                )
+            closedAlbumArt()
 
             Rectangle()
                 .fill(.black)
@@ -663,13 +715,32 @@ struct ContentView: View {
         }
     }
 
-    /// Opening the notch where the pointer is — hovering, clicking, swiping down. While the closed
-    /// notch draws the music on the left and the agents on the right, the notch opens on whichever
-    /// the pointer is over.
-    private func openAtPointer() {
-        if case .residents(.music, .agents) = closedContent,
-           let screen = getScreenFrame(vm.screenUUID) {
-            coordinator.currentView = NSEvent.mouseLocation.x < screen.midX ? .home : .inbox
+    private func handleClosedTap() {
+        guard vm.notchState == .closed, !vm.currentView.usesKeyboard else { return }
+        if case let .banner(banner) = closedContent, channel.openHermes(banner, on: vm) {
+            doOpen()
+        } else {
+            openAtPointer(tapped: true)
+        }
+    }
+
+    /// Hover and swipe can open the Inbox without taking focus. Only an explicit
+    /// tap on a single Hermes portrait enters the keyboard-driven Chat tab.
+    private func openAtPointer(tapped: Bool = false) {
+        guard !vm.currentView.usesKeyboard else { return }
+        let content = closedContent ?? .nothing
+        let split = content.sharesMusicWithAgents(channel.agents.summary)
+        if split, let screen = getScreenFrame(vm.screenUUID), NSEvent.mouseLocation.x < screen.midX {
+            coordinator.select(.home, on: vm)
+        } else if tapped && (split || content.residents.first == .agents) {
+            let active = channel.agents.ordered.filter { $0.phase != .idle }
+            if active.count == 1, let only = active.first, only.agent == .hermes {
+                channel.jump(to: only, on: vm)
+            } else {
+                coordinator.select(.inbox, on: vm)
+            }
+        } else if split {
+            coordinator.select(.inbox, on: vm)
         }
         doOpen()
     }
@@ -683,12 +754,12 @@ struct ContentView: View {
         case .open:
             // An opening that chose its own tab is not the user reaching for the banner, and does
             // not count as seeing it.
-            guard coordinator.currentView != .launcher, !vm.anyDropZoneTargeting else { return }
+            guard !vm.currentView.usesKeyboard, !vm.anyDropZoneTargeting else { return }
             // The banner the closed notch was drawing a moment ago — not merely the one whose turn
             // it is, which a HUD or the battery notice may have been covering.
             guard case let .banner(shown) = ClosedNotchArbiter.resolve(closedSituation),
                   channel.notchOpened(showingBanner: shown) else { return }
-            coordinator.currentView = .inbox
+            coordinator.select(.inbox, on: vm)
         case .closed:
             channel.notchClosed()
         }
@@ -735,9 +806,8 @@ struct ContentView: View {
                         self.isHovering = false
                     }
                     
-                    // The launcher is a keyboard surface: the pointer leaving it is not the user
-                    // finishing, so it closes on Escape or on losing focus instead.
-                    if self.vm.notchState == .open && !self.vm.isBatteryPopoverActive && !SharingStateManager.shared.preventNotchClose && !Defaults[.preventAutoClose] && self.coordinator.currentView != .launcher {
+                    // A keyboard tab closes on Escape or focus loss, even if the pointer leaves.
+                    if self.vm.notchState == .open && !self.vm.isBatteryPopoverActive && !SharingStateManager.shared.preventNotchClose && !Defaults[.preventAutoClose] && !self.vm.currentView.usesKeyboard {
                         self.vm.close()
                     }
                 }

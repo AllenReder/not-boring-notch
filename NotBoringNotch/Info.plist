@@ -3,9 +3,11 @@
 <plist version="1.0">
 <dict>
 	<key>CFBundleDisplayName</key>
-	<string>Not Boring Notch</string>
+	<string>Not Boring Notch Local</string>
 	<key>CFBundleName</key>
-	<string>Not Boring Notch</string>
+	<string>Not Boring Notch Local</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>录制语音消息，确认后发送给你选择的 Hermes Bot。</string>
 	<key>NSAppTransportSecurity</key>
 	<dict>
 		<key>NSAllowsArbitraryLoads</key>

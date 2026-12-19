@@ -372,7 +372,8 @@ final class ChannelServer {
             } else if path.hasPrefix(Self.agentsPath + "/") {
                 // /v2/agents/{agent}/events, and nothing else under /v2/agents.
                 let parts = path.dropFirst(Self.agentsPath.count + 1).split(separator: "/", omittingEmptySubsequences: false)
-                guard parts.count == 2, parts[1] == "events", let agent = AgentKind(rawValue: String(parts[0])) else {
+                guard parts.count == 2, parts[1] == "events",
+                      let agent = AgentKind(rawValue: String(parts[0])), agent != .hermes else {
                     return nil
                 }
                 self = method == "POST" ? .agentEvent(agent) : .wrongMethod

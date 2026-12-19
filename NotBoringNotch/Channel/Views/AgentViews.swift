@@ -10,6 +10,7 @@
 //  - minimal: the right wing alone, beside the music — the mark of the kind with the most
 //    sessions, breathing, with how many are at work on its corner when there is more than one.
 //
+//  Hermes chats appear only as Bot portraits on the right, replacing the counts.
 //  The geometry follows the banner's: both wings the same width, so the content stays centred on
 //  the camera housing.
 //
@@ -35,12 +36,13 @@ extension AgentSummary {
 private let agentAttentionColor = Color.orange
 
 extension AgentKind {
-    var markAsset: String {
+    var mark: Image {
         switch self {
-        case .claudeCode: return "AgentClaudeCode"
-        case .codex: return "AgentCodex"
-        case .pi: return "AgentPi"
-        case .opencode: return "AgentOpenCode"
+        case .claudeCode: return Image("AgentClaudeCode")
+        case .codex: return Image("AgentCodex")
+        case .pi: return Image("AgentPi")
+        case .opencode: return Image("AgentOpenCode")
+        case .hermes: return Image(systemName: "bubble.left.and.text.bubble.right.fill")
         }
     }
 
@@ -51,6 +53,7 @@ extension AgentKind {
         case .codex: return .primary
         case .pi: return nil
         case .opencode: return .primary
+        case .hermes: return .mint
         }
     }
 }
@@ -68,13 +71,21 @@ extension AgentBadge {
 /// The agent's own mark, in its own colour.
 struct AgentMark: View {
     let kind: AgentKind
+    var destination: ChannelOpenTarget? = nil
 
     var body: some View {
-        Image(kind.markAsset)
-            .renderingMode(kind.markTint == nil ? .original : .template)
-            .resizable()
-            .aspectRatio(contentMode: .fit)
-            .foregroundStyle(kind.markTint ?? .primary)
+        // Completed turns leave the active list before their banners appear.
+        // Use the notification's own destination, even if another chat is now selected.
+        if kind == .hermes, case let .hermes(gatewayID, botID) = destination,
+           let bot = HermesChatStore.shared.bot(for: botID, on: gatewayID) {
+            HermesAvatar(bot: bot, size: 18)
+        } else {
+            kind.mark
+                .renderingMode(kind.markTint == nil ? .original : .template)
+                .resizable()
+                .aspectRatio(contentMode: .fit)
+                .foregroundStyle(kind.markTint ?? .primary)
+        }
     }
 }
 
@@ -118,9 +129,10 @@ extension View {
 struct AgentBadgedMark: View {
     let kind: AgentKind
     let badge: AgentBadge
+    let destination: ChannelOpenTarget?
 
     var body: some View {
-        AgentMark(kind: kind)
+        AgentMark(kind: kind, destination: destination)
             .overlay(alignment: .bottomTrailing) { AgentBadgeDot(color: badge.color) }
     }
 }
@@ -199,6 +211,32 @@ struct AgentMarkStack: View {
     }
 }
 
+/// Resolve the active sessions, independently of which Bot the user last selected.
+private struct HermesReplyAvatars: View {
+    let ids: [String]
+    let size: CGFloat
+    static let overlap: CGFloat = 6
+    static let compactSize: CGFloat = 20
+
+    static func width(for count: Int) -> CGFloat {
+        compactSize + CGFloat(max(0, count - 1)) * (compactSize - overlap)
+    }
+
+    var body: some View {
+        let contacts = HermesChatStore.shared.allBots
+        HStack(spacing: -Self.overlap) {
+            ForEach(ids, id: \.self) { id in
+                if let bot = contacts.first(where: { $0.id == id }) {
+                    HermesAvatar(bot: bot, size: size)
+                        .background(Circle().fill(.black).padding(-1))
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel(Text(verbatim: bot.name))
+                }
+            }
+        }
+    }
+}
+
 struct AgentCompactView: View {
     @EnvironmentObject var vm: NotchViewModel
     let summary: AgentSummary
@@ -209,7 +247,10 @@ struct AgentCompactView: View {
 
     static func wingWidth(for summary: AgentSummary) -> CGFloat {
         // padding(8) + marks + padding(8)
-        let leftNeeded = 16 + AgentMarkStack.width(for: summary.kinds.count)
+        let leftNeeded = 16 + AgentMarkStack.width(for: summary.leftMarkKinds.count)
+        if !summary.hermesBotIDs.isEmpty {
+            return max(leftNeeded, 16 + HermesReplyAvatars.width(for: summary.hermesBotIDs.count))
+        }
         let labels = [summary.waitingLabel, summary.workingLabel].compactMap { $0 }
         let text = labels.map { ScrollableBannerText.measureWidth($0, weight: .semibold) }.reduce(0, +)
         let rule = labels.count == 2 ? 1 + 2 * countSpacing : 0
@@ -222,18 +263,33 @@ struct AgentCompactView: View {
 
     var body: some View {
         HStack(spacing: 0) {
-            AgentMarkStack(kinds: summary.kinds, isBreathing: summary.working > 0, isWaiting: summary.isWaiting)
-                .padding(.leading, 8)
-                .frame(width: wingWidth, alignment: .leading)
+            // Keep the camera gap centered even when Hermes is the only active agent.
+            Color.clear.frame(width: wingWidth)
+                .overlay(alignment: .leading) {
+                    if !summary.leftMarkKinds.isEmpty {
+                        AgentMarkStack(kinds: summary.leftMarkKinds, isBreathing: summary.working > 0,
+                                       isWaiting: summary.waiting > summary.hermesWaiting)
+                            .padding(.leading, 8)
+                    }
+                }
 
             // The flat base of the physical camera housing.
             Rectangle()
                 .fill(.black)
                 .frame(width: vm.closedNotchGap)
 
-            count
-                .padding(.trailing, 10)
-                .frame(width: wingWidth, alignment: .trailing)
+            Group {
+                if summary.hermesBotIDs.isEmpty {
+                    count.padding(.trailing, 10)
+                } else {
+                    HermesReplyAvatars(ids: summary.hermesBotIDs, size: HermesReplyAvatars.compactSize)
+                        .overlay(alignment: .bottomTrailing) {
+                            if summary.hermesWaiting > 0 { AgentBadgeDot(color: agentAttentionColor) }
+                        }
+                        .padding(.trailing, 8)
+                }
+            }
+            .frame(width: wingWidth, alignment: .trailing)
         }
         .fixedSize(horizontal: true, vertical: false)
         .frame(height: vm.effectiveClosedNotchHeight, alignment: .center)
@@ -268,7 +324,10 @@ struct AgentMinimalView: View {
     private var count: Int { summary.working + summary.waiting }
 
     var body: some View {
-        if let kind = summary.leadKind {
+        if let id = summary.hermesBotIDs.first {
+            HermesReplyAvatars(ids: [id], size: 18)
+                .agentMarkMatch(.hermes)
+        } else if let kind = summary.leadKind {
             AgentMark(kind: kind)
                 .frame(width: AgentMarkStack.markSize, height: AgentMarkStack.markSize)
                 .modifier(AgentBreathing(isActive: summary.working > 0))
@@ -305,7 +364,7 @@ struct AgentRow: View {
 
     var body: some View {
         HStack(alignment: .center, spacing: 10) {
-            AgentMark(kind: session.agent)
+            AgentMark(kind: session.agent, destination: session.jumpTarget)
                 .modifier(AgentBreathing(isActive: session.phase.isWorking))
                 .agentMarkMatch(session.agent, holds: holdsMark)
                 .overlay(alignment: .bottomTrailing) {

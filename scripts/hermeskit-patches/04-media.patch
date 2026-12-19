@@ -1,0 +1,291 @@
+--- a/Sources/HermesKit/Stores/BotPictures.swift
++++ b/Sources/HermesKit/Stores/BotPictures.swift
+@@ -15,8 +15,12 @@
+     private(set) var stored: [Contact.ID: Stored] = [:]
+     /// The revision this connection last asked the gateway about, by contact ID, so the roster's
+     /// refresh every few seconds asks again only when an agent's look changed.
+-    @ObservationIgnored private var checked: [Contact.ID: Int] = [:]
+-    @ObservationIgnored private var checkedOn: ObjectIdentifier?
++    private final class Check {
++        let revision: Int
++        init(_ revision: Int) { self.revision = revision }
++    }
++    @ObservationIgnored private var checked: [Contact.ID: Check] = [:]
++    @ObservationIgnored private weak var checkedOn: JSONRPCChannel?
+
+     init() {}
+
+@@ -32,19 +36,21 @@
+     /// the background, and forgets the pictures of agents that no longer have one. A new connection
+     /// reads them all once more, which catches a picture changed without a new revision.
+     func refresh(_ contacts: [Contact], on channel: JSONRPCChannel) {
+-        if checkedOn != ObjectIdentifier(channel) {
+-            checkedOn = ObjectIdentifier(channel)
++        if checkedOn !== channel {
++            checkedOn = channel
+             checked = [:]
+         }
+         let pictures = contacts.reduce(into: [Contact.ID: Contact.Picture]()) { $0[$1.id] = $1.picture }
++        checked = checked.filter { pictures[$0.key] != nil }
+         if stored.keys.contains(where: { pictures[$0] == nil }) {
+             stored = stored.filter { pictures[$0.key] != nil }
+         }
+         for contact in contacts {
+-            guard let picture = contact.picture, checked[contact.id] != picture.revision else { continue }
+-            checked[contact.id] = picture.revision
++            guard let picture = contact.picture, checked[contact.id]?.revision != picture.revision else { continue }
++            let check = Check(picture.revision)
++            checked[contact.id] = check
+             let profile = contact.details?.profile ?? contact.id
+-            Task { await load(contact.id, profile: profile, picture: picture, on: channel) }
++            Task { await load(contact.id, profile: profile, picture: picture, check: check, on: channel) }
+         }
+     }
+
+@@ -53,7 +59,7 @@
+     /// A picture just saved from this app, shown before the gateway is read again.
+     func show(_ data: Data, for id: Contact.ID) {
+         stored[id] = Stored(revision: -1, data: data)
+-        checked[id] = -1
++        checked[id] = Check(-1)
+     }
+
+     /// The picture of a Bot the gateway renamed, under its new ID.
+@@ -69,16 +75,23 @@
+
+     func clear() {
+         stored = [:]
++        disconnect()
++    }
++
++    func disconnect() {
+         checked = [:]
+         checkedOn = nil
+     }
+
+-    private func load(_ id: Contact.ID, profile: String, picture: Contact.Picture, on channel: JSONRPCChannel) async {
++    private func load(
++        _ id: Contact.ID, profile: String, picture: Contact.Picture, check: Check, on channel: JSONRPCChannel
++    ) async {
++        guard checkedOn === channel, checked[id] === check else { return }
+         // A failed read waits for the next revision or connection rather than retrying every refresh.
+         guard
+             let result = try? await channel.call(
+                 "profiles.get_asset", params: ["name": .string(profile), "asset": "avatar"]),
+-            checked[id] == picture.revision
++            checkedOn === channel, checked[id] === check
+         else { return }
+         guard result["found"]?.boolValue == true, let url = result["data"]?.stringValue,
+             let data = MediaStore.decode(dataURL: url), picture.isPhoto || !Self.isDrawnFace(data)
+--- a/Sources/HermesKit/Stores/MediaStore.swift
++++ b/Sources/HermesKit/Stores/MediaStore.swift
+@@ -7,18 +7,44 @@
+ public final class MediaStore {
+     private let auth: @MainActor () -> AuthSession?
+     /// The stored ID of a profile's Bot Chat, which the gateway resolves relative paths in.
+-    private let chat: @MainActor (String) -> String?
+-    private var cache: [String: Data] = [:]
++    private let chat: @MainActor (String) throws -> String?
++    /// Capture once, before consulting either cache. Even an absolute path can be
++    /// reused after the Bot's profile has been reassigned to a different chat.
++    private struct FileKey: Hashable {
++        let profile: String
++        let path: String
++        let sessionID: String?
++
++        var relative: Bool {
++            !path.hasPrefix("/") && !path.hasPrefix("~") && !path.lowercased().hasPrefix("file:")
++        }
++    }
++
++    private func key(_ path: String, profile: String, expecting sessionID: String?) throws -> FileKey {
++        let key = FileKey(profile: profile, path: path, sessionID: try chat(profile))
++        guard sessionID == nil || key.sessionID == sessionID else { throw CancellationError() }
++        // Without a stored session the gateway resolves a relative path in its own folder.
++        guard !key.relative || key.sessionID != nil else { throw GatewayError.disconnected }
++        return key
++    }
++
++    private func current(_ key: FileKey, login: UInt64) -> Bool {
++        login == generation && (try? chat(key.profile)) == key.sessionID
++    }
++
++    // clear() starts a new login generation. Transport cancellation is best effort.
++    private var generation: UInt64 = 0
++    private var cache: [FileKey: Data] = [:]
+     /// Cache keys, oldest first.
+-    private var order: [String] = []
+-    private var loading: [String: Task<Data, any Error>] = [:]
++    private var order: [FileKey] = []
++    private var loading: [FileKey: Task<Data, any Error>] = [:]
+
+     /// Enough for a chat screen of images without holding a whole history of them.
+     private static let cacheLimit = 40
+
+     /// Audio and video downloaded for playing, by cache key, oldest first.
+-    private var playable: [(key: String, url: URL)] = []
+-    private var downloading: [String: Task<URL, any Error>] = [:]
++    private var playable: [(key: FileKey, url: URL)] = []
++    private var downloading: [FileKey: Task<URL, any Error>] = [:]
+     /// This run's own folder for them. Files from runs that have ended are deleted at launch.
+     private let playbackFolder: URL
+
+@@ -29,7 +55,7 @@
+     public internal(set) var isDemo = false
+
+     init(
+-        auth: @escaping @MainActor () -> AuthSession?, chat: @escaping @MainActor (String) -> String? = { _ in nil },
++        auth: @escaping @MainActor () -> AuthSession?, chat: @escaping @MainActor (String) throws -> String? = { _ in nil },
+         temporaryDirectory: URL = FileManager.default.temporaryDirectory
+     ) {
+         self.auth = auth
+@@ -42,21 +68,29 @@
+     /// The file at `path` on the gateway, as `profile` sees it: absolute, or relative to that
+     /// profile's workspace. The gateway reads up to 16 MB.
+     ///
++    /// Pass the displayed stored `sessionID` to reject a read queued before a chat change.
+     /// `fresh`: read it again instead of from memory, and don't keep it. For an inline widget's
+     /// page, which its agent rewrites in place to update it.
+-    public func file(at path: String, profile: String, fresh: Bool = false) async throws -> Data {
+-        let key = profile + "\u{0}" + path
++    public func file(
++        at path: String, profile: String, sessionID: String? = nil, fresh: Bool = false
++    ) async throws -> Data {
++        let key = try key(path, profile: profile, expecting: sessionID)
+         if !fresh, let data = cache[key] { return data }
+         #if DEBUG
+             if let data = demoFiles[path] { return data }
+         #endif
+-        if let task = loading[key] { return try await task.value }
++        let login = generation
++        if let task = loading[key] {
++            let value = try await task.value
++            guard current(key, login: login) else { throw CancellationError() }
++            return value
++        }
+         guard let auth = auth() else { throw GatewayError.disconnected }
+-        let query = query(path, profile: profile)
++        let query = query(key)
+         let traced = Trace.begin("media.fetch", "fresh=\(fresh)")
+         let task = Task { try await Self.fetch(query, auth: auth) }
+         loading[key] = task
+-        defer { loading[key] = nil }
++        defer { if login == generation { loading[key] = nil } }
+         let data: Data
+         do {
+             data = try await task.value
+@@ -65,6 +99,7 @@
+             traced.end("error=\(Trace.reason(error))")
+             throw error
+         }
++        guard current(key, login: login) else { throw CancellationError() }
+         if !fresh { remember(data, for: key) }
+         return data
+     }
+@@ -75,14 +110,19 @@
+     /// `GET /api/fs/download` (as `profile` sees it, with no size cap). The copy keeps the file's
+     /// name, so players and Share see its type. Copies last until sign-out or the app quits; the
+     /// next launch deletes them.
+-    public func localFile(at path: String, profile: String) async throws -> URL {
+-        let key = profile + "\u{0}" + path
++    public func localFile(at path: String, profile: String, sessionID: String? = nil) async throws -> URL {
++        let key = try key(path, profile: profile, expecting: sessionID)
+         if let index = playable.firstIndex(where: { $0.key == key }) {
+             let url = playable[index].url
+             if FileManager.default.fileExists(atPath: url.path) { return url }
+             playable.remove(at: index)
+         }
+-        if let task = downloading[key] { return try await task.value }
++        let login = generation
++        if let task = downloading[key] {
++            let value = try await task.value
++            guard current(key, login: login) else { throw CancellationError() }
++            return value
++        }
+         let name = (path as NSString).lastPathComponent
+         let folder = playbackFolder.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+         let task: Task<URL, any Error>
+@@ -102,14 +142,18 @@
+             }
+         } else {
+             guard let auth = auth() else { throw GatewayError.disconnected }
+-            let query = query(path, profile: profile)
++            let query = query(key)
+             task = Task.detached {
+                 let data = try await auth.download(path: "/api/fs/download?\(query)")
+                 return try Self.write(data, named: name, in: folder)
+             }
+         }
+         downloading[key] = task
+-        defer { downloading[key] = nil }
++        // A late download can recreate its own folder after clear() removes it.
++        defer {
++            if login == generation { downloading[key] = nil }
++            if !current(key, login: login) { try? FileManager.default.removeItem(at: folder) }
++        }
+         let traced = Trace.begin("media.download")
+         let url: URL
+         do {
+@@ -119,6 +163,7 @@
+             traced.end("error=\(Trace.reason(error))")
+             throw error
+         }
++        guard current(key, login: login) else { throw CancellationError() }
+         playable.append((key, url))
+         while playable.count > Self.playableLimit {
+             try? FileManager.default.removeItem(at: playable.removeFirst().url.deletingLastPathComponent())
+@@ -127,6 +172,11 @@
+     }
+
+     func clear() {
++        generation &+= 1
++        for task in loading.values { task.cancel() }
++        for task in downloading.values { task.cancel() }
++        loading = [:]
++        downloading = [:]
+         cache = [:]
+         order = []
+         playable = []
+@@ -155,7 +205,7 @@
+         }
+     }
+
+-    private func remember(_ data: Data, for key: String) {
++    private func remember(_ data: Data, for key: FileKey) {
+         cache[key] = data
+         order.append(key)
+         while order.count > Self.cacheLimit { cache[order.removeFirst()] = nil }
+@@ -174,10 +224,9 @@
+     /// The file routes' query. A relative path, such as a file you sent
+     /// (`@file:attachments/clip.mp4`), names the profile's Bot Chat too: the gateway resolves it in
+     /// that session's workspace, and against its own folder without one (404).
+-    private func query(_ path: String, profile: String) -> String {
+-        var query = "path=\(Self.escape(path))&profile=\(Self.escape(profile))"
+-        let relative = !path.hasPrefix("/") && !path.hasPrefix("~") && !path.lowercased().hasPrefix("file:")
+-        if relative, let session = chat(profile) { query += "&session_id=\(Self.escape(session))" }
++    private func query(_ key: FileKey) -> String {
++        var query = "path=\(Self.escape(key.path))&profile=\(Self.escape(key.profile))"
++        if key.relative, let id = key.sessionID { query += "&session_id=\(Self.escape(id))" }
+         return query
+     }
+
+--- a/Tests/HermesKitTests/MediaStoreTests.swift
++++ b/Tests/HermesKitTests/MediaStoreTests.swift
+@@ -89,7 +89,9 @@
+         _ = try await media.localFile(at: "attachments/Screen Recording.MP4", profile: "ops")
+         _ = try await media.file(at: "attachments/chart.png", profile: "ops")
+         _ = try await media.file(at: "/abs/chart.png", profile: "ops")
+-        _ = try await media.file(at: "attachments/chart.png", profile: "other")
++        await #expect(throws: GatewayError.disconnected) {
++            try await media.file(at: "attachments/chart.png", profile: "other")
++        }
+
+         #expect(
+             http.requests.map { $0.url?.query }
+@@ -97,6 +99,5 @@
+                     "path=attachments%2FScreen%20Recording.MP4&profile=ops&session_id=20261108_171927_45a785",
+                     "path=attachments%2Fchart.png&profile=ops&session_id=20261108_171927_45a785",
+                     "path=%2Fabs%2Fchart.png&profile=ops",
+-                    "path=attachments%2Fchart.png&profile=other",
+                 ])
+     }

@@ -24,7 +24,7 @@ func checkTrust(_ condition: Bool, _ message: String = "",
 let sandboxRoot = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("trust-test-\(UUID().uuidString)")
 let home = sandboxRoot.appendingPathComponent("home")
 let hooksFile = home.appendingPathComponent(".codex/hooks.json")
-let ourScript = home.appendingPathComponent(".not-boring-notch/bin/notch-agent-hook")
+let ourScript = home.appendingPathComponent(".not-boring-notch-local/bin/notch-agent-hook")
 
 /// A `hooks/list` result as `codex app-server` reports it: ours (one trusted, two not), a hook of
 /// the user's in the same file, and one of ours-by-name in somebody else's file.

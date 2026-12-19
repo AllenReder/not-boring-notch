@@ -29,7 +29,7 @@ enum AgentHookScript {
     # Forwards a Claude Code / Codex hook to Not Boring Notch. Usage: notch-agent-hook <claude-code|codex>
     exec 2>/dev/null
     agent="$1"
-    discovery="$HOME/Library/Containers/com.allenreder.notboringnotch/Data/Library/Application Support/NotBoringNotch/notch-channel.json"
+    discovery="$HOME/Library/Containers/com.allenreder.notboringnotch.local/Data/Library/Application Support/NotBoringNotch/notch-channel.json"
     case "$agent" in claude-code|codex) ;; *) cat >/dev/null; exit 0 ;; esac
     if [ ! -f "$discovery" ]; then cat >/dev/null; exit 0; fi
     port=$(plutil -extract port raw -o - "$discovery")

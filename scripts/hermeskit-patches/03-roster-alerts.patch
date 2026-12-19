@@ -1,0 +1,760 @@
+--- a/Sources/HermesKit/Chat/ChatThread+Recovery.swift
++++ b/Sources/HermesKit/Chat/ChatThread+Recovery.swift
+@@ -14,9 +14,13 @@
+         // Only what's waiting now can be lost: the chat already takes new questions and tasks.
+         let unanswered = Set(
+             sideQuestions.filter { $0.answer == .waiting }.map(\.id) + backgroundTasks.map(\.id))
++        let token = openToken
+         recovery = Task { [weak self] in
+-            guard let self else { return }
+-            if !replayed, !(rejoined ? await replay() : false) { loseUnansweredWork(unanswered) }
++            guard let self, !Task.isCancelled, token == openToken else { return }
++            if !replayed, !(rejoined ? await replay() : false) {
++                guard !Task.isCancelled, token == openToken else { return }
++                loseUnansweredWork(unanswered)
++            }
+             await checkBackgroundTasks()
+         }
+     }
+@@ -87,7 +91,8 @@
+                 "session.events.since",
+                 params: ["session_id": .string(sessionID), "last_seen": .number(Double(lastSeq))])
+         else { return false }
+-        guard result["truncated"]?.boolValue != true, result["epoch"]?.stringValue == seqEpoch,
++        guard !Task.isCancelled, self.channel() === channel, self.sessionID == sessionID,
++            result["truncated"]?.boolValue != true, result["epoch"]?.stringValue == seqEpoch,
+             case .array(let frames) = result["events"]
+         else { return false }
+         for frame in frames {
+@@ -119,11 +124,14 @@
+
+     /// Looks up each waiting background task's stored session until it has an answer.
+     private func checkBackgroundTasks() async {
++        let token = openToken
+         while !Task.isCancelled, isAttached, let storedAnswer {
+             let waiting = backgroundTasks.filter { !$0.id.hasPrefix("local-") }
+             guard !waiting.isEmpty else { return }
+             for task in waiting {
+-                if let answer = await storedAnswer(task.id) {
++                let answer = await storedAnswer(task.id)
++                guard !Task.isCancelled, isAttached, token == openToken else { return }
++                if let answer, backgroundTasks.contains(where: { $0.id == task.id }) {
+                     receiveBackgroundResult(["task_id": .string(task.id), "text": .string(answer)])
+                 }
+             }
+--- a/Sources/HermesKit/Stores/AppModel+Bots.swift
++++ b/Sources/HermesKit/Stores/AppModel+Bots.swift
+@@ -85,6 +85,7 @@
+                 }
+             }
+             canReply = await BotProfiles.canReply(profile: profile, on: channel) ?? true
++            guard self.channel === channel else { throw GatewayError.disconnected }
+             // In the background: Hermes clones the plugin for it, which can take a while.
+             Task { await installPlugin(into: profile, on: channel) }
+         }
+@@ -114,6 +115,7 @@
+         if !isDemo {
+             guard let channel else { throw GatewayError.disconnected }
+             try await BotMetaWrite.setTitle(name, profile: contact.details?.profile ?? contact.id, on: channel)
++            guard self.channel === channel else { throw GatewayError.disconnected }
+         }
+         rosterHolds.rename(contact.id, to: name)
+         if let index = contacts.firstIndex(where: { $0.id == contact.id }) { contacts[index].name = name }
+@@ -127,6 +129,7 @@
+         if !isDemo {
+             guard let channel else { throw GatewayError.disconnected }
+             try await BotProfiles.setPicture(png, profile: contact.details?.profile ?? contact.id, on: channel)
++            guard self.channel === channel else { throw GatewayError.disconnected }
+         }
+         pictures.show(png, for: contact.id)
+         setPicture(Contact.Picture(revision: -1, isPhoto: true), of: contact.id)
+@@ -137,6 +140,7 @@
+         if !isDemo {
+             guard let channel else { throw GatewayError.disconnected }
+             try await BotProfiles.removePicture(profile: contact.details?.profile ?? contact.id, on: channel)
++            guard self.channel === channel else { throw GatewayError.disconnected }
+         }
+         pictures.forget(contact.id)
+         setPicture(nil, of: contact.id)
+@@ -154,6 +158,7 @@
+         if !isDemo {
+             guard let auth else { throw GatewayError.disconnected }
+             try await BotProfiles.delete(profile: contact.details?.profile ?? contact.id, auth: auth)
++            guard self.auth === auth else { throw GatewayError.disconnected }
+         }
+         rosterHolds.remove(contact.id)
+         contacts.removeAll { $0.id == contact.id }
+@@ -186,6 +191,7 @@
+         if !isDemo {
+             guard let channel else { throw GatewayError.disconnected }
+             try await BotMetaWrite.setHidden(isHidden, profile: contact.details?.profile ?? contact.id, on: channel)
++            guard self.channel === channel else { throw GatewayError.disconnected }
+         }
+         rosterHolds.setHidden(contact.id, isHidden)
+     }
+@@ -202,48 +208,83 @@
+     /// it kept about a Bot that's gone.
+     func followProfileChanges(_ rows: [ProfileRow]) {
+         let listed = Set(rows.map(\.name))
+-        // An old ID a Bot made since has taken stands for that Bot again.
+         for id in listed { renamedAgents[id] = nil }
+-        // A Bot just made here may not be listed yet.
+-        let known = Set(contacts.filter { $0.kind == .agent }.map(\.id)).union(threads.keys)
+-            .subtracting(rosterHolds.added)
+-        var moved: Set<Contact.ID> = []
+-        for old in known.subtracting(listed) {
+-            guard let heir = heir(of: old, among: rows) else { continue }
+-            moveAgent(from: old, to: heir)
+-            moved.insert(old)
+-        }
+-        for id in known.subtracting(listed).subtracting(moved) { forgetAgent(id) }
+-    }
+-
+-    /// The Bot now under `old`'s profile. Hermes never forgets an old ID, so after a new Bot takes
+-    /// one and is renamed in turn, two Bots list it: the one holding `old`'s chat is it, or the one
+-    /// with its name. Moving a chat to the wrong Bot is worse than forgetting it, so a tie is `nil`.
+-    private func heir(of old: Contact.ID, among rows: [ProfileRow]) -> Contact.ID? {
+-        let claims = rows.filter { $0.name != old && $0.previousNames.contains(old) }
+-        guard claims.count > 1 else { return claims.first?.name }
+-        let contact = contacts.first { $0.id == old }
+-        if let chat = contact?.chatID {
+-            let holding = claims.filter { [$0.canonicalSession?.id, $0.canonicalSession?.resolvedId].contains(chat) }
+-            if holding.count == 1 { return holding[0].name }
+-        }
+-        let named = claims.filter { Contact(profile: $0).name == contact?.name }
+-        return named.count == 1 ? named[0].name : nil
++        let contacts = (contacts + hiddenBots).filter { $0.kind == .agent }
++        let known = Set(contacts.map(\.id)).union(threads.keys).subtracting(rosterHolds.added)
++        // A cache purge can leave just the durable draft. Don't infer deletion from an empty cache.
++        let claimed = Set(rows.flatMap(\.previousNames))
++        let oldIDs = known.union(drafts.savedProfileIDs)
++        var moves: [Contact.ID: [Contact.ID]] = [:]
++        var conflicts: Set<Contact.ID> = []
++        for old in oldIDs.intersection(claimed) {
++            let claims = rows.filter { $0.name != old && $0.previousNames.contains(old) }
++            guard !claims.isEmpty else { continue }
++            let sessions = [threads[old]?.storedSessionID, drafts.sessions[old],
++                            contacts.first(where: { $0.id == old })?.chatID].compactMap { $0 }
++            func holdsChat(_ row: ProfileRow) -> Bool {
++                guard let chat = row.canonicalSession else { return false }
++                return sessions.contains { $0 == chat.id || $0 == chat.resolvedId }
++            }
++            let candidates = claims.filter { !oldIDs.contains($0.name) }
++            let matches = claims.filter(holdsChat)
++            let stillHere = rows.contains { $0.name == old && holdsChat($0) }
++            // An old name on a previously listed Bot is historical unless it owns this chat.
++            if matches.isEmpty && (stillHere || (listed.contains(old) && candidates.isEmpty)) { continue }
++            if !stillHere, matches.count == 1, !oldIDs.contains(matches[0].name) {
++                moves[matches[0].name, default: []].append(old)
++            } else if matches.isEmpty, !listed.contains(old), candidates.count == 1,
++                sessions.isEmpty || candidates[0].canonicalSession == nil
++            {
++                // Older gateways don't report sessions. Follow a sole, unopposed rename.
++                moves[candidates[0].name, default: []].append(old)
++            } else {
++                conflicts.insert(old)
++            }
++        }
++
++        // Apply a complete plan so row order cannot decide who inherits an old name.
++        let moved = Set(moves.values.joined())
++        for (new, sources) in moves {
++            guard sources.count == 1, let old = sources.first else {
++                conflicts.formUnion(sources)
++                continue
++            }
++            moveAgent(from: old, to: new)
++            // The rename callback above used the alias to move preferences. A new Bot now owns it.
++            if listed.contains(old) { renamedAgents[old] = nil }
++        }
++        for old in conflicts {
++            let files = threads[old].flatMap { unresolvedAttachments?($0) }
++            _ = threads[old]?.release()
++            threads[old] = nil
++            drafts.isolate(old, caption: files?.caption ?? "", attachments: files?.files ?? [])
++            forgetAgent(old)
++        }
++        for id in known.subtracting(listed).subtracting(moved).subtracting(conflicts) { forgetAgent(id) }
++        for row in rows {
++            if let chat = row.canonicalSession {
++                drafts.rememberSession(chat.resolvedId ?? chat.id, for: row.name)
++            }
++        }
+     }
+
+     /// What this app keeps about a Bot under `old` goes under `new`. Its open chat closes and opens
+     /// again under the new ID, keeping what it showed; lists reload when next opened.
+     func moveAgent(from old: Contact.ID, to new: Contact.ID) {
+         renamedAgents[old] = new
+-        // First, so the chat made under the new ID finds what waits to send.
++        // Detaching records unconfirmed sends under the old ID. Move them before restoring
++        // the new chat and invalidate the old thread before it can publish another result.
++        let thread = threads[old]
++        let released = thread?.release()
++        threads[old] = nil
+         drafts.move(from: old, to: new)
+-        if let thread = threads.removeValue(forKey: old) {
+-            let released = thread.release()
+-            if threads[new] == nil, thread.phase == .ready {
+-                let moved = makeThread(new, cached: thread.cacheEntry)
+-                moved.released = released
+-                threads[new] = moved
+-            }
++        drafts.save()
++        if let moved = threads[new] { moved.restoreOutbox(drafts[outbox: new]) }
++        if let thread {
++            let moved = threads[new] ?? makeThread(new, cached: thread.phase == .ready ? thread.cacheEntry : nil)
++            moved.released = released ?? thread.released
++            threads[new] = moved
++            threadRenamed?(thread, moved)
+         }
+         dropLists(of: old)
+         pictures.move(old, to: new)
+@@ -254,6 +295,7 @@
+         if let index = contacts.firstIndex(where: { $0.id == old }) {
+             contacts[index] = contacts[index].renamed(to: new)
+         }
++        agentRenamed?(old, new)
+         alertsCleared?(old)
+         if visibleContactID == old { requestedContactID = new }
+     }
+@@ -261,7 +303,8 @@
+     /// Forgets a Bot that's gone: its chat, lists, picture, draft, unsaved section move and alerts. The
+     /// offline cache follows at the next save, which writes only what's held here.
+     func forgetAgent(_ id: Contact.ID) {
+-        _ = threads.removeValue(forKey: id)?.release()
++        _ = threads[id]?.release()
++        threads[id] = nil
+         dropLists(of: id)
+         pictures.forget(id)
+         sections.forget(id)
+--- a/Sources/HermesKit/Stores/AppModel+Rooms.swift
++++ b/Sources/HermesKit/Stores/AppModel+Rooms.swift
+@@ -5,13 +5,17 @@
+     /// gateway couldn't list them, or a room was edited while it did, so the sidebar keeps the
+     /// rooms it has.
+     func refreshRooms(on channel: JSONRPCChannel) async -> [Contact]? {
++        if let current = self.channel, current !== channel { return nil }
++        let generation = linkGeneration
+         let edits = roomEdits
+         guard let result = try? await channel.call("groups.list", params: ["limit": 200]),
++            generation == linkGeneration, !Task.isCancelled,
+             case .array(let rows) = result["rooms"], edits == roomEdits
+         else { return nil }
+         let summaries = rows.compactMap(RoomSummary.init)
+         let calls = summaries.isEmpty ? nil : await readRoomCalls(on: channel)
+-        guard edits == roomEdits else { return nil }
++        guard generation == linkGeneration, !Task.isCancelled, edits == roomEdits else { return nil }
++        if let calls { roomCalls = calls }
+         var listed: [Contact.ID: RoomThread] = [:]
+         for summary in summaries {
+             let room = roomThread(for: summary)
+@@ -43,7 +47,6 @@
+             // `runtime_draining` while Hermes restarts, a timeout: not an answer.
+             return nil
+         }
+-        roomCalls = calls
+         return calls
+     }
+
+@@ -110,7 +113,12 @@
+     }
+
+     private func makeRoom(_ summary: RoomSummary, id: Contact.ID) -> RoomThread {
+-        let room = RoomThread(summary: summary, channel: { [weak self] in self?.channel })
++        weak var owner: RoomThread?
++        let room = RoomThread(summary: summary) { [weak self] in
++            guard let self, let owner, self.rooms[id] === owner else { return nil }
++            return self.channel
++        }
++        owner = room
+         if let roomCalls, roomCalls.link === channel { roomCalls.apply(to: room) }
+         wireAlerts(of: room, id: id)
+         return room
+@@ -211,6 +219,7 @@
+         if !isDemo {
+             guard let channel else { throw GatewayError.disconnected }
+             try await room.disband(on: channel)
++            guard self.channel === channel, rooms[contact.id] === room else { throw GatewayError.disconnected }
+         }
+         roomEdits += 1
+         rooms[contact.id] = nil
+--- a/Sources/HermesKit/Stores/AppModel.swift
++++ b/Sources/HermesKit/Stores/AppModel.swift
+@@ -147,6 +147,12 @@
+     @ObservationIgnored public var alertWithdrawn: ((String) -> Void)?
+     /// You've seen a chat, or signed out (`nil`), so what was said about it can go.
+     @ObservationIgnored public var alertsCleared: ((Contact.ID?) -> Void)?
++    /// Move client-local preferences before a different Bot can reuse the old ID.
++    @ObservationIgnored public var agentRenamed: ((Contact.ID, Contact.ID) -> Void)?
++    /// Move an app's local attachment draft only when this Bot's chat is replaced by a rename.
++    @ObservationIgnored public var threadRenamed: ((ChatThread, ChatThread) -> Void)?
++    /// Keep local originals exportable if the roster cannot establish the new owner of this chat.
++    @ObservationIgnored public var unresolvedAttachments: ((ChatThread) -> (caption: String, files: [Attachment]))?
+
+     /// The gateways this device is signed in to, the one in use among them.
+     public internal(set) var gateways: [SavedGateway] = []
+@@ -193,7 +199,24 @@
+     /// When the app came back, or a notification was tapped, until the chat on screen is ready: `Trace`'s `resume`.
+     @ObservationIgnored var resumedAt: ContinuousClock.Instant?
+     /// The socket while the link is online.
+-    @ObservationIgnored var channel: JSONRPCChannel?
++    @ObservationIgnored var channel: JSONRPCChannel? {
++        didSet {
++            if let channel, channel === oldValue { return }
++            // Invalidate outstanding reads synchronously, before another login can load its drafts.
++            linkGeneration += 1
++            pictures.disconnect()
++            earlyEvents = [:]
++            replayEpoch = nil
++            reportsActivity = false
++            lastRosterRead = nil
++            roomCalls = nil
++            if oldValue != nil {
++                for thread in threads.values { thread.detach() }
++                inbox.detach()
++            }
++        }
++    }
++    @ObservationIgnored private(set) var linkGeneration = 0
+     /// Whether that socket takes `client.activity` (`reportActivity()`).
+     @ObservationIgnored var reportsActivity = false
+     /// Whether the last `client.activity` named a chat, so "none" is said once.
+@@ -202,7 +225,8 @@
+     @ObservationIgnored private var replayEpoch: String?
+     /// Events for a session no chat holds yet, by session: what arrived while a chat attached.
+     @ObservationIgnored private var earlyEvents: [String: [GatewayEvent]] = [:]
+-    @ObservationIgnored var threads: [Contact.ID: ChatThread] = [:]
++    /// A new chat changes what sidebarContacts observes, even before the next roster read.
++    var threads: [Contact.ID: ChatThread] = [:]
+     @ObservationIgnored var routineLists: [Contact.ID: RoutineList] = [:]
+     /// The gateway's Hermes version, read once for what its cron routes take (`routineFeatures()`).
+     @ObservationIgnored var routineFeatureRead: Task<RoutineFeatures?, Never>?
+@@ -249,7 +273,11 @@
+     @ObservationIgnored public private(set) lazy var media = MediaStore(
+         auth: { [weak self] in self?.auth },
+         chat: { [weak self] profile in
+-            self?.contacts.first { $0.kind == .agent && ($0.details?.profile ?? $0.id) == profile }?.chatID
++            guard let self, let bot = contacts.first(where: {
++                $0.kind == .agent && ($0.details?.profile ?? $0.id) == profile
++            }), let storedID = threads[bot.id]?.storedSessionID else { throw GatewayError.disconnected }
++            // A roster refresh can lag behind the transcript actually on screen.
++            return storedID
+         })
+     /// The state of pull requests and issues replies link to, read from the gateway.
+     @ObservationIgnored public private(set) lazy var trackedLinks = TrackedLinkStore(
+@@ -418,10 +446,12 @@
+         // Off the main thread: macOS can hold a Keychain read behind an access prompt, and the
+         // window must stay responsive while it waits.
+         let store = tokenStore
++        let generation = linkGeneration
+         let reading = Trace.begin("launch.keychain")
+         let tokens = await Task.detached { try? store.load(for: gateway) }.value
+         reading.end(tokens == nil ? "none" : "ok")
+-        guard case .signedOut = session, returnGatewayID == nil, let tokens else { return }
++        guard case .signedOut = session, returnGatewayID == nil, generation == linkGeneration,
++            activeGateway?.address == gateway, let tokens else { return }
+         let loading = Trace.begin("launch.cache")
+         loadCache(for: gateway)
+         loading.end("chats=\(threads.count)")
+@@ -450,6 +480,7 @@
+             problemCode = .signIn(error)
+             return
+         }
++        let generation = linkGeneration
+         session = .signingIn(gateway)
+         signInTask = Task {
+             do {
+@@ -464,8 +495,16 @@
+                 let status = try await GatewayStatus.fetch(gateway, http: http)
+                 guard status.supportsNativeSignIn else { throw GatewayError.signInUnsupported }
+                 let tokens = try await NativeSignIn.run(gateway: gateway, http: http, presenter: presenter)
++                try Task.checkCancellation()
++                guard generation == linkGeneration else { return }
++                // A fresh browser login cannot claim an older gateway-only draft file.
++                // Rotate the local sign-in ID too, even if the old keychain item was lost.
++                try drafts.isolateLegacyFile(for: gateway)
++                cache.delete(for: gateway)
+                 try? tokenStore.save(tokens, for: gateway)
+-                if saved == nil {
++                if let saved, let index = gateways.firstIndex(where: { $0.id == saved.id }) {
++                    gateways[index] = SavedGateway(address: gateway, name: saved.name, notifies: saved.notifies)
++                } else {
+                     let added = SavedGateway(address: gateway, name: takeSetupName(for: gateway) ?? newGatewayName)
+                     gateways.append(added)
+                     offerYoureIn(added)
+@@ -474,11 +513,12 @@
+                 gatewayList.activeAddress = gateway
+                 returnGatewayID = nil
+                 gatewayInput = gateway.baseURL.absoluteString
+-                if let saved { putBackRemembered(of: saved.id) } else { forgetRemembered() }
+-                loadCache(for: gateway)
++                forgetRemembered()
+                 begin(authSession(for: gateway, tokens: tokens))
+             } catch {
+-                if case .signingIn = session { session = .signedOut }
++                guard generation == linkGeneration, session == .signingIn(gateway) else { return }
++                session = .signedOut
++                guard !Task.isCancelled else { return }
+                 if (error as? GatewayError) != .cancelled {
+                     problem = Self.describe(error, for: gateway)
+                     problemCode = .signIn(error)
+@@ -559,7 +599,7 @@
+         snoozes.load(for: auth.gateway)
+         pauses.load(for: auth.gateway)
+         phone.load(for: auth.gateway)
+-        drafts.load(for: auth.gateway)
++        drafts.load(for: auth, login: activeGateway?.id)
+         // Before the gateway answers, so the muted marks show offline too.
+         push.loadAlertsIfNeeded()
+         for pending in pendingPrefills { prefill(pending.text, in: pending.id) }
+@@ -571,6 +611,7 @@
+     func connect(_ auth: AuthSession) {
+         link = .connecting
+         linkTask?.cancel()
++        channel = nil
+         linkTask = isForeground || isCheckingIn ? Task { await stayConnected(auth) } : nil
+     }
+
+@@ -616,6 +657,10 @@
+         while !Task.isCancelled {
+             do {
+                 let (channel, ready) = try await connector.connect(attempt: attempt, cursors: replayCursors)
++                guard !Task.isCancelled, self.auth === auth else {
++                    await channel.close()
++                    return
++                }
+                 Trace.event(
+                     "link.online",
+                     Trace.fields(
+@@ -625,12 +670,6 @@
+                 droppedAt = nil
+                 attempt = 0
+                 Trace.first("launch.online")
+-                // `connect` starts this link without waiting for the one it replaces to wind down,
+-                // so chats may still be attached to that one: they'd look attached and never open here.
+-                if self.channel != nil {
+-                    earlyEvents = [:]
+-                    for thread in threads.values { thread.detach() }
+-                }
+                 self.channel = channel
+                 reportsActivity = ready.reportsActivity
+                 lastActivityHadSessions = false
+@@ -641,40 +680,49 @@
+                 for screen in screens.values { screen.linkChanged() }
+                 // A cached reply may be asking you to a computer this run hasn't looked at.
+                 for (id, thread) in threads where thread.sidebar.computerAsk != nil { lookAtComputer(of: id) }
+-                let events = Task { for await event in channel.events { route(event) } }
++                let events = Task {
++                    for await event in channel.events {
++                        guard self.channel === channel else { return }
++                        route(event)
++                    }
++                }
+                 let requests = Task { for await request in channel.requests { await handle(request, on: channel) } }
+-                // The chat on screen is what you're waiting for: it doesn't wait for push settings or
+-                // the roster, the slowest read.
+-                // Phone access after it, so the plugin hears which Bots may wake this phone.
++                // Phone access tells the plugin which Bots may wake this phone.
+                 phone.reconnected()
+                 let pushRefresh = Task {
++                    guard self.channel === channel else { return }
+                     await push.refresh()
++                    guard self.channel === channel else { return }
+                     await answerPhone()
+                 }
+                 // Settings › Gateway's mark, and the version an update changed.
+                 Task {
++                    guard self.channel === channel else { return }
+                     await checkup.refresh()
++                    guard self.channel === channel else { return }
+                     await loadGatewayDetails()
+                 }
++                // A known, visible chat can rejoin before profiles.list completes,
++                // but only when the gateway confirms the same stored conversation.
++                // A cold start or changed identity waits for roster reconciliation.
++                if let id = visibleContactID, let thread = threads[id], let previous = thread.storedSessionID,
++                   let known = contacts.first(where: { $0.id == id && $0.kind == .agent })?.chatID {
++                    thread.open(knownID: known, dialect: ready.dialect, requiringStoredID: previous)
++                }
+                 readMessaging()
+-                attachVisibleChat()
+                 defer {
+                     pushRefresh.cancel()
+                     events.cancel()
+                     requests.cancel()
+                     Task { await channel.close() }
+                     // Only while this is still the link: a newer one keeps its channel and chats.
+-                    if self.channel === channel {
+-                        self.channel = nil
+-                        earlyEvents = [:]
+-                        for thread in threads.values { thread.detach() }
+-                        inbox.detach()
+-                    }
++                    if self.channel === channel { self.channel = nil }
+                 }
+                 var firstRead = true
+                 while !Task.isCancelled {
+                     let roster = Trace.begin("roster", firstRead ? "first=true" : "")
+                     try await refreshRosterKeepingLink(on: channel)
++                    guard !Task.isCancelled, self.channel === channel, self.auth === auth else { return }
+                     roster.end(logging: firstRead || roster.elapsed >= 1000)
+                     attachChats()
+                     readBotDeliveries()
+@@ -691,10 +739,11 @@
+                     try await waitForRosterRead()
+                 }
+             } catch GatewayError.signInRequired {
++                guard !Task.isCancelled, self.auth === auth else { return }
+                 signInEnded(on: auth.gateway)
+                 return
+             } catch {
+-                guard !Task.isCancelled else { return }
++                guard !Task.isCancelled, self.auth === auth else { return }
+                 link = .offline(Self.describe(error, for: auth.gateway))
+                 linkCode = .connection(error)
+                 Self.log.error("Gateway link dropped: \(Self.describe(error), privacy: .public)")
+@@ -704,6 +753,7 @@
+                     "link.dropped",
+                     "attempt=\(attempt) reason=\(Trace.reason(error)) retry_ms=\(Trace.milliseconds(delay))")
+                 try? await Task.sleep(for: delay)
++                guard !Task.isCancelled, self.auth === auth else { return }
+                 attempt += 1
+                 link = .connecting
+             }
+@@ -801,34 +851,47 @@
+         return thread
+     }
+
++    public func owns(_ thread: ChatThread) -> Bool { threads[thread.contactID] === thread }
++
+     func makeThread(_ id: Contact.ID, cached: CachedThread?) -> ChatThread {
+-        let thread = ChatThread(contactID: id, cached: cached, channel: { [weak self] in self?.channel })
++        // A retired thread can still have work pending. Never give it a replacement Bot's link.
++        weak var owner: ChatThread?
++        let current: @MainActor () -> AppModel? = { [weak self] in
++            guard let self, let owner, self.owns(owner) else { return nil }
++            return self
++        }
++        let thread = ChatThread(contactID: id, cached: cached, channel: { current()?.channel })
++        owner = thread
+         thread.isVisible = isShown(id)
+         wireAlerts(of: thread, id: id)
+-        thread.storedAnswer = { [weak self] taskID in await self?.storedAnswer(taskID: taskID, profile: id) }
+-        thread.gateway = { [weak self] in self?.auth?.gateway }
++        thread.storedAnswer = { taskID in
++            guard let model = current() else { return nil }
++            let answer = await model.storedAnswer(taskID: taskID, profile: id)
++            return current() === model ? answer : nil
++        }
++        thread.gateway = { current()?.auth?.gateway }
+         thread.replayEpoch = replayEpoch
+-        thread.wasRead = { [weak self] in self?.readSync.markRead(id) }
+-        thread.earlyEvents = { [weak self] session in self?.earlyEvents.removeValue(forKey: session) ?? [] }
+-        thread.openEnded = { [weak self] in
+-            self?.traceOpened(id)
+-            self?.attachChats()
+-        }
+-        thread.gatewayIsUnencrypted = { [weak self] in self?.auth?.gateway.isUnencrypted ?? true }
+-        thread.chatOpened = { [weak self] sessionID in
+-            guard let self, !self.isDemo, let auth = self.auth else { return }
++        thread.wasRead = { current()?.readSync.markRead(id) }
++        thread.earlyEvents = { session in current()?.earlyEvents.removeValue(forKey: session) ?? [] }
++        thread.openEnded = {
++            guard let model = current() else { return }
++            // A new chat had no session to report when the panel first opened.
++            if model.visibleContactID == id { model.reportActivity() }
++            model.traceOpened(id)
++            model.attachChats()
++        }
++        thread.gatewayIsUnencrypted = { current()?.auth?.gateway.isUnencrypted ?? true }
++        thread.chatOpened = { sessionID in
++            guard let model = current(), !model.isDemo else { return }
++            model.drafts.rememberSession(sessionID, for: id)
++            guard let auth = model.auth else { return }
+             Task { await UsualPlugin.noteChat(sessionID, on: auth) }
+         }
+-        thread.phoneToolStarted = { [weak self] in self?.phoneToolStarted(in: id) }
++        thread.phoneToolStarted = { current()?.phoneToolStarted(in: id) }
+         thread.restoreOutbox(drafts[outbox: id])
+-        // Only while it's this gateway's chat: one let go of can still finish a send, and the
+-        // drafts loaded by then may be another gateway's, with a Bot of the same name.
+-        thread.outboxChanged = { [weak self, weak thread] outbox in
+-            guard let self, let thread, self.threads[id] === thread else { return }
+-            self.drafts[outbox: id] = outbox
+-        }
++        thread.outboxChanged = { current()?.drafts[outbox: id] = $0 }
+         thread.computerReady = screens[id]?.offersHandoff ?? false
+-        thread.computerAsked = { [weak self] in self?.lookAtComputer(of: id) }
++        thread.computerAsked = { current()?.lookAtComputer(of: id) }
+         return thread
+     }
+
+@@ -841,19 +904,25 @@
+     }
+
+     private func wireAlerts(of thread: ChatThread, id: Contact.ID) {
+-        thread.alert = { [weak self] in self?.heard($0, from: id) }
+-        thread.alertWithdrawn = { [weak self] in self?.alertWithdrawn?($0) }
+-        thread.messageSent = { [weak self] in self?.noteSent(to: id) }
+-        thread.backgroundTaskFinished = { [weak self] task, result in
++        let current: @MainActor () -> AppModel? = { [weak self, weak thread] in
++            guard let self, let thread, self.owns(thread) else { return nil }
++            return self
++        }
++        thread.alert = { current()?.heard($0, from: id) }
++        thread.alertWithdrawn = { current()?.alertWithdrawn?($0) }
++        thread.messageSent = { current()?.noteSent(to: id) }
++        thread.backgroundTaskFinished = { task, result in
++            guard let model = current() else { return }
+             let alert = AgentAlert(
+                 id: UUID().uuidString, kind: .taskFinished, subtitle: task, preview: AgentAlert.plain(result))
+-            self?.heard(alert, from: id)
+-        }
+-        thread.goalEnded = { [weak self] goal, outcome in
++            model.heard(alert, from: id)
++        }
++        thread.goalEnded = { goal, outcome in
++            guard let model = current() else { return }
+             let alert = AgentAlert(
+                 id: UUID().uuidString, kind: .goalEnded, subtitle: goal,
+                 preview: outcome)
+-            self?.heard(alert, from: id)
++            model.heard(alert, from: id)
+         }
+     }
+
+@@ -875,7 +944,7 @@
+     /// The chat on screen opens at once, and the rest once it's open, `backgroundOpens` at a time:
+     /// the gateway answers a socket's requests one by one and each open builds an agent, so opening
+     /// every chat together left the last ones, and the roster read behind them, past their timeout.
+-    /// Opens the chat on screen from what the last roster said, before this link reads it again.
++    /// A cached profile may have changed hands. The first roster on this link establishes ownership.
+     /// The chat on screen is still loading: other requests wait, as the gateway answers in order.
+     var visibleChatIsOpening: Bool {
+         visibleContactID.flatMap { threads[$0] }?.isOpening == true
+@@ -931,6 +1000,7 @@
+                 path:
+                     "/api/sessions/\(escape(taskID))/messages?profile=\(escape(profile))&order=latest&limit=5&inline_images=false"
+             ),
++            !Task.isCancelled, self.auth === auth,
+             let last = page.messages.max(by: { ($0.timestamp ?? 0) < ($1.timestamp ?? 0) }),
+             last.role == "assistant", last.toolCalls == nil || last.toolCalls == .array([]) || last.toolCalls == .null,
+             let text = last.content?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty
+@@ -940,7 +1010,7 @@
+
+     /// Finds or creates the agent's Bot Chat and loads it, once the link is online.
+     public func openThread(for contact: Contact) {
+-        guard case .online(let dialect) = link else { return }
++        guard case .online(let dialect) = link, linkTask == nil || lastRosterRead != nil else { return }
+         thread(for: contact).open(knownID: contact.chatID, dialect: dialect)
+     }
+
+@@ -1004,6 +1074,7 @@
+         guard let auth else { return }
+         let status = try? await GatewayStatus.fetch(auth.gateway, http: http)
+         let user = try? await auth.json(SignedInUser.self, path: "/api/auth/me")
++        guard self.auth === auth else { return }
+         gatewayDetails = GatewayDetails(
+             version: status?.version, isHealthy: status?.overall.map { $0 == "ok" }, account: user?.label)
+     }
+@@ -1058,9 +1129,10 @@
+     /// never waits on Usual Bot. On the canonical protocol any answer settles a request for every
+     /// app, a skip included, so a request with no chat here gets none.
+     private func handle(_ request: ServerRequest, on channel: JSONRPCChannel) async {
++        let skips = await channel.dialect == .legacy
++        guard self.channel === channel else { return }
+         let thread = threads.values.first { $0.sessionID != nil && $0.sessionID == request.sessionID }
+         defer { thread?.announceRequests() }
+-        let skips = await channel.dialect == .legacy
+         if VaultPrompt.methods.contains(request.method) {
+             if let thread, let prompt = VaultPrompt(request) {
+                 thread.receive(prompt)
+@@ -1102,6 +1174,7 @@
+     /// from the main thread, for the saves while connected; the rest are as you leave, and must
+     /// land before the device locks.
+     func saveCache(for gateway: GatewayAddress, later: Bool = false) {
++        guard auth?.gateway == gateway else { return }
+         let built = Trace.begin("cache.save")
+         let snapshot = OfflineCache.Snapshot(
+             contacts: contacts, threads: threads.filter { $0.value.phase == .ready }.mapValues(\.cacheEntry),
+@@ -1111,8 +1184,11 @@
+         defer { built.end("chats=\(snapshot.threads.count)") }
+         if later {
+             lastSaved = snapshot
+-            cache.saveLater(snapshot, for: gateway) { [weak self] error in
+-                Task { @MainActor in self?.saveFailed(snapshot, error) }
++            cache.saveLater(snapshot, for: gateway) { [weak self, weak auth] error in
++                Task { @MainActor in
++                    guard let auth, self?.auth === auth else { return }
++                    self?.saveFailed(snapshot, error)
++                }
+             }
+             return
+         }
+@@ -1151,9 +1227,14 @@
+     }
+
+     func refreshRoster(on channel: JSONRPCChannel, timeout: Duration = .seconds(30)) async throws {
++        if let current = self.channel, current !== channel { return }
++        let generation = linkGeneration
+         let sent = Date.now
+         let result = try await channel.call("profiles.list", params: ["include_sessions": true], timeout: timeout)
++        guard generation == linkGeneration, !Task.isCancelled else { return }
+         let list = try result.decode(ProfileList.self)
++        let listedRooms = await refreshRooms(on: channel)
++        guard generation == linkGeneration, !Task.isCancelled else { return }
+         followProfileChanges(list.profiles)
+         adoptGatewayPauses(list.profiles, readAt: sent)
+         let all = rosterHolds.apply(to: list.profiles.map(Contact.init(profile:)))
+@@ -1163,7 +1244,7 @@
+         if !visibleChatIsOpening { pictures.refresh(all, on: channel) }
+         hiddenBots = all.filter { hidden.contains($0.id) }
+         let agents = all.filter { !hidden.contains($0.id) }
+-        contacts = agents + (await refreshRooms(on: channel) ?? contacts.filter { $0.kind != .agent })
++        contacts = agents + (listedRooms ?? contacts.filter { $0.kind != .agent })
+         sections.reconcile(contacts)
+         rosterReads += 1
+         lastRosterRead = .now
+--- a/Sources/HermesKit/Stores/OfflineCache.swift
++++ b/Sources/HermesKit/Stores/OfflineCache.swift
+@@ -49,7 +49,8 @@
+     }
+
+     func delete(for gateway: GatewayAddress) {
+-        try? FileManager.default.removeItem(at: fileURL(for: gateway))
++        // Sign-out must land after any snapshots already queued by this login.
++        Self.writes.sync { try? FileManager.default.removeItem(at: fileURL(for: gateway)) }
+     }
+
+     private func fileURL(for gateway: GatewayAddress) -> URL {
+--- a/Tests/HermesKitTests/ReconnectTests.swift
++++ b/Tests/HermesKitTests/ReconnectTests.swift
+@@ -34,6 +34,27 @@
+                 try? await Task.sleep(for: .milliseconds(5))
+             }
+         }
++    }
++
++    @Test func earlyResumeDoesNotPublishAReplacementChat() async throws {
++        let gateway = ScriptedGateway()
++        let channel = JSONRPCChannel(socket: gateway.socket, heartbeatInterval: .noProbe, probeAfter: .noProbe)
++        await channel.start()
++        defer { gateway.socket.close() }
++        let thread = ChatThread(contactID: "scout", channel: { channel })
++        thread.open(knownID: "stored-1", dialect: .legacy, requiringStoredID: "stored-1")
++        _ = try await gateway.answer(0, method: "session.resume", result: [
++            "session_id": "live-2", "session_key": "stored-2", "running": false,
++            "messages": [["role": "assistant", "text": "different conversation"]],
++        ])
++        try await waitUntilOnMain { !thread.isOpening }
++        #expect(!thread.isAttached && thread.state.items.isEmpty)
++        thread.open(knownID: "stored-1", dialect: .legacy)
++        _ = try await gateway.answer(1, method: "session.resume", result: [
++            "session_id": "live-3", "session_key": "stored-1", "running": false, "messages": [],
++        ])
++        try await waitUntilOnMain { thread.isAttached }
++        #expect(thread.storedSessionID == "stored-1")
+     }
+
+     @Test func theChatOnScreenReattachesBeforeTheRosterAndPushSettingsAnswer() async throws {

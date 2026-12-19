@@ -417,6 +417,8 @@ struct ChannelServerTestsRunner {
 
         (status, json) = request("POST", "/v2/agents/gemini/events", port: port, body: "{}")
         checkServer(status == 404 && json["error"] == "not_found", "an agent the notch does not know, got \(status) \(json)")
+        (status, _) = request("POST", "/v2/agents/hermes/events", port: port, body: "{}")
+        checkServer(status == 404, "Hermes is internal and has no hook endpoint")
         (status, _) = request("POST", "/v2/agents/claude-code", port: port, body: "{}")
         checkServer(status == 404, "the agent's own path serves nothing, got \(status)")
         (status, _) = request("POST", "/v2/agents/claude-code/events/extra", port: port, body: "{}")

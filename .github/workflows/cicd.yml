@@ -20,21 +20,24 @@ permissions:
 jobs:
   build:
     name: Build Not Boring Notch
-    strategy:
-      matrix:
-        platform:
-          - macOS
-        xcode:
-          - ^16
-        scheme:
-          - NotBoringNotch
-    # macos-latest now resolves to macos-26, which does not ship Xcode 16.
-    # Keep this legacy main-branch build on an image with the requested toolchain.
-    runs-on: macos-15
+    runs-on: macos-26
     steps:
+    - name: Check Xcode and SDK
+      run: |
+        xcodebuild -version
+        swift --version
+        sdk=$(xcrun --sdk macosx --show-sdk-version)
+        echo "macOS SDK $sdk"
+        [[ ${sdk%%.*} -ge 26 ]]
     - name: Code Checkout
       # TODO: pin to immutable SHA
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+    - name: Prepare the pinned HermesKit package
+      run: ./scripts/prepare-hermeskit.sh
+    - name: Exercise patched HermesKit behavior
+      run: |
+        swift test --package-path Vendor/HermesKit --scratch-path build/HermesKitTests \
+          --filter '(AgentAlert|Approval|AttachRace|Attachment|AuthSession|BotState|ChatAlerts|ChatOpening|CommandCatalog|CommandRun|Drafts|DraftExpiry|GatewaySwitching|MediaStore|Outbox|Queue|QueueHold|Reconnect|Recovery)Tests'
     - name: Run tests
       run: ./scripts/run-tests.sh
     # Two promises this repository had no way to enforce: the version settings RELEASING.md
@@ -46,13 +49,17 @@ jobs:
       run: ./scripts/check-version.sh
     - name: Check the sources
       run: ./scripts/check-sources.sh
-    - # TODO: pin to immutable SHA
-      uses: mxcl/xcodebuild@d3ee9b419c1be9a988086c58fe0988f32d99cfc5 # v3.6.0
-      with:
-        xcode: ${{ matrix.xcode }}
-        platform: ${{ matrix.platform }}
-        scheme: ${{ matrix.scheme }}
-        action: build
-        verbosity: xcpretty
-        upload-logs: always
-        configuration: release
+    - name: Build Debug
+      run: |
+        xcodebuild -quiet -project NotBoringNotch.xcodeproj -scheme NotBoringNotch \
+          -destination "platform=macOS,arch=$(uname -m)" -configuration Debug \
+          -derivedDataPath build/DerivedData build
+    - name: Exercise Hermes offline
+      run: |
+        ./scripts/test-hermes-demo.sh
+        ./scripts/testing/hermes-conversation.sh
+    - name: Build Release
+      run: |
+        xcodebuild -quiet -project NotBoringNotch.xcodeproj -scheme NotBoringNotch \
+          -destination "platform=macOS,arch=$(uname -m)" -configuration Release \
+          -derivedDataPath build/DerivedData build

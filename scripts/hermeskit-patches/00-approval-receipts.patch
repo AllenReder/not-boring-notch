@@ -1,0 +1,295 @@
+--- a/Sources/HermesKit/Chat/Transcript.swift
++++ b/Sources/HermesKit/Chat/Transcript.swift
+@@ -42,6 +42,9 @@
+
+     public let id: Int
+     public var content: Content
++    /// Only needed while concurrently confirmed decisions share a live row.
++    /// After a reload any new reservation follows all of the cached decisions.
++    fileprivate var approvalSlots: [Int]?
+     /// The message's row in the gateway's store, which reactions address. Messages that arrived
+     /// live have none until the chat reloads.
+     public var rowID: Int?
+@@ -162,6 +165,7 @@
+ /// A message from `session.resume`: the gateway's display projection of the stored history.
+ struct HistoryMessage: Decodable, Sendable, Equatable {
+     let role: String
++    var submissionID: String?
+     let text: String?
+     /// Tool rows only.
+     let name: String?
+@@ -211,6 +215,7 @@
+         timestamp = try? container.decodeIfPresent(Double.self, forKey: .timestamp)
+         rowId = try? container.decodeIfPresent(Int.self, forKey: .rowId)
+         let metadata = try? container.decodeIfPresent(JSONValue.self, forKey: .displayMetadata)
++        submissionID = role == "user" ? metadata?["submission_id"]?.stringValue : nil
+         reactions = Reaction.list(metadata?["reactions"])
+         displayKind = try? container.decodeIfPresent(String.self, forKey: .displayKind)
+         displayText = metadata?["display_text"]?.stringValue
+@@ -381,6 +386,14 @@
+         append(.user(text))
+     }
+
++    /// A refused prompt is editable again, not a sent row. Leave later messages intact.
++    mutating func withdrawLocalEcho(_ id: Int?) {
++        guard let id, let index = items.firstIndex(where: { $0.id == id }),
++              items[index].rowID == nil, case .user = items[index].content else { return }
++        items.remove(at: index)
++        if index < turnStart { turnStart -= 1 }
++    }
++
+     /// Shows the user's message right away, before the gateway confirms the turn.
+     mutating func sendLocally(_ text: String) {
+         failure = nil
+@@ -456,14 +469,48 @@
+
+     /// Adds an answer to this turn's approvals line (`AnsweredApproval`), or starts one.
+     mutating func addAnswered(_ answer: AnsweredApproval) {
++        let slot = reserveAnswer(.approvals([answer]))
++        insertAnswer(slot, earlierTurn: false)
++    }
++
++    /// Claim the timestamp and ID now, but publish nothing until the gateway accepts.
++    /// Several concurrent answers can receive their receipts in the opposite order.
++    struct AnswerSlot {
++        let item: TranscriptItem
++        let after: Int?
++        let approvalLine: Int?
++    }
++
++    mutating func reserveAnswer(_ content: TranscriptItem.Content) -> AnswerSlot {
+         sealDraft()
+-        if let index = items.approvalsLineInTurn(from: isRunning ? turnStart : 0),
++        var line: Int?
++        if case .approvals = content { line = items.approvalsLineInTurn(from: isRunning ? turnStart : 0) }
++        defer { nextID += 1 }
++        return AnswerSlot(item: TranscriptItem(id: nextID, content: content, date: .now),
++                          after: items.last?.id, approvalLine: line.map { items[$0].id })
++    }
++
++    /// A later turn may be streaming. Its draft stays live and its boundary follows the insertion.
++    @discardableResult
++    mutating func insertAnswer(_ slot: AnswerSlot, earlierTurn: Bool) -> Int? {
++        if case .approvals(let addition) = slot.item.content,
++            let line = slot.approvalLine, let index = items.lastIndex(where: { $0.id == line }),
+             case .approvals(let answers) = items[index].content
+         {
+-            items[index].content = .approvals(answers + [answer])
+-        } else {
+-            append(.approvals([answer]))
+-        }
++            var ids = items[index].approvalSlots ?? Array(repeating: line, count: answers.count)
++            let insert = ids.firstIndex { $0 > slot.item.id } ?? ids.endIndex
++            ids.insert(contentsOf: repeatElement(slot.item.id, count: addition.count), at: insert)
++            var ordered = answers
++            ordered.insert(contentsOf: addition, at: insert)
++            items[index].approvalSlots = ids
++            items[index].content = .approvals(ordered)
++            return nil
++        }
++        let start = slot.after.flatMap { id in items.lastIndex { $0.id == id } }.map { $0 + 1 } ?? 0
++        let index = items[start...].firstIndex { $0.id > slot.item.id } ?? items.endIndex
++        items.insert(slot.item, at: index)
++        if index < turnStart || (index == turnStart && earlierTurn) { turnStart += 1 }
++        return index
+     }
+
+     /// The failure card was dismissed or acted on.
+--- a/Sources/HermesKit/Transport/CanonicalProtocol.swift
++++ b/Sources/HermesKit/Transport/CanonicalProtocol.swift
+@@ -31,6 +31,7 @@
+         let kind: Kind
+         let sessionID: String
+         let generation: Int
++        var answering = false
+     }
+
+     enum Inbound: Equatable {
+@@ -52,6 +53,9 @@
+
+     private(set) var sessions: [String: Session] = [:]
+     private(set) var prompts: [String: Prompt] = [:]
++    // Only a genuine server request can be answered with a plain JSON-RPC result.
++    // Track the open ones instead of retaining every settled ID for the socket's lifetime.
++    var nativeRequests: [String: String] = [:]
+
+     func session(_ id: String) -> Session? { sessions[id] }
+
+@@ -64,6 +68,7 @@
+     mutating func forget(_ id: String) {
+         sessions[id] = nil
+         prompts = prompts.filter { $0.value.sessionID != id }
++        nativeRequests = nativeRequests.filter { $0.value != id }
+     }
+
+     /// `params` with the profile its session lives in, when the call names a session but no profile.
+@@ -114,7 +119,12 @@
+         guard case .object(var object) = result, let id = result["session_id"]?.stringValue else { return result }
+         if let display = result["display_messages"] { object["messages"] = display }
+         var open: [JSONValue] = []
+-        if case .array(let requests) = result["open_requests"] { open = requests }
++        if case .array(let requests) = result["open_requests"] {
++            open = requests
++            for request in requests {
++                if let key = request["id"]?.stringValue { nativeRequests[key] = id }
++            }
++        }
+         if case .array(let waiting) = result["prompts"] {
+             for prompt in waiting {
+                 guard let request = request(for: prompt, session: id) else { continue }
+@@ -241,6 +251,8 @@
+         case "approval.request", "clarify.request":
+             guard let sessionID, let request = request(for: payload, session: sessionID) else { return [] }
+             return [.request(request)]
++        case "request.cancel":
++            if let id = payload["id"]?.stringValue { nativeRequests[id] = nil }
+         case "approval.settled", "clarify.settled":
+             // Answered here or elsewhere, timed out, or the turn ended: the gateway doesn't say which.
+             guard let id = payload["prompt_id"]?.stringValue else { return [] }
+@@ -288,6 +300,7 @@
+     private mutating func request(for prompt: JSONValue, session id: String) -> ServerRequest? {
+         guard let promptID = prompt["prompt_id"]?.stringValue, let generation = prompt["execution_generation"]?.intValue
+         else { return nil }
++        nativeRequests[promptID] = nil
+         switch prompt["kind"]?.stringValue {
+         case "approval":
+             prompts[promptID] = Prompt(kind: .approval, sessionID: id, generation: generation)
+@@ -310,10 +323,11 @@
+         }
+     }
+
+-    /// The call that answers an approval or question asked as an event, or `nil` for a request
+-    /// the gateway sent as one (answered with a plain response).
++    /// Keep the target until the receipt so an explicit refusal can reopen it. A settlement
++    /// received while waiting removes it permanently.
+     mutating func answer(_ id: String, result: JSONValue) -> (method: String, params: JSONValue)? {
+-        guard let prompt = prompts.removeValue(forKey: id) else { return nil }
++        guard let prompt = prompts[id], !prompt.answering else { return nil }
++        prompts[id]?.answering = true
+         var params: [String: JSONValue] = [
+             "session_id": .string(prompt.sessionID), "execution_generation": .number(Double(prompt.generation)),
+             "prompt_id": .string(id),
+@@ -329,6 +343,16 @@
+         }
+     }
+
++    mutating func finishAnswer(_ id: String, rejected: Bool) {
++        guard let prompt = prompts[id], prompt.answering else { return }
++        let current = session(prompt.sessionID)?.generation ?? prompt.generation
++        if rejected, current <= prompt.generation {
++            prompts[id]?.answering = false
++        } else {
++            prompts[id] = nil
++        }
++    }
++
+     // MARK: - Helpers
+
+     static func rows(_ value: JSONValue?) -> [JSONValue] {
+--- a/Sources/HermesKit/Transport/JSONRPCChannel.swift
++++ b/Sources/HermesKit/Transport/JSONRPCChannel.swift
+@@ -197,10 +197,10 @@
+     public func respond(to requestID: String, result: JSONValue) {
+         if dialect == .canonical, let answer = canonical.answer(requestID, result: result) {
+             let params = canonical.routed(answer.method, answer.params)
+-            Task { [weak self] in _ = await self?.deliver(answer.method, params: params) }
+-            return
+-        }
+-        write(["jsonrpc": "2.0", "id": .string(requestID), "result": result])
++            Task { [weak self] in _ = await self?.deliver(requestID, answer.method, params: params) }
++            return
++        }
++        _ = reply(to: requestID, result: result)
+     }
+
+     /// Answers like `respond(to:result:)`, and returns once the gateway has the answer: what a
+@@ -208,25 +208,48 @@
+     /// plain response, done once written.
+     func respondConfirmed(to requestID: String, result: JSONValue) async -> NotificationOutcome {
+         if dialect == .canonical, let answer = canonical.answer(requestID, result: result) {
+-            return await deliver(answer.method, params: canonical.routed(answer.method, answer.params))
+-        }
++            return await deliver(requestID, answer.method, params: canonical.routed(answer.method, answer.params))
++        }
++        return reply(to: requestID, result: result)
++    }
++
++    private func reply(to requestID: String, result: JSONValue) -> NotificationOutcome {
++        // A *.settled event can arrive before the chat withdraws its card. Require a real
++        // server request for a plain response. Masked prompts always use a "value" reply.
++        guard dialect == .legacy || canonical.nativeRequests.removeValue(forKey: requestID) != nil
++            || result["value"] != nil else { return .settled }
+         let written = write(["jsonrpc": "2.0", "id": .string(requestID), "result": result]) > 0
+         return written ? .done : .failed(GatewayError.disconnected.localizedDescription)
+     }
+
++    func canRetryAnswer(_ id: String) -> Bool {
++        isOpen && canonical.prompts[id]?.answering == false
++    }
++
+     /// Sends an `approval.respond` or `clarify.respond`. Hermes answers `already_resolved` for a
+     /// prompt nothing waits on any more, and `stale_generation` once its turn has ended.
+-    private func deliver(_ method: String, params: JSONValue) async -> NotificationOutcome {
++    private func deliver(_ id: String, _ method: String, params: JSONValue) async -> NotificationOutcome {
++        var rejected = false
++        defer { canonical.finishAnswer(id, rejected: rejected) }
+         do {
+             let result = try await send(method, params: params)
+-            return result["status"]?.stringValue == "already_resolved" ? .settled : .done
+-        } catch let refusal as CanonicalRefusal where refusal.reason == "stale_generation" {
+-            return .settled
++            switch result["status"]?.stringValue {
++            case "resolved", "ok", "accepted": return .done
++            case "already_resolved", "stale_generation": return .settled
++            case "rejected":
++                rejected = true
++                return .failed(result["message"]?.stringValue ?? String(localized: "The gateway refused the request."))
++            default: return .failed(GatewayError.invalidResponse.localizedDescription)
++            }
+         } catch {
+-            Self.log.error("The answer to a prompt didn't arrive: \(String(describing: error), privacy: .public)")
+-            // `AppModel.describe` is the main actor's; these two are what a send throws.
+-            let refusal = (error as? CanonicalRefusal)?.gatewayError
+-            return .failed(refusal?.localizedDescription ?? error.localizedDescription)
++            let refusal = error as? CanonicalRefusal
++            let failure = refusal?.gatewayError ?? (error as? GatewayError)
++            if case .rpc(_, let message) = failure {
++                if ["stale_generation", "already_resolved"].contains(refusal?.reason ?? message)
++                    || canonical.prompts[id] == nil { return .settled }
++                rejected = true
++            }
++            return .failed(failure?.localizedDescription ?? error.localizedDescription)
+         }
+     }
+
+@@ -335,6 +358,7 @@
+             return
+         }
+         if let method = frame["method"]?.stringValue, method != "event", let id = frame["id"]?.stringValue {
++            if dialect == .canonical { canonical.nativeRequests[id] = frame["params"]?["session_id"]?.stringValue ?? "" }
+             requestSink.yield(ServerRequest(id: id, method: method, params: frame["params"] ?? .null))
+             return
+         }
+--- a/Tests/HermesKitTests/ApprovalTests.swift
++++ b/Tests/HermesKitTests/ApprovalTests.swift
+@@ -50,7 +50,8 @@
+     @Test func allowingInThisChatIsShownUntilHiddenAndStaysListed() async throws {
+         let (thread, _) = try await openThread(waiting: request(command))
+         let approval = try #require(thread.approvals.first)
+-        thread.answer(approval, with: .session)
++        let outcome = await thread.answer(approval, with: .session)?.value
++        #expect(outcome == .done)
+         #expect(thread.allowedInChat == ["git push -u origin main"])
+         #expect(!thread.hidesAllowedLine)
+         thread.hideAllowedInChat()
+@@ -61,7 +62,9 @@
+
+     @Test func allowingOnceShowsNoLine() async throws {
+         let (thread, _) = try await openThread(waiting: request(command))
+-        thread.answer(try #require(thread.approvals.first), with: .once)
++        let approval = try #require(thread.approvals.first)
++        let outcome = await thread.answer(approval, with: .once)?.value
++        #expect(outcome == .done)
+         #expect(thread.allowedInChat.isEmpty)
+     }
+ }

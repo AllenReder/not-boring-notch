@@ -1,0 +1,498 @@
+import AppKit
+import HermesKit
+import SwiftUI
+
+/// Keep just this display's last conversation warm across a quick close/open.
+/// The parent removes the slot on lock, a tab switch or a change of display owner.
+struct HermesChatSlot: View {
+    let active: Bool
+    let onClose: () -> Void
+    private let store = HermesChatStore.shared
+    private struct Recent {
+        weak var thread: ChatThread?
+        let session: String?
+    }
+
+    @State private var recent: Recent?
+    @State private var size: CGSize = .zero
+
+    private var reusable: ChatThread? {
+        guard let recent, let chat = recent.thread, store.model.owns(chat),
+              store.selectedID == chat.contactID, chat.storedSessionID == recent.session else { return nil }
+        return chat
+    }
+
+    private func remember() {
+        guard active, let thread = store.thread else { return }
+        recent = Recent(thread: thread, session: thread.storedSessionID)
+    }
+
+    var body: some View {
+        let cached = reusable
+        if active || cached != nil {
+            HermesChatView(onClose: onClose, active: active, cached: cached)
+                .onGeometryChange(for: CGSize.self) { $0.size } action: { measured in
+                    if active, measured.width > 0 && measured.height > 0 { size = measured }
+                }
+                .frame(width: active ? nil : size.width, height: active ? nil : size.height)
+                .opacity(active ? 1 : 0)
+                .frame(width: active ? nil : 0, height: active ? nil : 0)
+                .allowsHitTesting(active)
+                .accessibilityHidden(!active)
+                .transaction(value: active) { $0.animation = nil }
+                .onChange(of: store.thread.map(ObjectIdentifier.init), initial: true) { remember() }
+                .onChange(of: store.thread?.storedSessionID) { remember() }
+                .onDisappear { recent = nil }
+                .task(id: active) {
+                    guard !active else { return }
+                    do { try await Task.sleep(for: .seconds(3)) } catch { return }
+                    if !Task.isCancelled { recent = nil }
+                }
+        }
+    }
+}
+
+struct HermesChatView: View {
+    let onClose: () -> Void
+    var active = true
+    var cached: ChatThread?
+    @Environment(HermesImagePreview.self) private var preview
+    private let store = HermesChatStore.shared
+
+    var body: some View {
+        VStack(spacing: 10) {
+            if store.model.isRestoring && !store.demo {
+                ProgressView("Restoring sign-in…")
+            } else if store.gatewayID == nil {
+                Image(systemName: "bubble.left.and.bubble.right.fill")
+                    .font(.system(size: 38)).foregroundStyle(.mint)
+                Text("Chat with your Hermes bots").font(.title3.weight(.semibold))
+                Button("Open Hermes Settings") { showSettings() }
+                    .controlSize(.large).buttonStyle(.borderedProminent)
+            } else {
+                if !HermesAppearance.shared.hideBotBar {
+                    HermesBotBar()
+                    Divider().opacity(0.7)
+                } else if store.thread != nil {
+                    switch store.model.link {
+                    case .online: EmptyView()
+                    case .connecting: ProgressView("Connecting…").controlSize(.small)
+                    case .offline(let reason):
+                        Button("Reconnect", systemImage: "wifi.slash") { store.model.reconnect() }
+                            .help(reason).controlSize(.small)
+                    }
+                }
+                if let chat = store.thread ?? cached, let bot = store.bots.first(where: { $0.id == chat.contactID }) {
+                    HermesConversation(chat: chat, bot: bot, active: active, onClose: onClose)
+                        .id(ObjectIdentifier(chat))
+                } else {
+                    Spacer()
+                    if case .connecting = store.model.link {
+                        ProgressView("Connecting…")
+                    } else if !store.allBots.isEmpty && store.bots.isEmpty {
+                        Text("All bots are hidden on this Mac.").foregroundStyle(.secondary)
+                        Button("Open Hermes Settings") { showSettings() }
+                    } else {
+                        Text("No bots available").foregroundStyle(.secondary)
+                        Button("Reconnect") { store.model.reconnect() }
+                    }
+                    Spacer()
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .padding(.top, 4)
+        .background {
+            if active, store.gatewayID != nil { HermesBotShortcuts() }
+        }
+        .environment(\.colorScheme, .dark)
+        .onChange(of: store.thread.map(ObjectIdentifier.init)) { preview.dismiss() }
+        .onChange(of: store.thread?.storedSessionID) { preview.dismiss() }
+        .onDisappear { preview.dismiss() }
+        .onChange(of: store.selectedID, initial: true) { store.refreshChat() }
+        .onChange(of: store.gatewayID) { store.refreshChat() }
+        .onChange(of: store.model.link) { store.refreshChat() }
+    }
+
+    private func showSettings() {
+        onClose()
+        SettingsWindowController.shared.showHermesSettings()
+    }
+}
+
+private struct HermesConversation: View {
+    let chat: ChatThread
+    let bot: HermesKit.Contact
+    let active: Bool
+    let onClose: () -> Void
+    private let store = HermesChatStore.shared
+    @State private var flight = HermesSendFlight()
+    @State private var suggestions = HermesSlashSelection()
+    @State private var controlsHeight: CGFloat = 40
+
+    var body: some View {
+        VStack(spacing: 10) {
+            main
+        }
+        .hermesSendOverlay(flight)
+        .onChange(of: active) { _, shown in
+            if !shown {
+                flight.cancel()
+                suggestions.reset()
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var main: some View {
+        GeometryReader { area in
+            VStack(spacing: 10) {
+                HermesHistory(chat: chat, bot: bot)
+                if !chat.sideQuestions.isEmpty {
+                    HermesSideQuestions(chat: chat, maxHeight: min(132, area.size.height * 0.45))
+                }
+            }
+        }
+        .simultaneousGesture(TapGesture().onEnded {
+            let draft = store.model.drafts[chat.contactID]
+            if suggestions.query(in: draft) != nil { suggestions.dismiss(draft) }
+        })
+        // Tear down focus, recording, input shortcuts and prompts immediately.
+        // A spacer keeps the transcript's viewport stable while it is parked.
+        if active {
+            VStack(spacing: 10) { controls }
+                .layoutPriority(1)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { controlsHeight = $0 }
+        } else {
+            Color.clear.frame(height: controlsHeight)
+        }
+    }
+
+    @ViewBuilder
+    private var controls: some View {
+        if case .failed(let reason) = chat.phase {
+            HStack {
+                Text(reason).lineLimit(2).help(reason)
+                Button("Retry") { store.refreshChat() }
+            }
+            .foregroundStyle(.orange)
+        } else if let reason = chat.stopFailure ?? chat.banner {
+            Text(reason).lineLimit(2).help(reason).foregroundStyle(.orange)
+        }
+        HermesPendingView(chat: chat)
+        HermesComposer(chat: chat, bot: bot, suggestions: suggestions, onClose: onClose)
+            .layoutPriority(1)
+            .onChange(of: chat.prefill, initial: true) {
+                guard let text = chat.prefill, store.thread === chat else { return }
+                store.appendDraft(text, to: chat.contactID)
+                chat.prefill = nil
+            }
+    }
+}
+
+/// /btw questions are separate from the transcript and can finish during another reply.
+private struct HermesSideQuestions: View {
+    let chat: ChatThread
+    let maxHeight: CGFloat
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 10) {
+                ForEach(chat.sideQuestions.reversed()) { question in
+                    HStack(alignment: .top, spacing: 9) {
+                        Text(verbatim: "/btw")
+                            .font(.system(.caption, design: .monospaced, weight: .semibold))
+                            .foregroundStyle(.cyan)
+                            .accessibilityLabel("Side question")
+                        VStack(alignment: .leading, spacing: 5) {
+                            Text(verbatim: question.question)
+                                .font(.callout.weight(.medium)).foregroundStyle(.secondary)
+                            switch question.answer {
+                            case .waiting: HermesWorkingStatus(status: String(localized: "Working…"))
+                            case .answered(let text): HermesMarkdown(source: text)
+                            case .failed(let reason):
+                                Label(reason, systemImage: "exclamationmark.circle").foregroundStyle(.orange)
+                            @unknown default: Text("Failed").foregroundStyle(.orange)
+                            }
+                        }
+                        .font(.system(size: HermesAppearance.shared.textSize))
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        Button { chat.dismiss(question) } label: {
+                            Image(systemName: "xmark").frame(width: 22, height: 22)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Dismiss side question")
+                        .help("Dismiss side question")
+                    }
+                }
+            }
+            .padding(10)
+        }
+        .scrollBounceBehavior(.basedOnSize)
+        .frame(maxHeight: maxHeight)
+        .fixedSize(horizontal: false, vertical: true)
+        .background(.white.opacity(0.075), in: RoundedRectangle(cornerRadius: 14))
+    }
+}
+
+private struct HermesHistory: View {
+    private static func atEnd(_ geometry: ScrollGeometry) -> Bool {
+        geometry.contentSize.height <= geometry.containerSize.height ||
+            geometry.visibleRect.maxY >= geometry.contentSize.height - 12
+    }
+
+    let chat: ChatThread
+    let bot: HermesKit.Contact
+    @Environment(HermesSendFlight.self) private var flight
+    @State private var history = HermesHistoryWindow()
+    @State private var following = true
+    @State private var position = ScrollPosition(edge: .bottom)
+    @State private var pageAnchor: TranscriptItem.ID?
+    @State private var scrolling = false
+    @State private var bottomAtGestureStart: CGFloat?
+
+    var body: some View {
+        let state = chat.state
+        let items = state.items
+        let start = history.start(for: items.count)
+        let lastPair = items.count - 2
+        ScrollView {
+            // Keep the changing bubble out of the lazy history. AppKit needs
+            // its measured height even when one user row fills the lazy stack.
+            VStack(alignment: .leading, spacing: 0) {
+                if start > 0 {
+                    Button {
+                        let anchor = items[start].id
+                        following = false
+                        pageAnchor = anchor
+                        history.loadEarlier(count: items.count)
+                        position.scrollTo(id: anchor, anchor: .top)
+                    } label: {
+                        Label("Load earlier messages", systemImage: "chevron.up")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 12).padding(.vertical, 6)
+                            .background(.white.opacity(0.07), in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .frame(maxWidth: .infinity)
+                    .padding(.top, 4).padding(.bottom, 6)
+                }
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    ForEach(items[start...].enumerated(), id: \.element.id) { offset, item in
+                        let index = start + offset
+                        let next = index + 1 < items.count ? items[index + 1] : nil
+                        HermesMessage(item: item, previous: index > start ? items[index - 1] : nil,
+                                      next: next, chat: chat, bot: bot)
+                            .background {
+                                if pageAnchor == item.id {
+                                    PageAnchor(id: item.id, pending: $pageAnchor)
+                                        .allowsHitTesting(false)
+                                }
+                            }
+                            .offset(y: item.id == flight.active?.itemID ? 0 : flight.historyOffset)
+                            .onGeometryChange(for: CGFloat.self) { proxy in
+                                index >= lastPair ? proxy.frame(in: .named(FlightSpace.chat)).maxY : 0
+                            } action: { before, after in
+                                if let next, flight.active?.itemID == next.id, before > 0 {
+                                    flight.moveHistory(by: before - after)
+                                }
+                            }
+                    }
+                }
+                .scrollTargetLayout()
+                if !state.draft.isEmpty || state.isRunning {
+                    HermesBubble(bot: bot, outgoing: false) {
+                        if !state.draft.isEmpty {
+                            // Lazy stacks may reuse the previous reply's measured
+                            // content before the next asynchronous parse finishes.
+                            HermesStreamingMarkdown(chat: chat)
+                                .id(chat.turnsEnded)
+                        } else {
+                            HermesWorkingStatus(status: state.live.status)
+                        }
+                    }
+                    .offset(y: flight.historyOffset)
+                    .background {
+                        LiveReplyAnchor { following && !scrolling }
+                            .allowsHitTesting(false)
+                    }
+                    // Lazy history re-estimates its height while a reader scrolls.
+                    // Only growth of the live reply should request a move to the end.
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { previous, current in
+                        if following && !scrolling && current > previous { position.scrollTo(edge: .bottom) }
+                    }
+                }
+            }
+            .padding(.horizontal, 3)
+            .padding(.bottom, 6)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .overlay {
+            if items.isEmpty, !state.isRunning {
+                switch chat.phase {
+                case .loading: ProgressView("Opening chat…")
+                case .ready:
+                    VStack(spacing: 9) {
+                        HermesAvatar(bot: bot, size: 58)
+                        Text(bot.name).font(.headline)
+                        Text("Start a conversation").foregroundStyle(.secondary)
+                    }
+                case .failed: EmptyView()
+                }
+            }
+        }
+        .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(FlightSpace.chat)) } action: { flight.viewport = $0 }
+        .hermesFlightViewport()
+        .scrollPosition($position)
+        .defaultScrollAnchor(.bottom, for: .alignment)
+        .defaultScrollAnchor(.bottom, for: .initialOffset)
+        .defaultScrollAnchor(following && !scrolling ? .bottom : nil, for: .sizeChanges)
+        .onScrollPhaseChange { _, phase, context in
+            switch phase {
+            case .tracking, .interacting, .decelerating:
+                pageAnchor = nil
+                if !scrolling {
+                    bottomAtGestureStart = Self.atEnd(context.geometry) ? context.geometry.visibleRect.maxY : nil
+                }
+                flight.scrolling = true
+                flight.cancel()
+                scrolling = true
+            case .idle:
+                if scrolling {
+                    following = Self.atEnd(context.geometry)
+                    // Lazy history can grow its estimated range during a wheel event.
+                    // Scrolling down past the old end still means "stay at latest".
+                    if !following, let bottomAtGestureStart,
+                       context.geometry.visibleRect.maxY > bottomAtGestureStart {
+                        jumpToLatest()
+                    }
+                }
+                bottomAtGestureStart = nil
+                flight.scrolling = false
+                scrolling = false
+            default: break
+            }
+        }
+        .onScrollGeometryChange(for: Bool.self) { Self.atEnd($0) } action: { _, atEnd in
+            flight.nearBottom = atEnd
+            if atEnd || scrolling { following = atEnd }
+        }
+        .onChange(of: following) { _, latest in
+            if !latest { history.pin(count: items.count) }
+        }
+        .onChange(of: chat.storedSessionID) {
+            pageAnchor = nil
+            history.reset()
+        }
+        .onChange(of: items.isEmpty) { _, empty in
+            guard empty else { return }
+            history.reset()
+            // Clearing the transcript invalidates the old document's wheel phase.
+            flight.scrolling = false
+            scrolling = false
+            bottomAtGestureStart = nil
+            jumpToLatest()
+        }
+        .onChange(of: chat.sends) { jumpToLatest() }
+        .onChange(of: items.last?.id) {
+            if let active = flight.active, items.last?.id != active.itemID { flight.cancel() }
+        }
+        .overlay(alignment: .bottom) {
+            if !following {
+                Button { jumpToLatest() } label: {
+                    Label("Latest", systemImage: "arrow.down")
+                        .font(.caption.weight(.medium))
+                        .padding(.horizontal, 12).padding(.vertical, 7)
+                        .background(.regularMaterial, in: Capsule())
+                }
+                .buttonStyle(.plain).padding(.bottom, 4)
+            }
+        }
+    }
+
+    private func jumpToLatest() {
+        pageAnchor = nil
+        following = true
+        position.scrollTo(edge: .bottom)
+    }
+}
+
+/// SwiftUI can bring the requested ID into view at the bottom when rows are
+/// prepended. Measure the actual row after AppKit commits the new document.
+private struct PageAnchor: NSViewRepresentable {
+    let id: TranscriptItem.ID
+    @Binding var pending: TranscriptItem.ID?
+
+    func makeNSView(context: Context) -> NSView { NSView() }
+
+    func updateNSView(_ view: NSView, context: Context) {
+        DispatchQueue.main.async { [weak view] in
+            guard pending == id, let view, view.window != nil, !view.bounds.isEmpty,
+                  let scroll = view.enclosingScrollView, let document = scroll.documentView else { return }
+            let top = document.convert(view.bounds, from: view).minY
+            let clip = scroll.contentView
+            guard abs(top - scroll.documentVisibleRect.minY) > 1 else { return }
+            var bounds = clip.bounds
+            bounds.origin.y = top
+            clip.scroll(to: clip.constrainBoundsRect(bounds).origin)
+            scroll.reflectScrolledClipView(clip)
+        }
+    }
+}
+
+/// On macOS 26 a bottom-aligned reply can outgrow its viewport before
+/// AppKit commits the new scroll range. Check the real document after layout,
+/// only on growth of the live bubble and never while reading older text.
+private struct LiveReplyAnchor: NSViewRepresentable {
+    let following: () -> Bool
+
+    func makeNSView(context: Context) -> Anchor { Anchor() }
+    func updateNSView(_ view: Anchor, context: Context) { view.following = following }
+
+    final class Anchor: NSView {
+        var following: () -> Bool = { false }
+
+        override func setFrameSize(_ size: NSSize) {
+            let grew = size.height > frame.height
+            super.setFrameSize(size)
+            guard grew else { return }
+            DispatchQueue.main.async { [weak self] in
+                guard let self, window != nil, following(),
+                      let scroll = enclosingScrollView, let document = scroll.documentView,
+                      scroll.documentVisibleRect.maxY < document.bounds.maxY - 12 else { return }
+                document.scrollToVisible(NSRect(x: 0, y: document.bounds.maxY - 1, width: 1, height: 1))
+            }
+        }
+    }
+}
+
+/// HermesKit announces the first word and completion but skips most delta
+/// notifications. A single visible bubble samples the latest snapshot. Slow
+/// parses coalesce incoming deltas instead of keeping a queue of stale frames.
+private struct HermesStreamingMarkdown: View {
+    let chat: ChatThread
+    @State private var blocks: [HermesMarkdownBlock] = []
+
+    var body: some View {
+        HermesMarkdownBody(blocks: blocks)
+            .task {
+                var last: String?
+                while !Task.isCancelled {
+                    let source = chat.state.draft
+                    if last != source {
+                        let snapshot = await Task.detached(priority: .userInitiated) {
+                            HermesMarkdownBlock.parse(source)
+                        }.value
+                        guard !Task.isCancelled else { return }
+                        last = source
+                        blocks = snapshot
+                    }
+                    guard chat.state.isRunning else { return }
+                    do { try await Task.sleep(for: .milliseconds(80)) } catch { return }
+                }
+            }
+    }
+}

@@ -22,7 +22,7 @@ import Foundation
 struct AgentHookInstaller {
     let home: URL
 
-    private var supportDirectory: URL { home.appendingPathComponent(".not-boring-notch") }
+    private var supportDirectory: URL { home.appendingPathComponent(".not-boring-notch-local") }
     private var backupsDirectory: URL { supportDirectory.appendingPathComponent("backups") }
 
     /// Absolute, and without a space: Codex splits a hook's command on whitespace.

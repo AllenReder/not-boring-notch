@@ -10,31 +10,22 @@
 //  are ~188pt, and a fifth would slide under the notch.
 //
 
-import Defaults
 import SwiftUI
 
 struct InboxHeaderButton: View {
+    @EnvironmentObject private var vm: NotchViewModel
     @ObservedObject private var channel = NotchChannel.shared
     @ObservedObject private var coordinator = NotchViewCoordinator.shared
-    @Default(.notchChannelEnabled) private var isEnabled
-
-    /// There when the Inbox has something in it, a notification or an agent session, and while it is
-    /// open, so clearing the last
-    /// notification does not pull the button out from under the pointer.
-    static func isShown(enabled: Bool, inboxIsEmpty: Bool, currentView: NotchViews) -> Bool {
-        enabled && (!inboxIsEmpty || currentView == .inbox)
-    }
-
-    private var isSelected: Bool { coordinator.currentView == .inbox }
+    private var isSelected: Bool { vm.currentView == .inbox }
 
     var body: some View {
-        if Self.isShown(enabled: isEnabled,
-                        inboxIsEmpty: channel.inbox.isEmpty && channel.agents.isEmpty,
-                        currentView: coordinator.currentView) {
+        // Stay visible until the user leaves the Inbox, even after clearing its last item.
+        let inbox = channel.visibleInbox
+        if isSelected || !inbox.isEmpty || !channel.agents.isEmpty {
             Button {
                 withAnimation(.smooth) {
                     // A second press goes back where the notch normally opens, like a toggle.
-                    coordinator.currentView = isSelected ? .home : .inbox
+                    coordinator.select(isSelected ? .home : .inbox, on: vm)
                 }
             } label: {
                 Capsule()
@@ -46,7 +37,7 @@ struct InboxHeaderButton: View {
                             .imageScale(.medium)
                     }
                     .overlay(alignment: .topTrailing) {
-                        if channel.inbox.unreadCount > 0 {
+                        if inbox.unreadCount > 0 {
                             Circle()
                                 .fill(Color.accentColor)
                                 .frame(width: 7, height: 7)

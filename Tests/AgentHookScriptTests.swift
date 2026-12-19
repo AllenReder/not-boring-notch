@@ -144,7 +144,7 @@ struct HookSandbox {
     var tmp: URL { root.appendingPathComponent("tmp") }
     var script: URL { root.appendingPathComponent("notch-agent-hook") }
     var discovery: URL {
-        home.appendingPathComponent("Library/Containers/com.allenreder.notboringnotch/Data/Library/Application Support/NotBoringNotch/notch-channel.json")
+        home.appendingPathComponent("Library/Containers/com.allenreder.notboringnotch.local/Data/Library/Application Support/NotBoringNotch/notch-channel.json")
     }
 
     init() throws {

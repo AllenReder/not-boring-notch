@@ -8,15 +8,13 @@
 import SwiftUI
 
 struct TabButton: View {
-    let label: String
     let icon: String
-    let selected: Bool
     let onClick: () -> Void
     
     var body: some View {
         Button(action: onClick) {
             Image(systemName: icon)
-                .padding(.horizontal, 15)
+                .frame(width: 36, height: 26)
                 .contentShape(Capsule())
         }
         .buttonStyle(PlainButtonStyle())
@@ -24,7 +22,7 @@ struct TabButton: View {
 }
 
 #Preview {
-    TabButton(label: "Home", icon: "tray.fill", selected: true) {
+    TabButton(icon: "tray.fill") {
         print("Tapped")
     }
 }
