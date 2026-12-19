@@ -216,7 +216,8 @@ private struct HermesMediaImage: View {
                     .overlay { ProgressView().controlSize(.small) }
             }
         }
-        .task(id: attempt) {
+        // A cached transcript may outlive a close. Resume unfinished work on reopen.
+        .task(id: file.isCurrent ? attempt : nil) {
             guard image == nil, file.isCurrent else { return }
             let path = file.path
             failed = false

@@ -32,7 +32,7 @@ struct HermesMediaVoice: View {
     var body: some View {
         // Reusing the current clip never makes a new request to a web host.
         HermesMediaConsent(path: key.file.path, available: clip != nil) {
-            controls.task(id: attempt) { await load() }
+            controls.task(id: key.file.isCurrent ? attempt : nil) { await load() }
         }
     }
 

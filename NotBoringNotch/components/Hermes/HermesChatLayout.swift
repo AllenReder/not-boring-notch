@@ -43,3 +43,27 @@ enum HermesChatLayout {
         return calendar.isDate(first, inSameDayAs: second)
     }
 }
+
+/// Window into HermesKit's existing transcript. Live arrivals must not evict
+/// the rows being read while the user is looking back.
+struct HermesHistoryWindow {
+    static let pageSize = 20
+    private var pinnedStart: Int?
+
+    func start(for count: Int) -> Int {
+        let recent = max(0, count - Self.pageSize)
+        return min(pinnedStart ?? recent, recent)
+    }
+
+    mutating func pin(count: Int) {
+        pinnedStart = start(for: count)
+    }
+
+    mutating func loadEarlier(count: Int) {
+        pinnedStart = max(0, start(for: count) - Self.pageSize)
+    }
+
+    mutating func reset() {
+        pinnedStart = nil
+    }
+}

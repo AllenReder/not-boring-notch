@@ -391,7 +391,9 @@ struct ContentView: View {
 
     @ViewBuilder
     func NotchLayout() -> some View {
-        VStack(alignment: .leading) {
+        let keyboard = coordinator.tabs.keyboard
+        let chatVisit = keyboard.flatMap { $0.tab == .chat && vm.owns($0) ? $0 : nil }
+        VStack(alignment: .leading, spacing: vm.notchState == .open ? nil : 0) {
             VStack(alignment: .leading) {
                 if coordinator.helloAnimationRunning {
                     Spacer()
@@ -505,7 +507,7 @@ struct ContentView: View {
                       .fixedSize()
               }
               .zIndex(2)
-            if vm.notchState == .open {
+            if vm.notchState == .open && vm.currentView != .chat {
                 VStack {
                     Group {
                         switch vm.currentView {
@@ -520,16 +522,7 @@ struct ContentView: View {
                                     .transition(.identity)
                             }
                         case .chat:
-                            if let visit = coordinator.tabs.keyboard, vm.owns(visit) {
-                                HermesChatView(onClose: { if vm.owns(visit) { vm.close() } })
-                                    .environment(vm.attachmentPicker)
-                                    .environment(vm.imagePreview)
-                                    .opacity(vm.presentingChatPanel ? 0 : 1)
-                                    .accessibilityHidden(vm.presentingChatPanel)
-                                    .modifier(KeyboardNotchTab(visit: visit))
-                                    .id(ObjectIdentifier(visit))
-                                    .transition(.identity)
-                            }
+                            EmptyView() // The chat keeps a stable position across rapid toggles.
                         case .performance:
                             PerformanceView()
                         case .inbox:
@@ -538,14 +531,35 @@ struct ContentView: View {
                     }
                     .transition(.opacity)
                 }
-                .transition(
-                    .scale(scale: 0.8, anchor: .top)
-                    .combined(with: .opacity)
-                    .animation(.smooth(duration: 0.35))
-                )
+                // The surface already springs to size. Scaling its contents too
+                // makes AppKit remeasure the editor on every animation frame.
+                // Retire keyboard views immediately so a second open has one editor.
+                .transition(reduceMotion ? .identity : .asymmetric(
+                    insertion: .opacity.animation(.easeOut(duration: 0.16)),
+                    removal: vm.currentView.usesKeyboard ? .identity : .opacity.animation(.easeIn(duration: 0.12))
+                ))
                 .zIndex(1)
                 .allowsHitTesting(vm.notchState == .open)
                 .opacity(gestureProgress != 0 ? 1.0 - min(abs(gestureProgress) * 0.1, 0.3) : 1.0)
+            }
+            // Only retain the previous screen's chat while completely closed.
+            // A new keyboard visit always gets a fresh focus handler and editor.
+            if !coordinator.screenLocked && (chatVisit != nil || (vm.notchState == .closed && keyboard == nil)) {
+                HermesChatSlot(active: chatVisit != nil) {
+                    if let chatVisit, vm.owns(chatVisit) { vm.close() }
+                }
+                .environment(vm.attachmentPicker)
+                .environment(vm.imagePreview)
+                .opacity(vm.presentingChatPanel ? 0 : 1)
+                .accessibilityHidden(vm.presentingChatPanel || chatVisit == nil)
+                .background {
+                    if let chatVisit {
+                        Color.clear
+                            .modifier(KeyboardNotchTab(visit: chatVisit))
+                            .id(ObjectIdentifier(chatVisit))
+                    }
+                }
+                .transition(.identity)
             }
         }
         .onDrop(of: [.fileURL, .url, .utf8PlainText, .plainText, .data], delegate: GeneralDropTargetDelegate(isTargeted: $vm.generalDropTargeting))

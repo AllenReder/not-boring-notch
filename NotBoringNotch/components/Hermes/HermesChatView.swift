@@ -2,8 +2,60 @@ import AppKit
 import HermesKit
 import SwiftUI
 
+/// Keep just this display's last conversation warm across a quick close/open.
+/// The parent removes the slot on lock, a tab switch or a change of display owner.
+struct HermesChatSlot: View {
+    let active: Bool
+    let onClose: () -> Void
+    private let store = HermesChatStore.shared
+    private struct Recent {
+        weak var thread: ChatThread?
+        let session: String?
+    }
+
+    @State private var recent: Recent?
+    @State private var size: CGSize = .zero
+
+    private var reusable: ChatThread? {
+        guard let recent, let chat = recent.thread, store.model.owns(chat),
+              store.selectedID == chat.contactID, chat.storedSessionID == recent.session else { return nil }
+        return chat
+    }
+
+    private func remember() {
+        guard active, let thread = store.thread else { return }
+        recent = Recent(thread: thread, session: thread.storedSessionID)
+    }
+
+    var body: some View {
+        let cached = reusable
+        if active || cached != nil {
+            HermesChatView(onClose: onClose, active: active, cached: cached)
+                .onGeometryChange(for: CGSize.self) { $0.size } action: { measured in
+                    if active, measured.width > 0 && measured.height > 0 { size = measured }
+                }
+                .frame(width: active ? nil : size.width, height: active ? nil : size.height)
+                .opacity(active ? 1 : 0)
+                .frame(width: active ? nil : 0, height: active ? nil : 0)
+                .allowsHitTesting(active)
+                .accessibilityHidden(!active)
+                .transaction(value: active) { $0.animation = nil }
+                .onChange(of: store.thread.map(ObjectIdentifier.init), initial: true) { remember() }
+                .onChange(of: store.thread?.storedSessionID) { remember() }
+                .onDisappear { recent = nil }
+                .task(id: active) {
+                    guard !active else { return }
+                    do { try await Task.sleep(for: .seconds(3)) } catch { return }
+                    if !Task.isCancelled { recent = nil }
+                }
+        }
+    }
+}
+
 struct HermesChatView: View {
     let onClose: () -> Void
+    var active = true
+    var cached: ChatThread?
     @Environment(HermesImagePreview.self) private var preview
     private let store = HermesChatStore.shared
 
@@ -30,8 +82,8 @@ struct HermesChatView: View {
                             .help(reason).controlSize(.small)
                     }
                 }
-                if let chat = store.thread, let bot = store.bots.first(where: { $0.id == chat.contactID }) {
-                    HermesConversation(chat: chat, bot: bot, onClose: onClose)
+                if let chat = store.thread ?? cached, let bot = store.bots.first(where: { $0.id == chat.contactID }) {
+                    HermesConversation(chat: chat, bot: bot, active: active, onClose: onClose)
                         .id(ObjectIdentifier(chat))
                 } else {
                     Spacer()
@@ -51,7 +103,7 @@ struct HermesChatView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .padding(.top, 4)
         .background {
-            if store.gatewayID != nil { HermesBotShortcuts() }
+            if active, store.gatewayID != nil { HermesBotShortcuts() }
         }
         .environment(\.colorScheme, .dark)
         .onChange(of: store.thread.map(ObjectIdentifier.init)) { preview.dismiss() }
@@ -71,16 +123,24 @@ struct HermesChatView: View {
 private struct HermesConversation: View {
     let chat: ChatThread
     let bot: HermesKit.Contact
+    let active: Bool
     let onClose: () -> Void
     private let store = HermesChatStore.shared
     @State private var flight = HermesSendFlight()
     @State private var suggestions = HermesSlashSelection()
+    @State private var controlsHeight: CGFloat = 40
 
     var body: some View {
         VStack(spacing: 10) {
             main
         }
         .hermesSendOverlay(flight)
+        .onChange(of: active) { _, shown in
+            if !shown {
+                flight.cancel()
+                suggestions.reset()
+            }
+        }
     }
 
     @ViewBuilder
@@ -97,6 +157,19 @@ private struct HermesConversation: View {
             let draft = store.model.drafts[chat.contactID]
             if suggestions.query(in: draft) != nil { suggestions.dismiss(draft) }
         })
+        // Tear down focus, recording, input shortcuts and prompts immediately.
+        // A spacer keeps the transcript's viewport stable while it is parked.
+        if active {
+            VStack(spacing: 10) { controls }
+                .layoutPriority(1)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { controlsHeight = $0 }
+        } else {
+            Color.clear.frame(height: controlsHeight)
+        }
+    }
+
+    @ViewBuilder
+    private var controls: some View {
         if case .failed(let reason) = chat.phase {
             HStack {
                 Text(reason).lineLimit(2).help(reason)
@@ -173,6 +246,7 @@ private struct HermesHistory: View {
     let chat: ChatThread
     let bot: HermesKit.Contact
     @Environment(HermesSendFlight.self) private var flight
+    @State private var history = HermesHistoryWindow()
     @State private var following = true
     @State private var position = ScrollPosition(edge: .bottom)
     @State private var scrolling = false
@@ -181,15 +255,34 @@ private struct HermesHistory: View {
     var body: some View {
         let state = chat.state
         let items = state.items
+        let start = history.start(for: items.count)
         let lastPair = items.count - 2
         ScrollView {
             // Keep the changing bubble out of the lazy history. AppKit needs
             // its measured height even when one user row fills the lazy stack.
             VStack(alignment: .leading, spacing: 0) {
+                if start > 0 {
+                    Button {
+                        let anchor = items[start].id
+                        following = false
+                        history.loadEarlier(count: items.count)
+                        position.scrollTo(id: anchor, anchor: .top)
+                    } label: {
+                        Label("Load earlier messages", systemImage: "chevron.up")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 12).padding(.vertical, 6)
+                            .background(.white.opacity(0.07), in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .frame(maxWidth: .infinity)
+                    .padding(.top, 4).padding(.bottom, 6)
+                }
                 LazyVStack(alignment: .leading, spacing: 0) {
-                    ForEach(items.enumerated(), id: \.element.id) { index, item in
+                    ForEach(items[start...].enumerated(), id: \.element.id) { offset, item in
+                        let index = start + offset
                         let next = index + 1 < items.count ? items[index + 1] : nil
-                        HermesMessage(item: item, previous: index > 0 ? items[index - 1] : nil,
+                        HermesMessage(item: item, previous: index > start ? items[index - 1] : nil,
                                       next: next, chat: chat, bot: bot)
                             .offset(y: item.id == flight.active?.itemID ? 0 : flight.historyOffset)
                             .onGeometryChange(for: CGFloat.self) { proxy in
@@ -201,6 +294,7 @@ private struct HermesHistory: View {
                             }
                     }
                 }
+                .scrollTargetLayout()
                 if !state.draft.isEmpty || state.isRunning {
                     HermesBubble(bot: bot, outgoing: false) {
                         if !state.draft.isEmpty {
@@ -277,8 +371,13 @@ private struct HermesHistory: View {
             flight.nearBottom = atEnd
             if atEnd || scrolling { following = atEnd }
         }
+        .onChange(of: following) { _, latest in
+            if !latest { history.pin(count: items.count) }
+        }
+        .onChange(of: chat.storedSessionID) { history.reset() }
         .onChange(of: items.isEmpty) { _, empty in
             guard empty else { return }
+            history.reset()
             // Clearing the transcript invalidates the old document's wheel phase.
             flight.scrolling = false
             scrolling = false

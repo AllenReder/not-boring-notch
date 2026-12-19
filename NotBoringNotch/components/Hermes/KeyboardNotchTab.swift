@@ -16,17 +16,18 @@ struct KeyboardNotchTab: ViewModifier {
         content
             .onExitCommand { if vm.owns(visit) { vm.close() } }
             .background(WindowReader { attached in
-                guard vm.owns(visit) else { return }
+                guard vm.owns(visit), window !== attached else { return }
                 window = attached
-                NSApp.activate()
+                if !NSApp.isActive { NSApp.activate() }
                 guard vm.owns(visit) else { return }
-                attached.makeKey()
+                if !attached.isKeyWindow { attached.makeKey() }
                 guard vm.owns(visit) else { return }
                 if isChat { HermesChatStore.shared.setVisible(true, focused: attached.isKeyWindow) }
                 onFocus()
             })
             .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) {
-                guard isChat, vm.owns(visit), let active = $0.object as? NSWindow, active === window else { return }
+                guard isChat, vm.owns(visit), let active = $0.object as? NSWindow,
+                      active === window, active.isKeyWindow else { return }
                 HermesChatStore.shared.setFocused(true)
             }
             .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
@@ -34,14 +35,16 @@ struct KeyboardNotchTab: ViewModifier {
                 HermesChatStore.shared.setFocused(true)
             }
             .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) {
-                guard let resigning = $0.object as? NSWindow, resigning === window else { return }
+                guard let resigning = $0.object as? NSWindow, resigning === window,
+                      !resigning.isKeyWindow else { return }
                 closeIfUnfocused()
             }
             .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
+                guard !NSApp.isActive else { return }
                 closeIfUnfocused()
             }
             .onDisappear {
-                guard !isLaunching, coordinator.tabs.keyboard?.host == nil,
+                guard !isLaunching, NSApp.isActive, let window, coordinator.tabs.keyboard?.host == nil,
                       NSApp.keyWindow == nil || NSApp.keyWindow === window else { return }
                 NSApp.deactivate()
             }

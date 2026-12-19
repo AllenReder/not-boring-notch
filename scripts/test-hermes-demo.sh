@@ -11,7 +11,7 @@ taskpolicy -c utility swiftc -DDEBUG -target "$(uname -m)-apple-macos26.0" \
     -I "$products" "$products/HermesKit.o" \
     "$chat"/{HermesChatStore,HermesChatPolicy,HermesBotOrder,HermesChatLayout,HermesPendingView,HermesChatView,HermesMessage,HermesSendFlight}.swift \
     "$chat"/{HermesComposer,HermesSlashCommands,HermesVoiceRecorder,HermesBotBar,HermesWorkingIndicator}.swift "$chat"/HermesAppearance*.swift "$chat"/HermesMarkdown*.swift "$chat"/HermesAvatar*.swift "$chat"/HermesMedia*.swift \
-    Tests/Integration/HermesChatDemo.swift -o "$work/demo"
+    Tests/Integration/{HermesChatDemo,HermesHistoryTests}.swift -o "$work/demo"
 export NOTCH_HERMES_DEMO=1 NOTCH_HERMES_AVATARS="$PWD/Vendor/HermesKit/HermesAvatars"
 "$work/demo"
 taskpolicy -c utility swiftc -DDEBUG -target "$(uname -m)-apple-macos26.0" \

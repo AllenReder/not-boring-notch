@@ -233,6 +233,8 @@ struct HermesChatDemo {
         store.setVisible(true)
         precondition(store.thread === chat && !chat.state.isRunning && chat.state.items.count >= count + 2)
         try await checkLiveReplies(in: window, host: host, chat: chat)
+        try await HermesHistoryTests.run()
+        try await checkReopening(store: store, chat: chat)
         if let path = ProcessInfo.processInfo.environment["NOTCH_DEMO_SCREENSHOT"] {
             // Use a fresh view for the short documentation fixture. Its lazy row
             // estimates must never be shared with the long transcript under test.
@@ -262,6 +264,61 @@ struct HermesChatDemo {
             try rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path))
         }
         print("Passed: \(count) history rows, Command-1/2/3/9 switching, pending approval, reopening, drafts, IME, newline, sending and background reply")
+    }
+
+    @MainActor @Observable fileprivate final class Presentation {
+        var active = true
+    }
+
+    private struct ReopeningFixture: View {
+        let presentation: Presentation
+        @State private var picker = HermesAttachmentPicker()
+        @State private var preview = HermesImagePreview()
+
+        var body: some View {
+            HermesChatSlot(active: presentation.active, onClose: {})
+                .environment(picker)
+                .environment(preview)
+                .frame(width: 706, height: 630)
+        }
+    }
+
+    @MainActor
+    private static func checkReopening(store: HermesChatStore, chat: ChatThread) async throws {
+        let presentation = Presentation()
+        let host = NSHostingView(rootView: ReopeningFixture(presentation: presentation))
+        let window = NSWindow(contentRect: .init(x: 0, y: 0, width: 706, height: 630),
+                              styleMask: .borderless, backing: .buffered, defer: false)
+        window.alphaValue = 0
+        window.contentView = host
+        window.orderFrontRegardless()
+        defer { window.orderOut(nil); window.contentView = nil }
+
+        func history(_ view: NSView) -> NSScrollView? {
+            if let scroll = view as? NSScrollView, scroll.bounds.width >= 705 { return scroll }
+            return view.subviews.lazy.compactMap { history($0) }.first
+        }
+        try await wait(host) { findEditor(host) != nil && history(host) != nil }
+        guard let mounted = history(host) else { fatalError("No history") }
+        let draft = store.model.drafts[chat.contactID]
+        for _ in 0..<4 {
+            store.setVisible(false)
+            presentation.active = false
+            try await wait(host) { findEditor(host) == nil }
+            precondition(findEditor(host) == nil && store.thread == nil && store.model.visibleContactID == nil)
+            try await Task.sleep(for: .milliseconds(60))
+            presentation.active = true
+            store.setVisible(true)
+            try await wait(host) { findEditor(host) != nil }
+            precondition(history(host) === mounted && store.thread === chat && findEditor(host)?.string == draft,
+                         "Quick reopens should reuse the transcript and remount the editor")
+        }
+        presentation.active = false
+        store.setVisible(false)
+        try await wait(host) { history(host) == nil }
+        precondition(history(host) == nil, "A closed chat must release its temporary layout")
+        store.setVisible(true)
+        print("Passed: rapid reopens, editor removal, read state and transcript cache expiry")
     }
 
     @MainActor
