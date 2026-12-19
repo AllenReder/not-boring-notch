@@ -1,0 +1,218 @@
+import AppKit
+import HermesKit
+import ImageIO
+import SwiftUI
+
+/// Use HermesKit's attachment and speech metadata so restored conversations and live turns
+/// present the same inline media. All paths (even absolute ones) belong to the Bot's gateway.
+extension HermesMediaParts {
+    @MainActor
+    static func split(_ text: String, item: TranscriptItem, chat: ChatThread) -> (parts: [Self], transcripts: [String: String]) {
+        let input = text.replacingOccurrences(of: "\r\n", with: "\n").trimmingCharacters(in: .newlines)
+        let (body, attachments) = AttachmentRef.split(input)
+        var parts = attachments.map { Self.attachment($0.path, image: $0.kind == .image) }
+        var transcripts: [String: String] = [:]
+        if case .user = item.content {
+            var caption = body
+            if let ref = attachments.first(where: { VoiceNote.isVoiceNote($0.path) }) {
+                let spoken = VoiceNote.split(body)
+                caption = spoken.text
+                transcripts[ref.path] = spoken.transcript
+            }
+            if !caption.isEmpty { parts.append(.text(caption)) }
+        } else if case .assistant = item.content,
+                  let index = chat.state.items.lastIndex(where: { $0.id == item.id }) {
+            parts += reply(SpokenAudio.delivered(body, in: chat.state.items, replyAt: index))
+            let paths = parts.compactMap { part -> String? in
+                if case .audio(let path) = part { return path }
+                return nil
+            }
+            transcripts = SpokenAudio.transcripts(in: chat.state.items, replyAt: index, audioPaths: paths)
+        } else {
+            parts += reply(body)
+        }
+        return (parts, transcripts)
+    }
+
+    @MainActor
+    static func cleanText(_ text: String, item: TranscriptItem, chat: ChatThread) -> String {
+        let (parts, transcripts) = split(text, item: item, chat: chat)
+        return parts.compactMap { part -> String? in
+            switch part {
+            case .text(let words): return words
+            case .audio(let path): return transcripts[path]
+            default: return nil
+            }
+        }.joined(separator: "\n")
+    }
+}
+
+struct HermesMediaContent<Words: View>: View {
+    let text: String
+    let item: TranscriptItem
+    let chat: ChatThread
+    @ViewBuilder let words: (String) -> Words
+
+    var body: some View {
+        let (parts, transcripts) = HermesMediaParts.split(text, item: item, chat: chat)
+        if case .text(let plain) = parts.first, parts.count == 1 {
+            words(plain)
+        } else {
+            let store = HermesChatStore.shared
+            let profile = store.model.contacts.first { $0.id == chat.contactID }?.details?.profile ?? chat.contactID
+            VStack(alignment: .leading, spacing: 8) {
+                ForEach(Array(parts.enumerated()), id: \.offset) { _, part in
+                    switch part {
+                    case .text(let plain):
+                        if !plain.isEmpty { words(plain) }
+                    case .image(let path):
+                        HermesMediaConsent(path: path) {
+                            HermesMediaImage(path: path, profile: profile, sent: chat.sentImages[path])
+                        }
+                        .id(path)
+                    case .audio(let path):
+                        HermesMediaConsent(path: path) {
+                            HermesMediaVoice(path: path, profile: profile, transcript: transcripts[path])
+                        }
+                        .id(path)
+                    case .file(let path):
+                        Label((path as NSString).lastPathComponent, systemImage: "doc")
+                            .font(.callout)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .help(path)
+                            .contextMenu {
+                                Button("Copy file path") {
+                                    NSPasteboard.general.clearContents()
+                                    NSPasteboard.general.setString(path, forType: .string)
+                                }
+                            }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Only gateway media loads on appearance. A web URL in a message must never
+/// announce that the user scrolled past it to an external host.
+private struct HermesMediaConsent<Content: View>: View {
+    let path: String
+    @ViewBuilder let content: () -> Content
+    @State private var requested = false
+
+    var body: some View {
+        if !requested, let host = HermesMediaParts.webURL(path)?.host {
+            Button { requested = true } label: {
+                Label("Load media from \(host)", systemImage: "arrow.down.circle")
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+            .buttonStyle(.plain)
+            .font(.callout)
+            .disabled(HermesChatStore.shared.demo)
+            .help(path)
+        } else {
+            content()
+        }
+    }
+}
+
+enum HermesMediaLoader {
+    /// Web images should never carry the browser's cookies or the gateway's authorization.
+    /// Demo conversations are entirely offline, even when they mention a real URL.
+    static func webFile(_ url: URL) async throws -> URL {
+        let config = URLSessionConfiguration.ephemeral
+        config.httpCookieStorage = nil
+        config.urlCredentialStorage = nil
+        config.timeoutIntervalForResource = 30
+        let session = URLSession(configuration: config)
+        defer { session.finishTasksAndInvalidate() }
+        let (file, response) = try await session.download(from: url)
+        guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode),
+              let size = try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize,
+              size <= 16 * 1024 * 1024 else {
+            try? FileManager.default.removeItem(at: file)
+            throw GatewayError.invalidResponse
+        }
+        return file
+    }
+
+    nonisolated static func thumbnail(_ data: Data) async -> CGImage? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+        return CGImageSourceCreateThumbnailAtIndex(source, 0, [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceThumbnailMaxPixelSize: 1200,
+        ] as CFDictionary)
+    }
+}
+
+private struct HermesMediaImage: View {
+    let path: String
+    let profile: String
+    let sent: Data?
+    @State private var image: CGImage?
+    @State private var expanded = false
+    @State private var failed = false
+    @State private var attempt = 0
+
+    var body: some View {
+        Group {
+            if let image {
+                let size = CGSize(width: image.width, height: image.height)
+                let scale = min((expanded ? 450 : 272) / size.width, (expanded ? 350 : 180) / size.height, 1)
+                Button {
+                    withAnimation(.snappy) { expanded.toggle() }
+                } label: {
+                    Image(decorative: image, scale: 1)
+                        .resizable()
+                        .aspectRatio(size, contentMode: .fit)
+                        .frame(maxWidth: size.width * scale, maxHeight: size.height * scale)
+                        .clipShape(RoundedRectangle(cornerRadius: 12))
+                        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(.white.opacity(0.12)))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(expanded ? Text("Collapse image") : Text("Expand image"))
+                .help(expanded ? Text("Collapse image") : Text("Expand image"))
+            } else if failed {
+                Button { attempt += 1 } label: {
+                    Label("Image unavailable", systemImage: "arrow.clockwise")
+                }
+                .font(.callout)
+                .buttonStyle(.plain)
+                .help("Retry")
+            } else {
+                RoundedRectangle(cornerRadius: 12)
+                    .fill(.white.opacity(0.05))
+                    .frame(width: 240, height: 130)
+                    .overlay { ProgressView().controlSize(.small) }
+            }
+        }
+        .task(id: attempt) {
+            guard image == nil else { return }
+            failed = false
+            let media = HermesChatStore.shared.model.media
+            do {
+                let data: Data
+                if let sent {
+                    data = sent
+                } else if let url = HermesMediaParts.webURL(path) {
+                    guard !media.isDemo else { throw GatewayError.disconnected }
+                    let file = try await HermesMediaLoader.webFile(url)
+                    defer { try? FileManager.default.removeItem(at: file) }
+                    data = try Data(contentsOf: file, options: .mappedIfSafe)
+                } else {
+                    data = try await media.file(at: path, profile: profile)
+                }
+                try Task.checkCancellation()
+                guard let decoded = await HermesMediaLoader.thumbnail(data) else { throw GatewayError.invalidResponse }
+                try Task.checkCancellation()
+                image = decoded
+            } catch {
+                if !Task.isCancelled { failed = true }
+            }
+        }
+    }
+}

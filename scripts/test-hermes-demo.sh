@@ -9,6 +9,12 @@ trap 'rm -rf "$work"' EXIT
 chat=NotBoringNotch/components/Hermes
 taskpolicy -c utility swiftc -DDEBUG -target "$(uname -m)-apple-macos26.0" \
     -I "$products" "$products/HermesKit.o" \
-    "$chat"/{HermesChatStore,HermesChatPolicy,HermesComposer,HermesPendingView,HermesChatView}.swift \
+    "$chat"/{HermesChatStore,HermesChatPolicy,HermesChatLayout,HermesPendingView,HermesChatView,HermesMessage}.swift \
+    "$chat"/{HermesComposer,HermesVoiceRecorder,HermesBotBar}.swift "$chat"/HermesAvatar*.swift "$chat"/HermesMedia*.swift \
     Tests/Integration/HermesChatDemo.swift -o "$work/demo"
-NOTCH_HERMES_DEMO=1 "$work/demo"
+export NOTCH_HERMES_DEMO=1 NOTCH_HERMES_AVATARS="$PWD/Vendor/HermesKit/HermesAvatars"
+"$work/demo"
+taskpolicy -c utility swiftc -DDEBUG -target "$(uname -m)-apple-macos26.0" \
+    -I "$products" "$products/HermesKit.o" "$chat"/{HermesChatPolicy,HermesChatStore,HermesVoiceRecorder}.swift \
+    Tests/Integration/HermesVoiceTests.swift -o "$work/voice"
+"$work/voice"

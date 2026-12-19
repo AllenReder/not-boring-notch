@@ -43,6 +43,9 @@ class NotchViewModel: NSObject, ObservableObject {
     /// Derived, so the open state and the tab can never disagree about it.
     var notchSize: CGSize {
         guard notchState == .open else { return closedNotchSize }
+        if coordinator.currentView == .chat {
+            return HermesChatLayout.size(on: getScreenFrame(screenUUID)?.size)
+        }
         let declared = coordinator.currentView.expandedSize
         // A tab that knows how tall what it is showing is asks for that instead of the whole
         // surface: the header and the padding below the content are the notch's, not the tab's.

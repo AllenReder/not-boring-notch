@@ -1,21 +1,94 @@
 import AppKit
+import AVFoundation
 import HermesKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct HermesComposer: View {
     let chat: ChatThread
     let name: String
     let onClose: () -> Void
     private let store = HermesChatStore.shared
+    private let blue = Color(red: 55/255, green: 123/255, blue: 244/255)
+    private var files: HermesVoiceDraft { .forChat(chat) }
+    @State private var recorder = HermesVoiceRecorder()
+    @State private var player: AVAudioPlayer?
+    @State private var picker: NSOpenPanel?
+    private static var choosingPhotos = false
+    static var presentingPanel: Bool { choosingPhotos || HermesVoiceRecorder.requestingPermission }
+
+    private var canSend: Bool {
+        !files.busy && !recorder.active && store.canSend(chat, hasAttachments: !files.attachments.isEmpty)
+    }
 
     var body: some View {
+        VStack(spacing: 6) {
+            if let problem = recorder.problem ?? files.problem {
+                HStack {
+                    Text(problem).lineLimit(2)
+                    Spacer()
+                    if recorder.denied, recorder.problem != nil {
+                        Button("Settings") {
+                            if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone") {
+                                NSWorkspace.shared.open(url)
+                            }
+                        }
+                    }
+                    Button("Dismiss") { recorder.problem = nil; files.problem = nil }
+                }
+                .foregroundStyle(.orange)
+                .font(.caption)
+            }
+            if files.transcriptionFailed {
+                HStack {
+                    Text("Voice transcription unavailable.").foregroundStyle(.orange)
+                    Spacer()
+                    Button("Send without transcript") { submit(audioOnly: true) }
+                    Button("Retry") { submit() }
+                }
+                .disabled(!canSend)
+                .font(.caption)
+            }
+            VStack(spacing: 6) {
+                if !files.attachments.isEmpty {
+                    previews
+                }
+                if recorder.active {
+                    recording
+                } else {
+                    input
+                }
+            }
+            .padding(8)
+            .background(Color(red: 32/255, green: 33/255, blue: 37/255), in: RoundedRectangle(cornerRadius: 22))
+            .overlay(RoundedRectangle(cornerRadius: 22).strokeBorder(.white.opacity(0.08)))
+        }
+        .font(.system(size: 14))
+        .buttonStyle(.plain)
+        .onDisappear {
+            recorder.cancel()
+            stopPreview()
+            picker?.cancel(nil)
+        }
+        .task(id: player.map(ObjectIdentifier.init)) {
+            guard let current = player else { return }
+            while current.isPlaying && !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(150))
+            }
+            if current === player { player = nil }
+        }
+    }
+
+    private var input: some View {
         let draft = Binding<String>(
             get: { store.model.drafts[chat.contactID] },
             set: { if store.thread === chat { store.model.drafts[chat.contactID] = $0 } }
         )
-        let canSend = store.canSend(chat)
-        HStack(alignment: .bottom, spacing: 8) {
-            HermesEditor(text: draft, submit: { store.send(chat) }, cycle: store.cycle, onClose: onClose)
+        return HStack(alignment: .bottom, spacing: 8) {
+            icon("plus", "Attach images", action: chooseImages)
+                .background(.white.opacity(0.09), in: Circle())
+                .disabled(files.busy)
+            HermesEditor(text: draft, submit: { submit() }, cycle: store.cycle, onClose: onClose, paste: paste)
                 .overlay(alignment: .topLeading) {
                     if draft.wrappedValue.isEmpty {
                         Text("Message \(name)")
@@ -25,30 +98,152 @@ struct HermesComposer: View {
                             .lineLimit(1)
                     }
                 }
+                .padding(.vertical, 3)
                 .accessibilityLabel("Message \(name)")
-            if chat.state.isRunning {
-                Button { chat.stop() } label: {
-                    Image(systemName: "stop.circle").font(.system(size: 22))
+            if files.voiceNote == nil {
+                icon("mic", "Record voice message") {
+                    recorder.start(into: files)
                 }
-                .disabled(!chat.canSend)
-                .help("Stop reply")
-                .accessibilityLabel("Stop reply")
+                .disabled(files.busy)
             }
-            Button { store.send(chat) } label: {
-                Image(systemName: "arrow.up.circle.fill")
-                    .font(.system(size: 24))
-                    .foregroundStyle(canSend ? Color.white : Color.white.opacity(0.24))
+            if files.busy || chat.isUploading {
+                ProgressView().controlSize(.small).frame(width: 30, height: 30)
+            } else if chat.state.isRunning && !canSend {
+                icon("stop.fill", "Stop reply") { chat.stop() }
+                    .background(.white.opacity(0.15), in: Circle())
+                    .disabled(!chat.canSend)
+            } else {
+                icon("arrow.up", "Send") { submit() }
+                    .background(canSend ? blue : .white.opacity(0.11), in: Circle())
+                    .disabled(!canSend)
             }
-            .disabled(!canSend)
-            .help("Send")
-            .accessibilityLabel("Send")
         }
-        .font(.system(size: 14))
-        .buttonStyle(.plain)
-        .padding(.vertical, 7)
-        .padding(.leading, 12)
-        .padding(.trailing, 8)
-        .background(.white.opacity(0.09), in: RoundedRectangle(cornerRadius: 15))
+    }
+
+    private func icon(_ symbol: String, _ label: LocalizedStringKey, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 16, weight: .semibold))
+                .frame(width: 30, height: 30)
+                .contentShape(Circle())
+        }
+        .help(Text(label))
+        .accessibilityLabel(Text(label))
+    }
+
+    private var recording: some View {
+        HStack(spacing: 10) {
+            icon("xmark", "Discard recording") { recorder.cancel() }
+            Circle().fill(.red).frame(width: 8, height: 8)
+            Text(HermesVoiceRecorder.clock(recorder.seconds)).monospacedDigit()
+            Canvas { context, size in
+                let samples = recorder.levels.suffix(Int(size.width / 4))
+                for (index, sample) in samples.enumerated() {
+                    let height = max(3, sample * size.height)
+                    let rect = CGRect(x: CGFloat(index) * 4, y: (size.height-height)/2, width: 2.5, height: height)
+                    context.fill(Path(roundedRect: rect, cornerRadius: 1.25), with: .color(.white.opacity(0.84)))
+                }
+            }
+            .frame(height: 24)
+            .background(Color.white.opacity(0.15).frame(height: 1))
+            icon("stop.fill", "Finish recording") { recorder.finish(into: files) }
+                .background(.red, in: Circle())
+        }
+    }
+
+    private var previews: some View {
+        ScrollView(.horizontal) {
+            HStack(spacing: 10) {
+                ForEach(files.attachments) { item in
+                    HStack(spacing: 4) {
+                        if let thumbnail = files.thumbnails[item.id] {
+                            Image(nsImage: thumbnail)
+                                .resizable().scaledToFill().frame(width: 46, height: 40)
+                                .clipShape(RoundedRectangle(cornerRadius: 9))
+                                .help(item.name)
+                        } else if VoiceNote.isVoiceNote(item.name) {
+                            icon(player == nil ? "play.fill" : "stop.fill",
+                                 player == nil ? "Play recording" : "Stop playback") { preview(item) }
+                                .foregroundStyle(blue)
+                            Image(systemName: "waveform")
+                            Text(HermesVoiceRecorder.clock(files.duration))
+                                .monospacedDigit()
+                                .padding(.horizontal, 4)
+                        }
+                        icon("xmark.circle.fill", "Remove attachment") {
+                            if item.id == files.voiceNote?.id { stopPreview() }
+                            files.remove(item)
+                        }
+                        .foregroundStyle(.secondary)
+                    }
+                    .frame(height: 40)
+                    .padding(3)
+                    .background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 12))
+                }
+            }
+        }
+        .scrollIndicators(.hidden)
+        .disabled(files.busy)
+    }
+
+    private func preview(_ item: Attachment) {
+        if player != nil { return stopPreview() }
+        guard let audio = try? AVAudioPlayer(data: item.data), audio.play() else {
+            files.problem = String(localized: "Could not play this recording.")
+            return
+        }
+        player = audio
+    }
+
+    private func stopPreview() {
+        player?.stop()
+        player = nil
+    }
+
+    private func submit(audioOnly: Bool = false) {
+        guard canSend else { return }
+        if files.attachments.isEmpty {
+            store.send(chat)
+        } else {
+            stopPreview()
+            Task { await files.send(chat: chat, audioOnly: audioOnly) }
+        }
+    }
+
+    private func chooseImages() {
+        guard !Self.presentingPanel else { return }
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.image]
+        panel.allowsMultipleSelection = true
+        panel.canChooseDirectories = false
+        let owner = NSApp.keyWindow
+        picker = panel
+        Self.choosingPhotos = true
+        panel.begin { response in
+            picker = nil
+            Self.choosingPhotos = false
+            guard store.thread === chat else { return }
+            owner?.makeKey()
+            if response == .OK { Task { await files.importImages(panel.urls) } }
+        }
+    }
+
+    private func paste(_ board: NSPasteboard) -> Bool {
+        guard !files.busy, store.thread === chat else { return false }
+        if let urls = board.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL],
+           !urls.isEmpty, urls.allSatisfy({ UTType(filenameExtension: $0.pathExtension)?.conforms(to: .image) == true }) {
+            Task { await files.importImages(urls) }
+            return true
+        }
+        // Spreadsheet selections commonly include an image alongside the text.
+        guard board.availableType(from: [.string]) == nil else { return false }
+        for type in [UTType.png, .jpeg, .heic, .gif, .webP, .bmp, .tiff] {
+            if let data = board.data(forType: NSPasteboard.PasteboardType(type.identifier)) {
+                Task { await files.appendImage(data: data, name: "Image") }
+                return true
+            }
+        }
+        return false
     }
 }
 
@@ -57,6 +252,7 @@ private struct HermesEditor: NSViewRepresentable {
     let submit: () -> Void
     let cycle: (Bool) -> Void
     let onClose: () -> Void
+    let paste: (NSPasteboard) -> Bool
     private let font = NSFont.systemFont(ofSize: 14)
 
     func makeNSView(context: Context) -> NSScrollView {
@@ -88,6 +284,7 @@ private struct HermesEditor: NSViewRepresentable {
         editor.submit = submit
         editor.cycle = cycle
         editor.onClose = onClose
+        editor.attachFrom = paste
         editor.edited = { text = $0 }
         if !editor.hasMarkedText(), editor.string != text {
             editor.string = text
@@ -113,6 +310,20 @@ private struct HermesEditor: NSViewRepresentable {
         var cycle: ((Bool) -> Void)?
         var onClose: (() -> Void)?
         var edited: ((String) -> Void)?
+        var attachFrom: ((NSPasteboard) -> Bool)?
+
+        override func paste(_ sender: Any?) {
+            if attachFrom?(.general) != true { super.paste(sender) }
+        }
+
+        override func performKeyEquivalent(with event: NSEvent) -> Bool {
+            if window?.firstResponder === self,
+               event.modifierFlags.intersection([.command, .shift, .control, .option]) == .command,
+               event.charactersIgnoringModifiers?.lowercased() == "v",
+               attachFrom?(.general) == true { return true }
+            return super.performKeyEquivalent(with: event)
+        }
+
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()

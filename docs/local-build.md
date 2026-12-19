@@ -27,13 +27,19 @@ open "$HOME/Applications/Not Boring Notch Local.app"
 | `⌥Space` 后输入 `@research 整理今天的笔记` | 选中对应 Bot，按回车打开草稿，确认后再发送 |
 | 点击回复横幅或收件箱中的 Bot | 打开对应的聊天。多个 Bot 同时运行时，可在收件箱中选择 |
 
+聊天页使用单栏布局，最多展开到 760 × 680 pt。顶部横排的 Bot 头像优先显示网关照片，缺省时按 Bot 标识确定插画。消息中的图片可以点按放大或收起，外部网址的媒体需要点按确认后才会加载。
+
+- **发图片**　点输入框左侧的加号选择图片，也可以直接粘贴。发送前可以移除缩略图。
+- **发语音**　点麦克风开始录音，首次使用需允许麦克风访问。点停止后可试听、删除或发送。录音最长五分钟，收起窗口或切换 Bot 会取消正在录制的语音。已选图片和录完的语音按会话暂存在内存中，退出应用后清除。
+- **听语音**　点播放按钮，拖动波形调整进度。收到转写时可展开文字。发送时由网关转写，转写失败可重试或选择仅发送原始语音。
+
 常规命令可允许一次或拒绝，提问可选择或输入答案。密码、保险库和额外授权通过 Usual Bot 处理。回复提醒沿用「通知 → 刘海通道」开关。锁屏时隐藏聊天和提醒，Hermes 提醒不会写入收件箱历史文件。
 
 个人版的刘海通道默认监听 `127.0.0.1:46000`。Claude Code 与 Codex 的脚本位于 `~/.not-boring-notch-local/bin`，pi 和 OpenCode 的扩展文件名带有 `-local`。需要时在个人版的通知设置中分别开启。若两个版本同时启用同一个 Agent，Agent 会运行两份独立的 hook。Usual Bot 和启动器默认都使用 `⌥Space`，同时使用时请为其中一个改键。
 
 ## 在开发分支试用
 
-首次用 Xcode 打开工程前，先运行 `./scripts/prepare-hermeskit.sh`。在 Xcode 的 Run 环境变量里设置 `NOTCH_HERMES_DEMO=1` 可用 Debug 构建体验模拟对话。也可从终端启动。
+首次用 Xcode 打开工程前或切换到含头像的新版本后，先运行 `./scripts/prepare-hermeskit.sh`。在 Xcode 的 Run 环境变量里设置 `NOTCH_HERMES_DEMO=1` 可用 Debug 构建体验模拟对话。也可从终端启动。
 
 ```bash
 ./scripts/prepare-hermeskit.sh
@@ -59,6 +65,6 @@ NOTCH_HERMES_DEMO=1 "build/DerivedData/Build/Products/Debug/Not Boring Notch.app
 
 ## HermesKit 来源与隔离
 
-`scripts/prepare-hermeskit.sh` 从 [Usual Bot 的固定提交](https://github.com/usual-labs/usual-bot/tree/e133e93cc49e04a7eb58d2a756bcbec9e84fb07e/Packages/HermesKit) 导出 `Packages/HermesKit` 及 Apache 2.0 许可证到 `Vendor/HermesKit`。该包的 Git 树与 Usual Bot 个人版 `4c0e042` 一致。脚本只修改生成的副本，给钥匙串服务、草稿目录、离线缓存、播放临时文件和 Demo 数据加独立名称。应用通过自己的浏览器授权登录 Hermes Gateway。
+`scripts/prepare-hermeskit.sh` 从 [Usual Bot 的固定提交](https://github.com/usual-labs/usual-bot/tree/e133e93cc49e04a7eb58d2a756bcbec9e84fb07e/Packages/HermesKit) 导出 `Packages/HermesKit` 及 Apache 2.0 许可证到 `Vendor/HermesKit`。脚本还会从同一提交导出 Usual Bot 的 50 张 Bot 插画和 Hermes 图标，随应用放在 `Resources/HermesAvatars`，附带原项目许可证和来源。该包的 Git 树与 Usual Bot 个人版 `4c0e042` 一致。脚本只修改生成的副本，给钥匙串服务、草稿目录、离线缓存、播放临时文件和 Demo 数据加独立名称。应用通过自己的浏览器授权登录 Hermes Gateway。
 
 已有包含固定提交的 Usual Bot 克隆时，可在上述命令前设置 `export USUAL_BOT_REPO="$HOME/code/usual-bot"`，直接从 Git 对象准备 HermesKit。其他 Swift 包首次解析仍可能需要网络。更新依赖或补丁后重新运行准备脚本。生成目录由脚本管理，本地调整请写进脚本中。

@@ -102,8 +102,8 @@ class NotBoringNotchSkyLightWindow: NSPanel {
         let insets = EdgeInsets(top: 0, leading: visible.minX - bounds.minX,
                                 bottom: 0, trailing: bounds.maxX - visible.maxX)
         if model.menuInsets != insets { model.menuInsets = insets }
-        let ignore = !dragging && model.notchState == .closed
-            && !visible.insetBy(dx: visible == bounds ? -2 : 0, dy: -4).contains(point)
+        // The backing panel fits Chat, but a smaller tab must leave the desktop below it clickable.
+        let ignore = !dragging && !visible.insetBy(dx: visible == bounds ? -2 : 0, dy: -4).contains(point)
         if ignoresMouseEvents != ignore { ignoresMouseEvents = ignore }
     }
 

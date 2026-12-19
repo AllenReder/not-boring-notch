@@ -134,11 +134,12 @@ final class HermesChatStore {
         }
     }
 
-    func canSend(_ chat: ChatThread) -> Bool {
+    func canSend(_ chat: ChatThread, hasAttachments: Bool = false) -> Bool {
         guard case .online = model.link, thread === chat, chat.canSend, chat.lostTurns.isEmpty,
               chat.approvals.isEmpty, chat.questions.isEmpty, chat.secrets.isEmpty,
               chat.vaultPrompts.isEmpty, chat.connection == nil,
               !chat.outbox.contains(where: { $0.outbox == .failed }) else { return false }
+        if hasAttachments { return chat.canSendAttachments }
         return !model.drafts[chat.contactID].trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 

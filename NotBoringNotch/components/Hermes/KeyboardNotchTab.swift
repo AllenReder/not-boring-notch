@@ -36,7 +36,9 @@ struct KeyboardNotchTab: ViewModifier {
     }
 
     private func closeIfUnfocused() {
-        guard vm.notchState == .open, coordinator.currentView == tab, !vm.isMouseHovering() else { return }
+        guard vm.notchState == .open, coordinator.currentView == tab, !vm.isMouseHovering(),
+              NSApp.modalWindow == nil, window?.attachedSheet == nil,
+              tab != .chat || !HermesComposer.presentingPanel else { return }
         vm.close()
     }
 }

@@ -32,14 +32,15 @@ let windowSize: CGSize = .init(
 let cornerRadiusInsets: (opened: (top: CGFloat, bottom: CGFloat), closed: (top: CGFloat, bottom: CGFloat)) = (opened: (top: 19, bottom: 24), closed: (top: 6, bottom: 14))
 
 extension NotchViews {
-    /// The surface the notch grows to while this tab is open. Every tab shares the width for
-    /// now; the launcher and the Inbox ask for a different height.
+    /// The maximum surface for the selected tab. Chat also adapts to the active display.
     var expandedSize: CGSize {
         switch self {
         case .home, .shelf, .performance:
             return openNotchSize
-        case .launcher, .chat:
+        case .launcher:
             return launcherNotchSize
+        case .chat:
+            return HermesChatLayout.maximum
         case .inbox:
             return inboxNotchSize
         }

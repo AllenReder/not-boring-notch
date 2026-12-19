@@ -1,5 +1,5 @@
 import AppKit
-import HermesKit
+@testable import HermesKit
 import SwiftUI
 
 /// Standalone, offline AppKit harness. Keep the app delegate, real user's
@@ -42,7 +42,7 @@ struct HermesChatDemo {
         store.select("atlas", prefill: "继续")
         precondition(store.thread === chat && store.model.drafts["atlas"] == "草稿\n继续")
         precondition(store.model.drafts["forge"].isEmpty)
-        let size = NSSize(width: 578, height: 396)
+        let size = NSSize(width: HermesChatLayout.maximum.width - 62, height: HermesChatLayout.maximum.height - 54)
         let window = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.borderless],
                               backing: .buffered, defer: false)
         var closed = false
@@ -61,10 +61,26 @@ struct HermesChatDemo {
         chat.editUnsent(failed)
         try await wait(host) { editor.string.contains(failed.text) }
         precondition(store.canSend(chat) && editor.string == "草稿\n继续\n" + failed.text)
-        if let path = ProcessInfo.processInfo.environment["NOTCH_DEMO_SCREENSHOT"],
-           let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds) {
+        if let path = ProcessInfo.processInfo.environment["NOTCH_DEMO_SCREENSHOT"] {
+            // Keep the render independent of real contacts and files, including the audio.
+            let history = chat.state
+            let draft = store.model.drafts["atlas"]
+            store.model.drafts["atlas"] = ""
+            let now = Date().timeIntervalSince1970
+            chat.state = ThreadState(history: [
+                HistoryMessage(role: "user", text: "搜索结果页改好了吗？发张截图给我看看。", timestamp: now - 150),
+                HistoryMessage(role: "assistant", text: "改好了。筛选栏会自动换行，最后一条结果也不会被页脚挡住了。\nMEDIA:\(DemoPictures.desktopPath)", timestamp: now - 142),
+                HistoryMessage(role: "user", text: "再用语音说下今天的巡检结果吧。", timestamp: now - 82),
+                HistoryMessage(role: "assistant", text: "三台服务器都运行正常，需要留意一下数据库的磁盘空间。\nMEDIA:\(DemoMedia.voiceMemoPath)", timestamp: now - 75),
+            ], running: false)
+            try await Task.sleep(for: .seconds(2))
+            host.layoutSubtreeIfNeeded()
+            guard let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds) else { fatalError("No bitmap") }
             host.cacheDisplay(in: host.bounds, to: rep)
             try rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path))
+            chat.state = history
+            store.model.drafts["atlas"] = draft
+            try await wait(host) { editor.string == draft }
         }
         func pressReturn(_ flags: NSEvent.ModifierFlags = []) {
             editor.keyDown(with: NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags,

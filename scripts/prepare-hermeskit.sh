@@ -6,7 +6,7 @@ upstream=https://github.com/usual-labs/usual-bot.git
 commit=e133e93cc49e04a7eb58d2a756bcbec9e84fb07e
 package=Vendor/HermesKit
 stamp="$commit $(git hash-object scripts/prepare-hermeskit.sh)"
-if [[ -f "$package/Package.swift" && -f "$package/.notch-source" &&
+if [[ -f "$package/HermesAvatars/hermes-mark.png" && -f "$package/Package.swift" && -f "$package/.notch-source" &&
       $(cat "$package/.notch-source") == "$stamp" ]]; then
     exit 0
 fi
@@ -24,9 +24,14 @@ if [[ -z "$repo" ]]; then
     git init -q "$repo"
     git -C "$repo" fetch --quiet --depth=1 --no-tags "$upstream" "$commit"
 fi
-git -C "$repo" archive "$commit" Packages/HermesKit LICENSE | tar -xf - -C "$work"
+art=Packages/UsualUI/Sources/UsualUI/Resources
+git -C "$repo" archive "$commit" Packages/HermesKit LICENSE "$art/Avatars" "$art/hermes-mark.png" | tar -xf - -C "$work"
 new="$work/Packages/HermesKit"
 mv "$work/LICENSE" "$new/"
+mv "$work/$art/Avatars" "$new/HermesAvatars"
+mv "$work/$art/hermes-mark.png" "$new/HermesAvatars/"
+cp "$new/LICENSE" "$new/HermesAvatars/LICENSE"
+echo "Avatar illustrations by Usual Bot (usual-labs/usual-bot), $commit, Apache 2.0." > "$new/HermesAvatars/CREDITS.txt"
 
 # Isolate even file-based Keychain entries, which have no per-app access group on Mac.
 sources="$new/Sources/HermesKit"
