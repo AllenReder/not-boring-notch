@@ -142,6 +142,16 @@ private struct HermesSideQuestions: View {
 }
 
 private struct HermesHistory: View {
+    private struct End: Equatable {
+        let offset: CGFloat
+        let visible: Bool
+
+        init(_ geometry: ScrollGeometry) {
+            offset = max(0, geometry.contentSize.height - geometry.containerSize.height)
+            visible = offset == 0 || geometry.visibleRect.maxY >= geometry.contentSize.height - 12
+        }
+    }
+
     let chat: ChatThread
     let bot: HermesKit.Contact
     @Environment(HermesSendFlight.self) private var flight
@@ -218,17 +228,29 @@ private struct HermesHistory: View {
                 flight.cancel()
                 scrolling = true
             case .idle:
-                if scrolling { following = context.geometry.visibleRect.maxY >= context.geometry.contentSize.height - 12 }
+                if scrolling { following = End(context.geometry).visible }
                 flight.scrolling = false
                 scrolling = false
             default: break
             }
         }
-        .onScrollGeometryChange(for: Bool.self) { geometry in
-            geometry.visibleRect.maxY >= geometry.contentSize.height - 12
-        } action: { _, atEnd in
-            flight.nearBottom = atEnd
-            if atEnd || scrolling { following = atEnd }
+        .onScrollGeometryChange(for: End.self) { End($0) } action: { previous, end in
+            flight.nearBottom = end.visible
+            if end.visible || scrolling {
+                following = end.visible
+            } else if following, items.isEmpty, state.isRunning, end.offset > previous.offset {
+                // On a first reply the bubble can grow past the viewport before
+                // the scroll view commits its new range. Use the committed offset.
+                // With history, lazy estimates can change without a new word.
+                position.scrollTo(y: end.offset)
+            }
+        }
+        .onChange(of: items.isEmpty) { _, empty in
+            guard empty else { return }
+            // Clearing the transcript invalidates the old document's wheel phase.
+            flight.scrolling = false
+            scrolling = false
+            jumpToLatest()
         }
         .onChange(of: chat.sends) { jumpToLatest() }
         .onChange(of: items.last?.id) {

@@ -377,7 +377,8 @@ struct HermesChatDemo {
             }
             let height = transcript.documentView!.bounds.height
             precondition(chat.state.isRunning && height > previous + 200, "Show each delta before completion")
-            precondition(transcript.documentVisibleRect.maxY >= height - 12, "Follow a growing reply")
+            precondition(transcript.documentVisibleRect.maxY >= height - 12,
+                         "Follow a growing reply (height \(height), visible \(transcript.documentVisibleRect))")
         }
         event("message.complete", ["text": .string(text), "status": "complete"])
         let history = chat.state.items
