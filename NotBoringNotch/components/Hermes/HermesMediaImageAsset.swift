@@ -7,6 +7,7 @@ import UniformTypeIdentifiers
 struct HermesImageAsset: Sendable {
     let data: Data
     let filename: String
+    let pixelSize: CGSize
     private let type: UTType
 
     init?(data: Data, path: String) {
@@ -14,7 +15,13 @@ struct HermesImageAsset: Sendable {
               CGImageSourceGetCount(source) > 0,
               let identifier = CGImageSourceGetType(source) as String?,
               let type = UTType(identifier), type.conforms(to: .image),
-              let preferred = type.preferredFilenameExtension else { return nil }
+              let preferred = type.preferredFilenameExtension,
+              let info = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = info[kCGImagePropertyPixelWidth] as? Int, width > 0,
+              let height = info[kCGImagePropertyPixelHeight] as? Int, height > 0 else { return nil }
+        let orientation = info[kCGImagePropertyOrientation] as? Int ?? 1
+        pixelSize = (5...8).contains(orientation)
+            ? CGSize(width: height, height: width) : CGSize(width: width, height: height)
         self.data = data
         self.type = type
 

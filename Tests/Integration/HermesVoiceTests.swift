@@ -139,9 +139,54 @@ struct HermesVoiceTests {
         }
         guard let panel = preview.panel else { fatalError("Double click must open the image") }
         precondition(panel.title == "search-desktop.png")
+        checkZoom(panel)
         panel.cancelOperation(nil)
         precondition(!preview.isActive)
         print("Passed: inline click, double-click image preview and Escape")
+    }
+
+    /// Measure the image's actual screen rect, not just the frame SwiftUI
+    /// proposed for it. The old wrapper clipped an intrinsic-size NSImageView.
+    @MainActor
+    private static func checkZoom(_ panel: NSPanel) {
+        guard let canvas = panel.contentView?.subviews.compactMap({ $0 as? HermesPreviewCanvas }).first,
+              let image = canvas.documentView as? NSImageView else { fatalError("Missing image canvas") }
+
+        func drawn() -> CGRect { image.convert(image.bounds, to: canvas) }
+        func checkFit() {
+            let rect = drawn()
+            precondition(canvas.bounds.insetBy(dx: -1, dy: -1).contains(rect), "Show the entire picture")
+            precondition(abs(canvas.bounds.midX - rect.midX) < 1 && abs(canvas.bounds.midY - rect.midY) < 1)
+            precondition(canvas.scale <= 1.001 && canvas.scale > 0)
+            precondition(abs(rect.width * panel.backingScaleFactor / image.bounds.width - canvas.scale) < 0.001)
+        }
+        func shortcut(_ key: String, code: UInt16) {
+            let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command,
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: panel.windowNumber, context: nil,
+                characters: key, charactersIgnoringModifiers: key, isARepeat: false, keyCode: code)!
+            precondition(panel.performKeyEquivalent(with: event))
+        }
+        checkFit()
+        let initial = drawn().width
+        shortcut("-", code: 27)
+        precondition(drawn().width < initial)
+        shortcut("+", code: 24)
+        precondition(abs(drawn().width - initial) < 1)
+        shortcut("1", code: 18)
+        precondition(abs(drawn().width * panel.backingScaleFactor - image.bounds.width) < 1)
+        panel.setContentSize(CGSize(width: 400, height: 230))
+        precondition(abs(canvas.scale - 1) < 0.001, "Manual zoom survives a resize")
+        shortcut("0", code: 29)
+        checkFit()
+        let fitted = canvas.scale
+        panel.setContentSize(CGSize(width: 550, height: 360))
+        checkFit()
+        precondition(canvas.scale >= fitted, "Fit mode follows the viewport")
+        let current = canvas.scale
+        let wheel = CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 1, wheel1: 1, wheel2: 0, wheel3: 0)!
+        canvas.scrollWheel(with: NSEvent(cgEvent: wheel)!)
+        precondition(canvas.scale > current)
+        print("Passed: preview fit, pixel scale, zoom shortcuts, wheel and window resize")
     }
 
     /// Click a real SwiftUI voice button, unmount the bubble, then rebuild it. The

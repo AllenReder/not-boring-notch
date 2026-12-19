@@ -34,14 +34,17 @@ final class HermesImagePreview: NSObject, NSWindowDelegate {
         window.backgroundColor = .windowBackgroundColor
         window.delegate = self
         if owner?.sharingType == NSWindow.SharingType.none { window.sharingType = .none }
-        let frame = owner?.screen?.visibleFrame ?? NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 900, height: 700)
-        let maxSize = CGSize(width: frame.width * 0.86, height: frame.height * 0.80)
-        let fit = min(1, maxSize.width / image.size.width, maxSize.height / image.size.height)
-        window.contentMinSize = NSSize(width: 360, height: 220)
-        window.setContentSize(NSSize(width: max(420, image.size.width * fit),
-                                     height: max(260, image.size.height * fit + 46)))
+        let screen = owner?.screen ?? NSScreen.main
+        let frame = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 900, height: 700)
+        let pixels = asset.pixelSize
+        let fit = min(1 / (screen?.backingScaleFactor ?? 1),
+                      min(960, frame.width * 0.78) / pixels.width,
+                      min(720, frame.height * 0.74 - PreviewPanel.toolbarHeight) / pixels.height)
+        window.contentMinSize = NSSize(width: 380, height: 220)
+        window.setContentSize(NSSize(width: max(420, ceil(pixels.width * fit)),
+                                     height: max(260, ceil(pixels.height * fit) + PreviewPanel.toolbarHeight)))
         window.setFrameOrigin(CGPoint(x: frame.midX - window.frame.width / 2, y: frame.midY - window.frame.height / 2))
-        window.contentView = NSHostingView(rootView: PreviewContent(image: image, asset: asset))
+        window.display(image, pixels: pixels, asset: asset)
         self.owner = owner
         panel = window
         present(window)
@@ -65,7 +68,40 @@ final class HermesImagePreview: NSObject, NSWindowDelegate {
 }
 
 private final class PreviewPanel: NSPanel {
+    static let toolbarHeight: CGFloat = 46
+    private weak var canvas: HermesPreviewCanvas?
+
+    func display(_ image: NSImage, pixels: CGSize, asset: HermesImageAsset) {
+        guard let contentView else { return }
+        let canvas = HermesPreviewCanvas(frame: contentView.bounds.divided(
+            atDistance: Self.toolbarHeight, from: .minYEdge).remainder)
+        self.canvas = canvas
+        canvas.autoresizingMask = [.width, .height]
+        contentView.addSubview(canvas)
+        canvas.display(image, pixels: pixels)
+        let controls = NSHostingView(rootView: PreviewToolbar(canvas: canvas, asset: asset))
+        controls.sizingOptions = []
+        controls.frame = CGRect(x: 0, y: 0, width: contentView.bounds.width, height: Self.toolbarHeight)
+        controls.autoresizingMask = [.width]
+        contentView.addSubview(controls)
+    }
+
     override func cancelOperation(_ sender: Any?) { close() }
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        let flags = event.modifierFlags.intersection([.command, .option, .control])
+        if flags == .command, let canvas {
+            switch event.charactersIgnoringModifiers {
+            case "=", "+": canvas.step(up: true)
+            case "-": canvas.step(up: false)
+            case "0": canvas.fit()
+            case "1": canvas.zoom(to: 1)
+            default: return super.performKeyEquivalent(with: event)
+            }
+            return true
+        }
+        return super.performKeyEquivalent(with: event)
+    }
 
     override func keyDown(with event: NSEvent) {
         if event.keyCode == 49, event.modifierFlags.intersection(.deviceIndependentFlagsMask).isEmpty {
@@ -76,72 +112,177 @@ private final class PreviewPanel: NSPanel {
     }
 }
 
-private struct PreviewContent: View {
-    let image: NSImage
-    let asset: HermesImageAsset
-    @State private var commands = HermesImageCommands()
-    @State private var zoom: CGFloat = 1
-    @GestureState private var pinch: CGFloat = 1
-
-    var body: some View {
-        VStack(spacing: 0) {
-            GeometryReader { bounds in
-                let fit = min(1, bounds.size.width / image.size.width, bounds.size.height / image.size.height)
-                let scale = fit * min(12, max(0.25, zoom * pinch))
-                ScrollView([.horizontal, .vertical]) {
-                    PreviewImage(image: image)
-                        .frame(width: image.size.width * scale, height: image.size.height * scale)
-                        .onTapGesture(count: 2) { zoom = zoom == 1 ? min(12, max(2, 1 / fit)) : 1 }
-                }
-                .defaultScrollAnchor(.center)
-                .gesture(MagnifyGesture().updating($pinch) { value, state, _ in
-                    state = value.magnification
-                }.onEnded { value in
-                    zoom = min(12, max(0.25, zoom * value.magnification))
-                })
-            }
-            .background(.black)
-            HStack(spacing: 14) {
-                Button { zoom = max(0.25, zoom / 1.5) } label: {
-                    Label("Zoom out", systemImage: "minus.magnifyingglass")
-                }
-                .disabled(zoom <= 0.25)
-                .help("Zoom out")
-                Button { zoom = 1 } label: {
-                    Label("Fit to window", systemImage: "arrow.down.right.and.arrow.up.left")
-                }
-                .help("Fit to window")
-                Button { zoom = min(12, zoom * 1.5) } label: {
-                    Label("Zoom in", systemImage: "plus.magnifyingglass")
-                }
-                .disabled(zoom >= 12)
-                .help("Zoom in")
-                Spacer()
-                HermesImageActions(asset: asset, commands: commands, inPreview: true)
-            }
-            .buttonStyle(.plain)
-            .labelStyle(.iconOnly)
-            .font(.system(size: 15, weight: .medium))
-            .padding(.horizontal, 16)
-            .frame(height: 46)
-        }
-        .environment(\.colorScheme, .dark)
+/// When the magnified document is smaller than the viewport, keep it centered
+/// independently along each axis. On larger axes, preserve normal scrolling.
+private final class PreviewClip: NSClipView {
+    override func constrainBoundsRect(_ proposedBounds: NSRect) -> NSRect {
+        var rect = super.constrainBoundsRect(proposedBounds)
+        guard let doc = documentView else { return rect }
+        if rect.width > doc.frame.width { rect.origin.x = doc.frame.midX - rect.width / 2 }
+        if rect.height > doc.frame.height { rect.origin.y = doc.frame.midY - rect.height / 2 }
+        return rect
     }
 }
 
-/// AppKit also plays animated image formats and respects orientation metadata.
-private struct PreviewImage: NSViewRepresentable {
-    let image: NSImage
+/// NSImageView normally tracks a click for dragging the file out of the
+/// window. Here a drag should pan the magnified picture instead.
+private final class PreviewPhoto: NSImageView {
+    private var grab: NSPoint?
 
-    func makeNSView(context: Context) -> NSImageView {
-        let view = NSImageView()
-        view.imageScaling = .scaleProportionallyUpOrDown
-        view.animates = true
-        view.image = image
-        return view
+    override func mouseDown(with event: NSEvent) {
+        if event.clickCount == 2, let canvas = enclosingScrollView as? HermesPreviewCanvas {
+            grab = nil
+            canvas.toggleZoom(at: canvas.contentView.convert(event.locationInWindow, from: nil))
+        } else {
+            grab = convert(event.locationInWindow, from: nil)
+        }
     }
 
-    func updateNSView(_ nsView: NSImageView, context: Context) {}
+    override func mouseDragged(with event: NSEvent) {
+        guard let grab, let clip = enclosingScrollView?.contentView else { return }
+        let point = convert(event.locationInWindow, from: nil)
+        let desired = clip.bounds.offsetBy(dx: grab.x - point.x, dy: grab.y - point.y)
+        clip.scroll(to: clip.constrainBoundsRect(desired).origin)
+    }
+
+    override func mouseUp(with event: NSEvent) { grab = nil }
+}
+
+/// One document unit per pixel. AppKit handles both panning and magnification.
+/// A 100% zoom maps each image pixel to one physical display pixel, even on Retina.
+final class HermesPreviewCanvas: NSScrollView, ObservableObject {
+    @Published private(set) var scale: CGFloat = 1
+    private var fitting = true
+    private var backing: CGFloat { window?.backingScaleFactor ?? 1 }
+    private var fitScale: CGFloat {
+        guard let doc = documentView, !doc.frame.isEmpty else { return 1 }
+        let viewport = contentView.frame.size
+        return min(1, backing * viewport.width / doc.frame.width, backing * viewport.height / doc.frame.height)
+    }
+
+    func display(_ image: NSImage, pixels: CGSize) {
+        contentView = PreviewClip(frame: bounds)
+        drawsBackground = true
+        backgroundColor = .black
+        allowsMagnification = true
+        horizontalScrollElasticity = .none
+        verticalScrollElasticity = .none
+        let photo = PreviewPhoto(frame: CGRect(origin: .zero, size: pixels))
+        photo.imageScaling = .scaleProportionallyUpOrDown
+        photo.animates = true
+        photo.image = image
+        photo.setAccessibilityLabel(window?.title)
+        documentView = photo
+        fit()
+    }
+
+    override func reflectScrolledClipView(_ clip: NSClipView) {
+        super.reflectScrolledClipView(clip)
+        let current = magnification * backing
+        if documentView != nil, abs(current - scale) > 0.00001 { scale = current }
+    }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        if fitting, documentView != nil, !bounds.isEmpty { fit() }
+    }
+
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        guard documentView != nil else { return }
+        if fitting { fit() } else { zoom(to: scale) }
+    }
+
+    func fit() {
+        fitting = true
+        setScale(fitScale, at: nil)
+    }
+
+    func zoom(to requested: CGFloat, at point: NSPoint? = nil) {
+        fitting = false
+        setScale(requested, at: point)
+    }
+
+    private func setScale(_ requested: CGFloat, at point: NSPoint?) {
+        let viewport = contentView.bounds
+        let center = point ?? NSPoint(x: viewport.midX, y: viewport.midY)
+        minMagnification = min(0.05, fitScale / 4) / backing
+        maxMagnification = 12 / backing
+        let target = min(maxMagnification, max(minMagnification, requested / backing))
+        setMagnification(target, centeredAt: center)
+        contentView.scroll(to: contentView.constrainBoundsRect(contentView.bounds).origin)
+        reflectScrolledClipView(contentView)
+    }
+
+    func step(up: Bool) {
+        zoom(to: scale * (up ? 1.25 : 0.8))
+    }
+
+    fileprivate func toggleZoom(at point: NSPoint) {
+        if abs(scale - fitScale) < 0.001 {
+            zoom(to: fitScale < 0.99 ? 1 : 2, at: point)
+        } else {
+            fit()
+        }
+    }
+
+    override func magnify(with event: NSEvent) {
+        fitting = false
+        super.magnify(with: event)
+    }
+
+    override func scrollWheel(with event: NSEvent) {
+        // Trackpad scrolling pans, a mouse wheel or Command-scroll zooms.
+        guard event.scrollingDeltaY != 0,
+              !event.hasPreciseScrollingDeltas || event.modifierFlags.contains(.command) else {
+            return super.scrollWheel(with: event)
+        }
+        let delta = event.scrollingDeltaY * (event.hasPreciseScrollingDeltas ? 0.01 : 0.16)
+        zoom(to: scale * exp(max(-0.5, min(0.5, delta))),
+             at: contentView.convert(event.locationInWindow, from: nil))
+    }
+}
+
+private struct PreviewToolbar: View {
+    @ObservedObject var canvas: HermesPreviewCanvas
+    let asset: HermesImageAsset
+    @State private var commands = HermesImageCommands()
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Button { canvas.step(up: false) } label: {
+                Image(systemName: "minus.magnifyingglass").frame(width: 28, height: 28).contentShape(Rectangle())
+            }
+            .help("Zoom out").accessibilityLabel("Zoom out")
+            Button { canvas.zoom(to: 1) } label: {
+                Text(canvas.scale, format: .percent.precision(.fractionLength(0...1)))
+                    .monospacedDigit().font(.system(size: 12, weight: .medium))
+                    .frame(minWidth: 58, minHeight: 26)
+                    .background(Color(white: 0.23), in: RoundedRectangle(cornerRadius: 7))
+            }
+            .help("Actual pixels")
+            Button { canvas.step(up: true) } label: {
+                Image(systemName: "plus.magnifyingglass").frame(width: 28, height: 28).contentShape(Rectangle())
+            }
+            .help("Zoom in").accessibilityLabel("Zoom in")
+            Divider().frame(height: 16).padding(.horizontal, 5)
+            Button { canvas.fit() } label: {
+                Label("Fit to window", systemImage: "arrow.down.right.and.arrow.up.left")
+                    .font(.system(size: 12, weight: .medium))
+                    .frame(minHeight: 28)
+                    .contentShape(Rectangle())
+            }
+            .help("Fit to window")
+            Spacer(minLength: 3)
+            HermesImageActions(asset: asset, commands: commands, inPreview: true)
+        }
+        .padding(.horizontal, 14)
+        .frame(maxHeight: .infinity)
+        .foregroundStyle(.white)
+        .buttonStyle(.plain)
+        .font(.system(size: 15, weight: .medium))
+        .environment(\.colorScheme, .dark)
+    }
 }
 
 @MainActor @Observable

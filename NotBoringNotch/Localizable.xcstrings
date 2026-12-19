@@ -232,6 +232,17 @@
         }
       }
     },
+    "Actual pixels" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "原始像素（100%）"
+          }
+        }
+      }
+    },
     "Fit to window" : {
       "extractionState" : "manual",
       "localizations" : {
