@@ -154,8 +154,8 @@ enum AgentHooksXPCTests {
         current = report(call { proxy, reply in proxy.installAgentHooks(["claude-code", "codex", "pi", "opencode", "nonsense"], hookScript: script, with: reply) })
         checkXPC(current.statuses.map(\.state) == [.installed, .installed, .installed, .installed], "installs all four and ignores a name it doesn't know, got \(current)")
         checkXPC(FileManager.default.fileExists(atPath: home.appendingPathComponent(".claude/settings.json").path), "and wrote into the helper's home")
-        checkXPC(FileManager.default.fileExists(atPath: home.appendingPathComponent(".pi/agent/extensions/not-boring-notch.ts").path), "pi's extension too")
-        checkXPC(FileManager.default.fileExists(atPath: home.appendingPathComponent(".config/opencode/plugins/not-boring-notch.js").path), "and OpenCode's plugin")
+        checkXPC(FileManager.default.fileExists(atPath: home.appendingPathComponent(".pi/agent/extensions/not-boring-notch-local.ts").path), "pi's extension too")
+        checkXPC(FileManager.default.fileExists(atPath: home.appendingPathComponent(".config/opencode/plugins/not-boring-notch-local.js").path), "and OpenCode's plugin")
 
         current = report(call { proxy, reply in proxy.agentHooksStatus(hookScript: script, with: reply) })
         checkXPC(current.statuses.map(\.state) == [.installed, .installed, .installed, .installed], "status sees what was installed")
@@ -175,7 +175,7 @@ enum AgentHooksXPCTests {
         checkXPC(current.statuses.map(\.state) == [.notInstalled], "and then the other, got \(current)")
         current = report(call { proxy, reply in proxy.uninstallAgentHooks(["pi", "opencode"], hookScript: script, with: reply) })
         checkXPC(current.statuses.map(\.state) == [.notInstalled, .notInstalled], "and pi and OpenCode, got \(current)")
-        checkXPC(!FileManager.default.fileExists(atPath: home.appendingPathComponent(".not-boring-notch/bin/notch-agent-hook").path), "and the script goes with it")
+        checkXPC(!FileManager.default.fileExists(atPath: home.appendingPathComponent(".not-boring-notch-local/bin/notch-agent-hook").path), "and the script goes with it")
 
         print("✅ AgentHooksXPCTests passed")
     }

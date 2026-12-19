@@ -1,0 +1,26 @@
+// SOURCES: NotBoringNotch/components/Hermes/HermesLauncher.swift
+import Foundation
+
+@main
+struct HermesLauncherTests {
+    static func main() {
+        let bots = [
+            HermesLauncher.Bot(id: "three", name: "Hermes", profile: "research"),
+            HermesLauncher.Bot(id: "two", name: "Hermes", profile: "default"),
+            HermesLauncher.Bot(id: "one", name: "Research Lab", profile: "lab"),
+            HermesLauncher.Bot(id: "four", name: "翻译", profile: "translations"),
+        ]
+        func search(_ query: String) -> HermesLauncher { HermesLauncher(query: query, bots: bots)! }
+        for query in ["", "Safari", "mail@example.com"] {
+            precondition(HermesLauncher(query: query, bots: bots) == nil)
+        }
+        precondition(search("@").matches.count == 4)
+        precondition(search("@hermes").matches.map(\.profile) == ["default", "research"])
+        precondition(search("@RESEARCH hello").matches.map(\.id) == ["three", "one"])
+        precondition(search("@翻  早上好\n你好").draft == "早上好\n你好")
+        precondition(search("@翻").matches.first?.id == "four")
+        precondition(search("@missing").matches.isEmpty)
+        precondition(HermesLauncher(query: "@", bots: [])?.matches == [])
+        print("Hermes launcher tests passed")
+    }
+}

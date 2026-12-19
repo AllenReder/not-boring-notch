@@ -14,6 +14,7 @@ import SwiftUI
 import SwiftUIIntrospect
 
 extension Notification.Name {
+    static let showHermesSettings = Notification.Name("showHermesSettings")
     static let showCameraSettings = Notification.Name("showCameraSettings")
 }
 
@@ -76,6 +77,9 @@ struct SettingsView: View {
         ]),
         Page(id: "Launcher", title: "Launcher", icon: "magnifyingglass", terms: [
             "Applications", "Keyboard shortcuts",
+        ]),
+        Page(id: "Hermes", title: "Hermes", icon: "bubble.left.and.text.bubble.right", terms: [
+            "Chat", "Gateway", "Keyboard shortcuts",
         ]),
         Page(id: "Performance", title: "Performance", icon: "speedometer", terms: [
             "Stats", "CPU", "GPU", "Memory", "Network", "Disk", "Temperature",
@@ -145,6 +149,8 @@ struct SettingsView: View {
                         Shelf()
                     case "Launcher":
                         LauncherSettings()
+                    case "Hermes":
+                        HermesSettingsView()
                     case "Performance":
                         PerformanceSettings()
                     case "Extensions":
@@ -178,6 +184,10 @@ struct SettingsView: View {
         .background(Color(NSColor.windowBackgroundColor))
         .tint(.effectiveAccent)
         .id(accentColorUpdateTrigger)
+        .onReceive(NotificationCenter.default.publisher(for: .showHermesSettings)) { _ in
+            query = ""
+            selectedTab = "Hermes"
+        }
         .onReceive(NotificationCenter.default.publisher(for: .showCameraSettings)) { _ in
             selectedTab = "Appearance"
             query = String(localized: "Camera")

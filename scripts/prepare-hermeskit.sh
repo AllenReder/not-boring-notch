@@ -1,0 +1,46 @@
+#!/bin/bash
+# Generate the personal build's local Swift package from a pinned public snapshot.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+upstream=https://github.com/usual-labs/usual-bot.git
+commit=e133e93cc49e04a7eb58d2a756bcbec9e84fb07e
+package=Vendor/HermesKit
+stamp="$commit $(git hash-object scripts/prepare-hermeskit.sh)"
+if [[ -f "$package/Package.swift" && -f "$package/.notch-source" &&
+      $(cat "$package/.notch-source") == "$stamp" ]]; then
+    exit 0
+fi
+if [[ -L "$package" || ( -e "$package" && ! -f "$package/.notch-source" ) ]]; then
+    echo "Please move the unmanaged $package out of the way." >&2
+    exit 1
+fi
+
+mkdir -p Vendor
+work=$(mktemp -d Vendor/.hermeskit-XXXXXXXX)
+trap 'rm -rf "$work"' EXIT
+repo=${USUAL_BOT_REPO:-}
+if [[ -z "$repo" ]]; then
+    repo="$work/upstream"
+    git init -q "$repo"
+    git -C "$repo" fetch --quiet --depth=1 --no-tags "$upstream" "$commit"
+fi
+git -C "$repo" archive "$commit" Packages/HermesKit LICENSE | tar -xf - -C "$work"
+new="$work/Packages/HermesKit"
+mv "$work/LICENSE" "$new/"
+
+# Isolate even file-based Keychain entries, which have no per-app access group on Mac.
+sources="$new/Sources/HermesKit"
+find "$sources" -name '*.swift' -exec sed -E -i '' \
+    -e 's/"Usual Bot (gateway sign-in|push relay|app lock|phone access)"/"Not Boring Notch Local \1"/g' \
+    -e 's/"UsualBot(Demo|\/Drafts|-playback-)/"NotBoringNotchLocal\1/g' \
+    -e 's/cachesDirectory.appending\(path: "UsualBot"/cachesDirectory.appending(path: "NotBoringNotchLocal"/g' {} +
+for service in "gateway sign-in" "push relay" "app lock" "phone access"; do
+    grep -rFq "\"Not Boring Notch Local $service\"" "$sources" || {
+        echo "Check HermesKit's keychain service for $service." >&2
+        exit 1
+    }
+done
+echo "$stamp" > "$new/.notch-source"
+if [[ -d "$package" ]]; then mv "$package" "$work/old"; fi
+mv "$new" "$package"
+echo "Prepared $package from $upstream at $commit"

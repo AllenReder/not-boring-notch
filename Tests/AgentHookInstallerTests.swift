@@ -52,7 +52,7 @@ struct InstallHome {
         Int((try! FileManager.default.attributesOfItem(atPath: file.path)[.posixPermissions] as! NSNumber).intValue)
     }
     func backups() -> [String] {
-        (try? FileManager.default.contentsOfDirectory(atPath: path(".not-boring-notch/backups").path)) ?? []
+        (try? FileManager.default.contentsOfDirectory(atPath: path(".not-boring-notch-local/backups").path)) ?? []
     }
 
     func install(_ targets: [AgentHookTarget], script: String = script) -> AgentHooksReport {
@@ -164,7 +164,7 @@ func testInstallChangesOnlyOurEntriesAndUninstallRestoresTheBytes() {
         }
 
         checkInstall(home.backups().count == 1, "\(name): the original was backed up once, got \(home.backups())")
-        let backup = home.read(home.path(".not-boring-notch/backups/\(home.backups()[0])"))
+        let backup = home.read(home.path(".not-boring-notch-local/backups/\(home.backups()[0])"))
         checkInstall(backup == original, "\(name): the backup is the original, byte for byte")
 
         _ = home.uninstall([.claudeCode])
@@ -378,7 +378,7 @@ func testRefusesFilesItCannotEditSafely() {
         checkInstall(status.problem != nil, "\(name): says why it refused")
         checkInstall(status.state != .installed, "\(name): is not reported installed")
         checkInstall(home.read(home.settings) == text, "\(name): the file is untouched")
-        checkInstall(!FileManager.default.fileExists(atPath: home.path(".not-boring-notch").path),
+        checkInstall(!FileManager.default.fileExists(atPath: home.path(".not-boring-notch-local").path),
                      "\(name): nothing else was written either")
         let removal = home.uninstall([.claudeCode])
         checkInstall(home.read(home.settings) == text, "\(name): uninstall leaves it alone too, \(removal)")
@@ -567,8 +567,8 @@ func testVersionMarkerParsing() {
 
 /// Each agent installed as a file of ours, with a plugin of the user's own beside it.
 let pluginTargets: [(target: AgentHookTarget, folder: String, ours: String)] = [
-    (.pi, ".pi/agent/extensions", "not-boring-notch.ts"),
-    (.opencode, ".config/opencode/plugins", "not-boring-notch.js"),
+    (.pi, ".pi/agent/extensions", "not-boring-notch-local.ts"),
+    (.opencode, ".config/opencode/plugins", "not-boring-notch-local.js"),
 ]
 
 func testAPluginFileIsOneFileOfOurs() {
@@ -638,9 +638,31 @@ func testAPluginFileIsFoundByItsOwnMarkerOnly() {
                  "the agents with a hooks file have no plugin file")
 }
 
+func testPersonalInstallPreservesPublicHooks() {
+    let home = InstallHome()
+    defer { home.cleanUp() }
+    let publicScript = home.path(".not-boring-notch/bin/notch-agent-hook")
+    let files = [publicScript, home.path(".pi/agent/extensions/not-boring-notch.ts"),
+                 home.path(".config/opencode/plugins/not-boring-notch.js")]
+    for file in files { home.write("public version", to: file) }
+    let command = JSONSurgeon.quoted(publicScript.path + " claude-code")
+    let original = """
+    {"hooks":{"Stop":[{"hooks":[{"type":"command","command":\(command)}]}]}}
+    """
+    home.write(original, to: home.settings)
+    let agents: [AgentHookTarget] = [.claudeCode, .pi, .opencode]
+    for agent in agents { checkInstall(home.status(agent) == .notInstalled, "Public hooks aren't ours") }
+    _ = home.install(agents)
+    for agent in agents { checkInstall(home.status(agent) == .installed, "Local hook present") }
+    _ = home.uninstall(agents)
+    for file in files { checkInstall(home.read(file) == "public version", "Public file preserved") }
+    checkInstall(home.read(home.settings) == original, "Public entries preserved")
+}
+
 @main
 enum AgentHookInstallerTests {
     static func main() {
+        testPersonalInstallPreservesPublicHooks()
         testVersionMarkerParsing()
         testAPluginFileIsOneFileOfOurs()
         testAPluginFileLeavesAFileThatIsNotOurs()

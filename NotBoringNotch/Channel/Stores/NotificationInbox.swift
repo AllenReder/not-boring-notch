@@ -20,6 +20,14 @@ struct NotificationInbox: Codable, Equatable {
     var isEmpty: Bool { items.isEmpty }
     var unreadCount: Int { unread.count }
 
+    /// Chats have their own cache and sign-out lifecycle. Don't copy previews or destinations
+    /// into the channel's independent, persistent notification history.
+    var forPersistence: Self {
+        var copy = self
+        for item in items where item.open?.isHermes == true { copy.remove(id: item.id) }
+        return copy
+    }
+
     /// Files a notification. One that reuses an id replaces its predecessor and moves to the top,
     /// unread again: it is news, even if it is news about the same thing.
     mutating func deliver(_ notification: ChannelNotification, read: Bool = false) {

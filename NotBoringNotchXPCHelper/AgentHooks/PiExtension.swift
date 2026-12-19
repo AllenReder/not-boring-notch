@@ -19,7 +19,7 @@ import Foundation
 
 enum PiExtension {
     static let file = AgentPluginFile(
-        path: ".pi/agent/extensions/not-boring-notch.ts", label: "pi extension",
+        path: ".pi/agent/extensions/not-boring-notch-local.ts", label: "pi extension",
         versionMarker: versionMarker, version: version, source: source)
 
     /// Bump whenever `source` changes, so an installed copy can be told apart from this one.
@@ -39,7 +39,7 @@ enum PiExtension {
     import { join } from "node:path";
 
     const discovery = join(homedir(),
-      "Library/Containers/com.allenreder.notboringnotch/Data/Library/Application Support/NotBoringNotch/notch-channel.json");
+      "Library/Containers/com.allenreder.notboringnotch.local/Data/Library/Application Support/NotBoringNotch/notch-channel.json");
     const reported = new Set(["tui", "rpc"]);
     const subagentChild = process.env.PI_SUBAGENT_CHILD === "1";
 

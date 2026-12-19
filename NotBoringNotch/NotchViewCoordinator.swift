@@ -41,6 +41,22 @@ struct ExpandedItem {
 class NotchViewCoordinator: ObservableObject {
     static let shared = NotchViewCoordinator()
 
+    // A previous screen can finish its close transition after Chat has opened elsewhere.
+    private weak var chatOwner: NotchViewModel?
+
+    func showChat(on model: NotchViewModel) {
+        guard currentView == .chat, !screenLocked, model.notchState == .open else { return }
+        chatOwner = model
+        HermesChatStore.shared.setVisible(true)
+    }
+
+    func hideChat(on model: NotchViewModel) {
+        guard chatOwner === model else { return }
+        chatOwner = nil
+        HermesChatStore.shared.setVisible(false)
+    }
+
+    @Published var screenLocked = false
     @Published var currentView: NotchViews = .home {
         didSet {
             guard currentView != oldValue else { return }

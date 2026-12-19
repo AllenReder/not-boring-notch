@@ -53,14 +53,14 @@ struct ContentView: View {
     // Shared interactive spring for movement/resizing to avoid conflicting animations
     private let animationSpring = Animation.interactiveSpring(response: 0.38, dampingFraction: 0.8, blendDuration: 0)
 
-    /// The launcher scrolls a list of its own, so the two-finger swipe up belongs to that list
+    /// These tabs scroll lists of their own, so the two-finger swipe up belongs to the list
     /// while it is on screen.
     ///
     /// Read by the gesture's handler rather than by the modifier that installs it: a modifier that
     /// comes and goes with the tab gives the surface a new identity on every switch, and a surface
     /// with a new identity does not animate its size — it only fades.
     private var swipeUpBelongsToTheList: Bool {
-        coordinator.currentView == .launcher || coordinator.currentView == .inbox
+        coordinator.currentView.usesKeyboard || coordinator.currentView == .inbox
     }
 
     private var topCornerRadius: CGFloat {
@@ -244,7 +244,7 @@ struct ContentView: View {
                         if insets != EdgeInsets() { handleHover(false) }
                     }
                     .onTapGesture {
-                        openAtPointer()
+                        handleClosedTap()
                     }
                     .conditionalModifier(Defaults[.enableGestures]) { view in
                         view
@@ -265,7 +265,7 @@ struct ContentView: View {
                                 try? await Task.sleep(for: .milliseconds(100))
                                 guard !Task.isCancelled else { return }
                                 await MainActor.run {
-                                    if self.vm.notchState == .open && !self.isHovering && !self.vm.isBatteryPopoverActive && !SharingStateManager.shared.preventNotchClose {
+                                    if !self.coordinator.currentView.usesKeyboard && self.vm.notchState == .open && !self.isHovering && !self.vm.isBatteryPopoverActive && !SharingStateManager.shared.preventNotchClose {
                                         self.vm.close()
                                     }
                                 }
@@ -290,7 +290,7 @@ struct ContentView: View {
                                 try? await Task.sleep(for: .milliseconds(100))
                                 guard !Task.isCancelled else { return }
                                 await MainActor.run {
-                                    if !self.vm.isBatteryPopoverActive && !self.isHovering && self.vm.notchState == .open && !SharingStateManager.shared.preventNotchClose && !Defaults[.preventAutoClose] {
+                                    if !self.coordinator.currentView.usesKeyboard && !self.vm.isBatteryPopoverActive && !self.isHovering && self.vm.notchState == .open && !SharingStateManager.shared.preventNotchClose && !Defaults[.preventAutoClose] {
                                         self.vm.close()
                                     }
                                 }
@@ -491,6 +491,13 @@ struct ContentView: View {
                             ShelfView()
                         case .launcher:
                             LauncherView()
+                        case .chat:
+                            if !coordinator.screenLocked {
+                                HermesChatView(onClose: vm.close)
+                                    .modifier(KeyboardNotchTab(tab: .chat))
+                                    .onAppear { coordinator.showChat(on: vm) }
+                                    .onDisappear { coordinator.hideChat(on: vm) }
+                            }
                         case .performance:
                             PerformanceView()
                         case .inbox:
@@ -663,10 +670,29 @@ struct ContentView: View {
         }
     }
 
+    private func handleClosedTap() {
+        guard vm.notchState == .closed, !coordinator.currentView.usesKeyboard else { return }
+        if case let .banner(banner) = closedContent, channel.openHermes(banner) {
+            doOpen()
+        } else if case .residents(.agents, _) = closedContent {
+            let active = channel.agents.ordered.filter { $0.phase != .idle }
+            if active.count == 1, let only = active.first, only.agent == .hermes {
+                channel.jump(to: only)
+            } else {
+                coordinator.currentView = .inbox
+            }
+            doOpen()
+        } else {
+            openAtPointer()
+        }
+    }
+
     /// Opening the notch where the pointer is — hovering, clicking, swiping down. While the closed
     /// notch draws the music on the left and the agents on the right, the notch opens on whichever
     /// the pointer is over.
     private func openAtPointer() {
+        // A different screen may already be editing a draft in the shared tab.
+        guard !coordinator.currentView.usesKeyboard else { return }
         if case .residents(.music, .agents) = closedContent,
            let screen = getScreenFrame(vm.screenUUID) {
             coordinator.currentView = NSEvent.mouseLocation.x < screen.midX ? .home : .inbox
@@ -683,7 +709,7 @@ struct ContentView: View {
         case .open:
             // An opening that chose its own tab is not the user reaching for the banner, and does
             // not count as seeing it.
-            guard coordinator.currentView != .launcher, !vm.anyDropZoneTargeting else { return }
+            guard !coordinator.currentView.usesKeyboard, !vm.anyDropZoneTargeting else { return }
             // The banner the closed notch was drawing a moment ago — not merely the one whose turn
             // it is, which a HUD or the battery notice may have been covering.
             guard case let .banner(shown) = ClosedNotchArbiter.resolve(closedSituation),
@@ -735,9 +761,8 @@ struct ContentView: View {
                         self.isHovering = false
                     }
                     
-                    // The launcher is a keyboard surface: the pointer leaving it is not the user
-                    // finishing, so it closes on Escape or on losing focus instead.
-                    if self.vm.notchState == .open && !self.vm.isBatteryPopoverActive && !SharingStateManager.shared.preventNotchClose && !Defaults[.preventAutoClose] && self.coordinator.currentView != .launcher {
+                    // A keyboard tab closes on Escape or focus loss, even if the pointer leaves.
+                    if self.vm.notchState == .open && !self.vm.isBatteryPopoverActive && !SharingStateManager.shared.preventNotchClose && !Defaults[.preventAutoClose] && !self.coordinator.currentView.usesKeyboard {
                         self.vm.close()
                     }
                 }

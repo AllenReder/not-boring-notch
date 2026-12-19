@@ -182,9 +182,8 @@ class NotBoringNotchSkyLightWindow: NSPanel {
     
     private var observers: Set<AnyCancellable> = []
     
-    /// Only the launcher asks for the keyboard: it is the one surface with a field to type in.
     /// Answering yes for every state would let a click on the notch take the keyboard from the app
     /// the user is working in.
-    override var canBecomeKey: Bool { NotchViewCoordinator.shared.currentView == .launcher }
+    override var canBecomeKey: Bool { NotchViewCoordinator.shared.currentView.usesKeyboard }
     override var canBecomeMain: Bool { false }
 }

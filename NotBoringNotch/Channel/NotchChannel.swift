@@ -299,7 +299,7 @@ final class NotchChannel: ObservableObject {
     private func saveInbox() {
         guard Defaults[.notchChannelKeepsHistory],
               let directory = Self.directory,
-              let data = try? JSONEncoder().encode(inbox) else { return }
+              let data = try? JSONEncoder().encode(inbox.forPersistence) else { return }
         let url = directory.appendingPathComponent(Self.inboxFileName)
         inboxWriter.async {
             try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -409,13 +409,13 @@ final class NotchChannel: ObservableObject {
 
     /// Sessions are watched only while there are some.
     private func scheduleAgentSweep() {
-        guard agentSweepTask == nil, !agents.isEmpty else { return }
+        guard agentSweepTask == nil, agents.needsSweep else { return }
         agentSweepTask = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: Self.agentSweepInterval)
                 guard !Task.isCancelled, let self else { return }
                 await self.sweepAgents()
-                if self.agents.isEmpty {
+                if !self.agents.needsSweep {
                     self.agentSweepTask = nil
                     return
                 }
@@ -427,6 +427,40 @@ final class NotchChannel: ObservableObject {
     func jump(to session: AgentSession) {
         guard let target = session.jumpTarget else { return }
         perform(target)
+    }
+
+    // MARK: - In-process chats
+
+    func replaceHermesSessions(_ active: [AgentSession]) {
+        var updated = agents
+        updated.replaceHermesSessions(active)
+        guard updated != agents else { return }
+        withAnimation(.smooth(duration: 0.35)) { agents = updated }
+    }
+
+    /// Also check the banner queue. A pinned banner can outlive its row in a full Inbox.
+    func clearHermesAlerts(botID: String? = nil, requestID: String? = nil) {
+        let shown = inbox.items + banners.waiting + [banners.visible].compactMap { $0 }
+        let ids = Set(shown.compactMap { notification -> String? in
+            guard case let .hermes(_, bot) = notification.open else { return nil }
+            if let botID, botID != bot { return nil }
+            if let requestID, notification.id != HermesActivity.waitID(requestID) { return nil }
+            return notification.id
+        })
+        guard !ids.isEmpty else { return }
+        if let visible = banners.visible, ids.contains(visible.id) { resetClock() }
+        for id in ids {
+            banners.remove(id: id)
+            inbox.remove(id: id)
+        }
+    }
+
+    /// A direct click on the banner goes straight to Chat. Hovering still opens the Inbox.
+    func openHermes(_ notification: ChannelNotification) -> Bool {
+        guard case let .hermes(gatewayID, botID) = notification.open,
+              HermesActivityBridge.shared.open(gatewayID: gatewayID, botID: botID) else { return false }
+        remove(id: notification.id)
+        return true
     }
 
     // MARK: - The banner
@@ -556,6 +590,8 @@ final class NotchChannel: ObservableObject {
 
     private func perform(_ target: ChannelOpenTarget) {
         switch target {
+        case let .hermes(gatewayID, botID):
+            HermesActivityBridge.shared.open(gatewayID: gatewayID, botID: botID)
         case let .url(url):
             NSWorkspace.shared.open(url)
         case let .app(identifier):

@@ -3,9 +3,9 @@
 <plist version="1.0">
 <dict>
 	<key>CFBundleDisplayName</key>
-	<string>Not Boring Notch</string>
+	<string>Not Boring Notch Local</string>
 	<key>CFBundleName</key>
-	<string>Not Boring Notch</string>
+	<string>Not Boring Notch Local</string>
 	<key>NSAppTransportSecurity</key>
 	<dict>
 		<key>NSAllowsArbitraryLoads</key>

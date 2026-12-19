@@ -223,15 +223,13 @@ class NotchViewModel: NSObject, ObservableObject {
         MusicManager.shared.forceUpdate()
     }
 
-    /// The launcher's key: it opens the tab, and takes it away again if the tab is already there.
-    /// A notch open on another tab switches instead of closing, because the user asked for the
-    /// launcher rather than for a dismissal.
-    func toggleLauncher() {
-        if notchState == .open, coordinator.currentView == .launcher {
+    func toggleKeyboardTab(_ tab: NotchViews) {
+        guard tab.usesKeyboard, !coordinator.screenLocked else { return }
+        if notchState == .open, coordinator.currentView == tab {
             close()
             return
         }
-        coordinator.currentView = .launcher
+        coordinator.currentView = tab
         open()
     }
 
@@ -255,9 +253,8 @@ class NotchViewModel: NSObject, ObservableObject {
         // Otherwise, if the user has not enabled openLastShelfByDefault, set the view to home
         if !ShelfStateViewModel.shared.isEmpty && Defaults[.openShelfByDefault] {
             coordinator.currentView = .shelf
-        } else if !coordinator.openLastTabByDefault || coordinator.currentView == .launcher {
-            // The launcher keeps nothing to come back to, and reopening onto it would take the
-            // keyboard from whatever the user is doing.
+        } else if !coordinator.openLastTabByDefault || coordinator.currentView.usesKeyboard {
+            // Hovering over the notch must never take focus from the active app.
             coordinator.currentView = .home
         }
     }

@@ -1,0 +1,167 @@
+import HermesKit
+import SwiftUI
+
+/// Keep the transcript readable even when several parallel tools need attention.
+struct HermesPendingView: View {
+    let chat: ChatThread
+    private let store = HermesChatStore.shared
+    @State private var expanded = false
+
+    private var count: Int { chat.approvals.count + chat.questions.count }
+
+    var body: some View {
+        if let message = chat.outbox.first {
+            HStack(spacing: 10) {
+                VStack(alignment: .leading, spacing: 3) {
+                    if let reason = message.failure {
+                        Text("Not sent · \(reason)").foregroundStyle(.orange).help(reason)
+                    } else {
+                        Text("Outbox (\(chat.outbox.count))").foregroundStyle(.secondary)
+                    }
+                    Text(verbatim: message.text).help(message.text)
+                }
+                .lineLimit(1)
+                Spacer(minLength: 0)
+                if chat.canChange(message) {
+                    Button("Edit") { chat.editUnsent(message) }
+                }
+                if chat.canRetry(message) {
+                    Button("Retry") { chat.retry(message) }
+                        .disabled(!chat.canSend || !store.model.link.isOnline)
+                }
+            }
+            .font(.caption)
+            .controlSize(.small)
+            .disabled(store.thread !== chat)
+        }
+        if let error = store.answerProblems[chat.contactID] {
+            HStack {
+                Text(error).lineLimit(2).help(error)
+                Spacer()
+                Button("Dismiss") { store.dismissProblem(in: chat) }
+            }
+            .font(.caption)
+            .foregroundStyle(.orange)
+        }
+        if count > 0 {
+            DisclosureGroup(isExpanded: $expanded) {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 10) {
+                        ForEach(chat.approvals) { prompt in
+                            approval(prompt)
+                            Divider()
+                        }
+                        ForEach(chat.questions) { prompt in
+                            HermesQuestions(prompt: prompt) { answers in
+                                store.answer(chat) { chat.answer(prompt, with: answers) }
+                            }
+                            Divider()
+                        }
+                    }
+                    .padding(.trailing, 6)
+                    .disabled(!chat.canSend || !store.model.link.isOnline)
+                }
+                .frame(height: 135)
+            } label: {
+                Button { expanded.toggle() } label: {
+                    Label("Waiting for you (\(count))", systemImage: "hand.raised.fill")
+                        .fontWeight(.medium)
+                        .foregroundStyle(.orange)
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(8)
+            .background(.orange.opacity(0.09), in: RoundedRectangle(cornerRadius: 10))
+        }
+        if !chat.secrets.isEmpty || !chat.vaultPrompts.isEmpty || chat.connection != nil {
+            Text("Open Usual Bot to finish this secure request.")
+                .foregroundStyle(.orange)
+        }
+        if !chat.lostTurns.isEmpty {
+            Text("Delivery uncertain. Review the interrupted turn in Usual Bot before sending more.")
+                .foregroundStyle(.orange)
+        }
+    }
+
+    private func approval(_ prompt: ApprovalPrompt) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            switch prompt.kind {
+            case .command: Text("Run this command?")
+            case .folder(let writing):
+                if writing { Text("Allow reading and writing this folder?") }
+                else { Text("Allow reading this folder?") }
+            case .site: Text("Allow access to this site?")
+            }
+            Text(verbatim: prompt.command)
+                .font(.system(.body, design: .monospaced))
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+            if !prompt.description.isEmpty {
+                Text(prompt.description).foregroundStyle(.secondary)
+            }
+            HStack {
+                Button("Deny", role: .destructive) {
+                    store.answer(chat) { chat.answer(prompt, with: .deny) }
+                }
+                if prompt.choices.contains(.once), !prompt.command.isEmpty {
+                    Button("Allow once") {
+                        store.answer(chat) { chat.answer(prompt, with: .once) }
+                    }
+                } else {
+                    Text("Open Usual Bot for more options.").font(.caption)
+                }
+            }
+        }
+        .controlSize(.small)
+    }
+}
+
+private struct HermesQuestions: View {
+    let prompt: ClarifyPrompt
+    let submit: ([String: [String]]) -> Void
+    @State private var picked: [String: [String]] = [:]
+    @State private var typed: [String: String] = [:]
+
+    private var answers: [String: [String]] {
+        var answers = picked
+        for question in prompt.questions {
+            let custom = typed[question.id, default: ""].trimmingCharacters(in: .whitespacesAndNewlines)
+            if !custom.isEmpty {
+                if question.allowsMultiple { answers[question.id, default: []].append(custom) }
+                else { answers[question.id] = [custom] }
+            }
+        }
+        return answers
+    }
+
+    var body: some View {
+        ForEach(prompt.questions) { question in
+            Text(question.text).fontWeight(.medium)
+            ForEach(Array(question.choices.enumerated()), id: \.offset) { _, choice in
+                let selected = picked[question.id, default: []].contains(choice)
+                Button {
+                    if selected {
+                        picked[question.id]?.removeAll { $0 == choice }
+                    } else if question.allowsMultiple {
+                        picked[question.id, default: []].append(choice)
+                    } else {
+                        typed[question.id] = nil
+                        picked[question.id] = [choice]
+                    }
+                } label: {
+                    Label(choice, systemImage: selected ? "checkmark.circle.fill" : "circle")
+                }
+                .buttonStyle(.plain)
+            }
+            TextField("Your answer", text: Binding(
+                get: { typed[question.id, default: ""] },
+                set: { answer in
+                    typed[question.id] = answer
+                    if !question.allowsMultiple, !answer.isEmpty { picked[question.id] = nil }
+                }
+            ))
+        }
+        Button("Send answers") { submit(answers) }
+            .disabled(!prompt.questions.allSatisfy { answers[$0.id]?.isEmpty == false })
+    }
+}

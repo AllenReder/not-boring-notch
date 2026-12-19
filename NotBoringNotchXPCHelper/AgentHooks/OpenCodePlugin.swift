@@ -30,7 +30,7 @@ import Foundation
 
 enum OpenCodePlugin {
     static let file = AgentPluginFile(
-        path: ".config/opencode/plugins/not-boring-notch.js", label: "OpenCode plugin",
+        path: ".config/opencode/plugins/not-boring-notch-local.js", label: "OpenCode plugin",
         versionMarker: versionMarker, version: version, source: source)
 
     /// Bump whenever `source` changes, so an installed copy can be told apart from this one.
@@ -52,7 +52,7 @@ enum OpenCodePlugin {
     import { join } from "node:path";
 
     const discovery = join(homedir(),
-      "Library/Containers/com.allenreder.notboringnotch/Data/Library/Application Support/NotBoringNotch/notch-channel.json");
+      "Library/Containers/com.allenreder.notboringnotch.local/Data/Library/Application Support/NotBoringNotch/notch-channel.json");
     const t3Rule = /^t3-code-(.+)_\*$/;
     const events = [
       "session.created", "session.deleted", "session.text.ended",
@@ -116,7 +116,7 @@ enum OpenCodePlugin {
     }
 
     export default {
-      id: "not-boring-notch",
+      id: "not-boring-notch-local",
       async setup(ctx) {
         const directory = ctx.location.directory;
         const controller = new AbortController();

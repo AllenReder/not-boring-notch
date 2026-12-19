@@ -7,11 +7,7 @@ import AppKit
 import Defaults
 import SwiftUI
 
-/// The launcher tab: search the installed apps, open one with Return.
-///
-/// This is the one surface in the notch that asks for the keyboard, so opening it takes focus and
-/// closing it hands focus back. The tab is never the one the notch reopens on — reopening onto it
-/// would take the keyboard from whatever the user was doing.
+/// Search apps, or start with @ to compose a draft for a Hermes Bot.
 struct LauncherView: View {
     @EnvironmentObject var vm: NotchViewModel
     @ObservedObject private var coordinator = NotchViewCoordinator.shared
@@ -24,7 +20,6 @@ struct LauncherView: View {
     @State private var selection = 0
     /// The row the last command asked the list to bring into view, cleared once it has.
     @State private var scrollTarget: String?
-    @State private var window: NSWindow?
     /// Set when Return opened an app: that app takes focus, so nothing here gives it back.
     @State private var isLaunching = false
     @FocusState private var isSearching: Bool
@@ -34,21 +29,45 @@ struct LauncherView: View {
 
     private var metrics: LauncherMetrics { LauncherMetrics(rowHeight: rowHeight) }
 
-    var body: some View {
-        content(
-            LauncherList(apps: model.apps, recents: recentApps, query: query, metrics: metrics))
+    private enum Results {
+        case apps(LauncherList)
+        case bots(HermesLauncher)
+
+        var ids: [String] {
+            switch self {
+            case .apps(let list): list.rows.map(\.id)
+            case .bots(let search): search.matches.map(\.id)
+            }
+        }
     }
 
-    private func content(_ list: LauncherList) -> some View {
+    private var results: Results {
+        if query.hasPrefix("@") {
+            let bots = HermesChatStore.shared.bots.map {
+                HermesLauncher.Bot(id: $0.id, name: $0.name, profile: $0.details?.profile ?? $0.id)
+            }
+            if let search = HermesLauncher(query: query, bots: bots) { return .bots(search) }
+        }
+        return .apps(LauncherList(apps: model.apps, recents: recentApps, query: query, metrics: metrics))
+    }
+
+    private func height(for results: Results) -> CGFloat {
+        switch results {
+        case .apps(let list): list.neededHeight
+        case .bots(let search):
+            metrics.field + 2 * metrics.spacing + CGFloat(max(1, search.matches.count)) * metrics.row
+        }
+    }
+
+    var body: some View {
+        let results = results
         VStack(spacing: metrics.spacing) {
-            searchField(list)
-            rows(list)
+            searchField(results)
+            rows(results)
         }
         .padding(.horizontal, 6)
         .onAppear { model.refresh() }
-        .onDisappear {
-            if !isLaunching { NSApp.deactivate() }
-        }
+        .modifier(KeyboardNotchTab(tab: .launcher, isLaunching: isLaunching) { isSearching = true })
         // A new query is a new list: it starts at the top, on its first row.
         .onChange(of: query) { _, _ in
             selection = 0
@@ -56,51 +75,26 @@ struct LauncherView: View {
         }
         // The surface follows what is on it: a search with two matches has no reason to be the
         // height of a list it is not showing. The window was sized for the maximum already.
-        .onChange(of: list.neededHeight, initial: true) { _, height in
-            coordinator.contentHeight = height
+        .onChange(of: height(for: results), initial: true) { _, height in
+            if coordinator.currentView == .launcher { coordinator.contentHeight = height }
         }
-        .onExitCommand { vm.close() }
-        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) {
-            notification in
-            // Losing key means the user clicked away. Switching tabs hands key back here too, and
-            // the pointer still being over the notch is what tells the two apart.
-            guard let resigning = notification.object as? NSWindow, resigning === window,
-                !vm.isMouseHovering()
-            else { return }
-            vm.close()
-        }
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) {
-            _ in
-            // The app losing activation is the same fact as the window losing key, and it arrives
-            // even when the window never became key. Only the pointer tells it apart from the
-            // launcher switching tabs, which deactivates the app with the pointer still there.
-            guard !vm.isMouseHovering() else { return }
-            vm.close()
-        }
-        .background(WindowReader { readerWindow in
-            window = readerWindow
-            // A key window in an inactive app receives nothing, so typing needs both.
-            NSApp.activate()
-            readerWindow?.makeKey()
-            isSearching = true
-        })
     }
 
     // MARK: - Field
 
-    private func searchField(_ list: LauncherList) -> some View {
+    private func searchField(_ results: Results) -> some View {
         HStack(spacing: 8) {
             Image(systemName: "magnifyingglass")
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(.gray)
-            TextField("Search apps", text: $query)
+            TextField("Search apps or type @ for a bot", text: $query)
                 .textFieldStyle(.plain)
                 .font(.system(size: 15))
                 .foregroundStyle(.white)
                 .focused($isSearching)
-                .onSubmit { open(list.selected(selection)?.app) }
-                .onKeyPress(.upArrow) { move(by: -1, in: list) }
-                .onKeyPress(.downArrow) { move(by: 1, in: list) }
+                .onSubmit { openSelection(in: results) }
+                .onKeyPress(.upArrow) { move(by: -1, in: results) }
+                .onKeyPress(.downArrow) { move(by: 1, in: results) }
         }
         .padding(.horizontal, 10)
         .frame(height: metrics.field)
@@ -118,32 +112,14 @@ struct LauncherView: View {
         Array(recents.bundleIDs.compactMap(model.app(withBundleID:)).prefix(recentsLimit))
     }
 
-    private func rows(_ list: LauncherList) -> some View {
-        let selectedID = list.selected(selection)?.id
-        return ScrollViewReader { proxy in
+    private func rows(_ results: Results) -> some View {
+        ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
                     Color.clear.frame(height: 0).id(Self.topAnchor)
-                    if !list.recentRows.isEmpty {
-                        header("Recent")
-                        ForEach(list.recentRows) { appRow($0, selected: $0.id == selectedID) }
-                        if !list.otherRows.isEmpty { separator }
-                    }
-                    ForEach(list.otherRows) { appRow($0, selected: $0.id == selectedID) }
-                    if list.isEmpty {
-                        // Two literals rather than one ternary: `Text` only localizes what it can
-                        // see as a literal, and a String built in code is drawn verbatim.
-                        Group {
-                            if list.typed.isEmpty {
-                                Text("No apps found")
-                            } else {
-                                Text("No app matches “\(list.typed)”")
-                            }
-                        }
-                        .font(.system(size: 12))
-                        .foregroundStyle(.gray)
-                        .frame(height: metrics.row, alignment: .bottomLeading)
-                        .padding(.horizontal, 8)
+                    switch results {
+                    case .apps(let list): appRows(list)
+                    case .bots(let search): botRows(search)
                     }
                 }
                 .padding(.bottom, metrics.spacing)
@@ -155,6 +131,74 @@ struct LauncherView: View {
                 withAnimation(.smooth) { proxy.scrollTo(target, anchor: .center) }
                 scrollTarget = nil
             }
+        }
+    }
+
+    @ViewBuilder
+    private func appRows(_ list: LauncherList) -> some View {
+        let selectedID = list.selected(selection)?.id
+        if !list.recentRows.isEmpty {
+            header("Recent")
+            ForEach(list.recentRows) { appRow($0, selected: $0.id == selectedID) }
+            if !list.otherRows.isEmpty { separator }
+        }
+        ForEach(list.otherRows) { appRow($0, selected: $0.id == selectedID) }
+        if list.isEmpty {
+            // Two literals rather than one ternary: `Text` only localizes what it can
+            // see as a literal, and a String built in code is drawn verbatim.
+            Group {
+                if list.typed.isEmpty {
+                    Text("No apps found")
+                } else {
+                    Text("No app matches “\(list.typed)”")
+                }
+            }
+            .font(.system(size: 12))
+            .foregroundStyle(.gray)
+            .frame(height: metrics.row, alignment: .bottomLeading)
+            .padding(.horizontal, 8)
+        }
+    }
+
+    @ViewBuilder
+    private func botRows(_ search: HermesLauncher) -> some View {
+        if search.matches.isEmpty {
+            Group {
+                if HermesChatStore.shared.gatewayID == nil {
+                    Button("Sign in to Hermes…") {
+                        vm.close()
+                        SettingsWindowController.shared.showHermesSettings()
+                    }.buttonStyle(.plain)
+                } else {
+                    Text("No matching bots")
+                }
+            }
+            .foregroundStyle(.secondary)
+            .frame(height: metrics.row)
+            .padding(.horizontal, 8)
+        }
+        ForEach(Array(search.matches.enumerated()), id: \.element.id) { index, bot in
+            HStack(spacing: 9) {
+                Image(systemName: "bubble.left.fill").foregroundStyle(.cyan)
+                    .frame(width: metrics.icon)
+                Text(bot.name).fontWeight(.medium)
+                Text(verbatim: "@" + bot.profile).foregroundStyle(.secondary)
+                Spacer()
+                if index == selection {
+                    Text("Open draft").foregroundStyle(.secondary)
+                    Image(systemName: "return")
+                }
+            }
+            .font(.system(size: metrics.name))
+            .lineLimit(1)
+            .padding(.horizontal, 8)
+            .frame(height: metrics.row)
+            .background(RoundedRectangle(cornerRadius: metrics.corner)
+                .fill(index == selection ? .white.opacity(0.16) : .clear))
+            .contentShape(Rectangle())
+            .onHover { if $0 { selection = index } }
+            .onTapGesture { compose(to: bot, draft: search.draft) }
+            .id(bot.id)
         }
     }
 
@@ -206,12 +250,29 @@ struct LauncherView: View {
 
     // MARK: - Actions
 
-    private func move(by delta: Int, in list: LauncherList) -> KeyPress.Result {
-        guard let current = list.selected(selection) else { return .handled }
-        let next = min(max(current.index + delta, 0), list.rows.count - 1)
-        selection = next
-        scrollTarget = list.rows[next].id
+    private func move(by delta: Int, in results: Results) -> KeyPress.Result {
+        let ids = results.ids
+        guard !ids.isEmpty else { return .handled }
+        selection = min(max(selection + delta, 0), ids.count - 1)
+        scrollTarget = ids[selection]
         return .handled
+    }
+
+    private func openSelection(in results: Results) {
+        switch results {
+        case .apps(let list):
+            open(list.selected(selection)?.app)
+        case .bots(let search):
+            guard search.matches.indices.contains(selection) else { return }
+            compose(to: search.matches[selection], draft: search.draft)
+        }
+    }
+
+    private func compose(to bot: HermesLauncher.Bot, draft: String) {
+        let store = HermesChatStore.shared
+        guard !coordinator.screenLocked, store.bots.contains(where: { $0.id == bot.id }) else { return }
+        store.select(bot.id, prefill: draft)
+        coordinator.currentView = .chat
     }
 
     /// Launches, and leaves focus to the app that opens: this surface is done.
@@ -263,35 +324,6 @@ final class LauncherModel: ObservableObject {
         let icon = NSWorkspace.shared.icon(forFile: app.url.path)
         icons[app.id] = icon
         return icon
-    }
-}
-
-// MARK: - Window
-
-/// Hands over the window the launcher landed in, once it is in the hierarchy.
-private struct WindowReader: NSViewRepresentable {
-    let onWindow: (NSWindow?) -> Void
-
-    func makeNSView(context: Context) -> NSView { Reader(onWindow: onWindow) }
-
-    func updateNSView(_ nsView: NSView, context: Context) {}
-
-    private final class Reader: NSView {
-        private let onWindow: (NSWindow?) -> Void
-
-        init(onWindow: @escaping (NSWindow?) -> Void) {
-            self.onWindow = onWindow
-            super.init(frame: .zero)
-        }
-
-        @available(*, unavailable)
-        required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-
-        override func viewDidMoveToWindow() {
-            super.viewDidMoveToWindow()
-            guard let window else { return }
-            onWindow(window)
-        }
     }
 }
 

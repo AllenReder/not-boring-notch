@@ -30,9 +30,10 @@ struct TabSelectionView: View {
             result.append(TabModel(id: .shelf, label: "Shelf", icon: "tray.fill"))
         }
 
-        result.append(
-            TabModel(id: .launcher, label: "Launch", icon: "magnifyingglass")
-        )
+        if !coordinator.screenLocked {
+            result.append(TabModel(id: .launcher, label: "Launch", icon: "magnifyingglass"))
+            result.append(TabModel(id: .chat, label: "Chat", icon: "bubble.left.and.text.bubble.right.fill"))
+        }
 
         if performanceTabEnabled {
             result.append(
@@ -60,6 +61,8 @@ struct TabSelectionView: View {
                     }
                 }
                 .frame(height: 26)
+                .accessibilityLabel(Text(LocalizedStringKey(tab.label)))
+                .help(Text(LocalizedStringKey(tab.label)))
                 .foregroundStyle(tab.id == coordinator.currentView ? .white : .gray)
                 .background {
                     if tab.id == coordinator.currentView {

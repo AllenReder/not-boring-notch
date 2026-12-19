@@ -1,0 +1,136 @@
+import Foundation
+@testable import HermesKit
+
+/// A single canonical Bot Chat, using HermesKit's in-memory transports. No live endpoint or Keychain.
+@MainActor
+private final class EchoGateway {
+    private var sockets: [FakeSocket] = []
+    private var history: [JSONValue] = []
+    private var tasks: [Task<Void, Never>] = []
+    private var sequence = 0
+    private let session: JSONValue = "local-test-chat"
+
+    func stop() {
+        tasks.forEach { $0.cancel() }
+        sockets.forEach { $0.close() }
+    }
+
+    func client() async throws -> HermesChatStore {
+        let socket = FakeSocket()
+        sockets.append(socket)
+        let channel = JSONRPCChannel(socket: socket, heartbeatInterval: .noProbe, probeAfter: .noProbe)
+        let model = AppModel(
+            tokenStore: MemoryTokenStore(), http: ScriptedHTTP { _ in (404, "{}") },
+            defaults: UserDefaults(suiteName: UUID().uuidString)!,
+            cache: OfflineCache(directory: .temporaryDirectory.appending(path: UUID().uuidString)),
+            makeSocket: { _ in socket })
+        await channel.start()
+        socket.deliver(#"{"jsonrpc":"2.0","method":"event","params":{"type":"gateway.ready","payload":{"session_authority":true}}}"#)
+        model.link = .online(try await channel.waitUntilReady().dialect)
+        model.channel = channel
+        model.session = .signedIn(testGateway)
+        model.contacts = [Contact(id: "scout", name: "Scout", chatID: session.stringValue)]
+        tasks.append(Task { for await event in channel.events { model.route(event) } })
+        tasks.append(Task {
+            var seen = 0
+            while !Task.isCancelled {
+                let frames = socket.sent
+                for frame in frames.dropFirst(seen) { respond(to: frame, on: socket) }
+                seen = frames.count
+                try? await Task.sleep(for: .milliseconds(5))
+            }
+        })
+        let store = HermesChatStore(model: model)
+        store.setVisible(true)
+        return store
+    }
+
+    private func respond(to frame: JSONValue, on socket: FakeSocket) {
+        guard let method = frame["method"]?.stringValue else { return }
+        func reply(_ result: JSONValue) {
+            deliver(["jsonrpc": "2.0", "id": frame["id"] ?? .null, "result": result], to: socket)
+        }
+        switch method {
+        case "session.resume":
+            precondition(frame["params"]?["session_id"] == session)
+            reply(["session_id": session, "running": false, "subscription_id": "sub",
+                   "execution_generation": 1, "revision": 1, "replay_epoch": "test",
+                   "last_sequence": .number(Double(sequence)), "display_messages": .array(history)])
+        case "session.history":
+            reply(["messages": .array(history), "display_messages": .array(history)])
+        case "prompt.submit":
+            precondition(frame["params"]?["session_id"] == session)
+            precondition(frame["params"]?["profile"] == "scout")
+            let question = frame["params"]?["text"] ?? .null
+            let answer = JSONValue.string("Echo: " + (question.stringValue ?? ""))
+            let id = frame["params"]?["submission_id"] ?? .null
+            reply(["admission_id": id, "status": "queued"])
+            broadcast("message.start", [:])
+            broadcast("session.info", ["pending": [["status": "started", "input_id": id, "text": question]]])
+            broadcast("message.delta", ["text": answer])
+            history += [["role": "user", "text": question], ["role": "assistant", "text": answer]]
+            broadcast("message.complete", ["text": answer, "content": answer, "status": "complete"])
+        default:
+            reply([:])
+        }
+    }
+
+    private func broadcast(_ type: String, _ payload: JSONValue) {
+        sequence += 1
+        let params: JSONValue = ["type": .string(type), "session_id": session, "payload": payload,
+                                 "seq": .number(Double(sequence)), "replay_epoch": "test"]
+        for socket in sockets { deliver(["jsonrpc": "2.0", "method": "event", "params": params], to: socket) }
+    }
+
+    private func deliver(_ frame: JSONValue, to socket: FakeSocket) {
+        socket.deliver(String(decoding: try! JSONEncoder().encode(frame), as: UTF8.self))
+    }
+}
+
+@main @MainActor
+struct HermesConversationTests {
+    private static func wait(for condition: () -> Bool) async throws {
+        for _ in 0..<500 {
+            if condition() { return }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        precondition(condition(), "Timed out waiting for a chat update")
+    }
+
+    static func main() async throws {
+        let gateway = EchoGateway()
+        defer { gateway.stop() }
+        let first = try await gateway.client()
+        let second = try await gateway.client()
+        let a = first.thread!
+        let b = second.thread!
+        try await wait { a.canSend && b.canSend }
+        first.appendDraft("hello", to: "scout")
+        first.model.link = .offline("Simulated disconnect")
+        first.send(a)
+        precondition(a.sends == 0 && first.model.drafts["scout"] == "hello")
+        first.model.link = .online(.canonical)
+        first.refreshChat()
+        first.send(a)
+        first.setVisible(false)
+        precondition(first.model.visibleContactID == nil)
+        try await wait { !a.state.isRunning && !b.state.isRunning && b.state.items.count >= 2 }
+        first.setVisible(true)
+        precondition(first.thread === a)
+        first.appendDraft("draft", to: "scout")
+        first.send(b)
+        precondition(first.model.drafts["scout"] == "draft")
+        second.appendDraft("你好", to: "scout")
+        second.send(b)
+        try await wait { !a.state.isRunning && !b.state.isRunning && a.state.items.count >= 4 }
+        precondition(first.model.drafts["scout"] == "draft")
+        let fresh = try await gateway.client()
+        let c = fresh.thread!
+        try await wait { c.canSend }
+        for chat in [a, b, c] {
+            precondition(chat.state.items.map(\.content) == [.user("hello"), .assistant("Echo: hello"),
+                                                       .user("你好"), .assistant("Echo: 你好")])
+        }
+        print("Two clients exchanged turns and a fresh one recovered both in order.")
+    }
+}

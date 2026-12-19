@@ -35,12 +35,13 @@ extension AgentSummary {
 private let agentAttentionColor = Color.orange
 
 extension AgentKind {
-    var markAsset: String {
+    var mark: Image {
         switch self {
-        case .claudeCode: return "AgentClaudeCode"
-        case .codex: return "AgentCodex"
-        case .pi: return "AgentPi"
-        case .opencode: return "AgentOpenCode"
+        case .claudeCode: return Image("AgentClaudeCode")
+        case .codex: return Image("AgentCodex")
+        case .pi: return Image("AgentPi")
+        case .opencode: return Image("AgentOpenCode")
+        case .hermes: return Image(systemName: "bubble.left.and.text.bubble.right.fill")
         }
     }
 
@@ -51,6 +52,7 @@ extension AgentKind {
         case .codex: return .primary
         case .pi: return nil
         case .opencode: return .primary
+        case .hermes: return .mint
         }
     }
 }
@@ -70,7 +72,7 @@ struct AgentMark: View {
     let kind: AgentKind
 
     var body: some View {
-        Image(kind.markAsset)
+        kind.mark
             .renderingMode(kind.markTint == nil ? .original : .template)
             .resizable()
             .aspectRatio(contentMode: .fit)

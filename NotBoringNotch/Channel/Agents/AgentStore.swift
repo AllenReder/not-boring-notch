@@ -25,6 +25,14 @@ struct AgentStore: Equatable {
 
     var isEmpty: Bool { sessions.isEmpty }
 
+    /// Only hook sessions need the process sweep. Hermes reports its full state on every change.
+    var needsSweep: Bool { sessions.values.contains { $0.agent != .hermes } }
+
+    mutating func replaceHermesSessions(_ active: [AgentSession]) {
+        sessions = sessions.filter { $0.value.agent != .hermes }
+        for session in active { sessions[session.key] = session }
+    }
+
     /// Applies what a hook said, and returns what the rest of the app should do about it.
     @discardableResult
     mutating func apply(_ envelope: AgentEnvelope, now: Date) -> [AgentEffect] {
@@ -73,6 +81,7 @@ struct AgentStore: Equatable {
         let asked = Set(asked)
 
         for (key, var session) in sessions {
+            guard session.agent != .hermes else { continue }
             let isAlive = Self.confirmAlive(&session, asked: asked, in: alive)
             if isAlive == false {
                 sessions[key] = nil

@@ -94,7 +94,7 @@ struct InboxView: View {
                         ForEach(channel.agents.ordered, id: \.key.raw) { session in
                             AgentRow(session: session, holdsMark: markHolders.contains(session.key)) {
                                 channel.jump(to: session)
-                                if session.jumpTarget != nil { vm.close() }
+                                if session.jumpTarget?.isHermes == false { vm.close() }
                             }
                             .id("agent-row:" + session.key.raw)
                             .transition(.opacity.combined(with: .move(edge: .top)))
@@ -145,7 +145,7 @@ struct InboxView: View {
     private func click(_ notification: ChannelNotification) {
         if notification.clickTarget != nil {
             channel.open(notification)
-            vm.close()
+            if notification.open?.isHermes != true { vm.close() }
         } else {
             withAnimation(.smooth(duration: 0.25)) {
                 if expanded.contains(notification.id) {

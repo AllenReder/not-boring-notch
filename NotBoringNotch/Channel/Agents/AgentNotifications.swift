@@ -15,6 +15,8 @@ extension AgentSession {
     /// Where a click on the session goes: its T3 thread, or the app that holds it.
     var jumpTarget: ChannelOpenTarget? {
         switch host {
+        case let .hermes(gatewayID):
+            return .hermes(gatewayID: gatewayID, botID: sessionID)
         case let .t3Code(threadID, environmentID):
             // Without the environment the thread cannot be named, so the app has to do.
             guard let environmentID, let url = Self.t3CodeURL(environmentID: environmentID, threadID: threadID) else {

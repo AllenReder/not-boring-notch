@@ -25,16 +25,16 @@ jobs:
         platform:
           - macOS
         xcode:
-          - ^16
+          - ^27
         scheme:
           - NotBoringNotch
-    # macos-latest now resolves to macos-26, which does not ship Xcode 16.
-    # Keep this legacy main-branch build on an image with the requested toolchain.
-    runs-on: macos-15
+    runs-on: macos-26
     steps:
     - name: Code Checkout
       # TODO: pin to immutable SHA
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+    - name: Prepare the pinned HermesKit package
+      run: ./scripts/prepare-hermeskit.sh
     - name: Run tests
       run: ./scripts/run-tests.sh
     # Two promises this repository had no way to enforce: the version settings RELEASING.md

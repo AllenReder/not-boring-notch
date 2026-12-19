@@ -16,7 +16,7 @@ struct TabButton: View {
     var body: some View {
         Button(action: onClick) {
             Image(systemName: icon)
-                .padding(.horizontal, 15)
+                .frame(width: 36, height: 26)
                 .contentShape(Capsule())
         }
         .buttonStyle(PlainButtonStyle())

@@ -2,7 +2,7 @@
 //  AgentSession.swift
 //  NotBoringNotch
 //
-//  What the notch knows about one Claude Code, Codex, pi or OpenCode session: where it runs, what it is doing,
+//  What the notch knows about one agent session: where it runs, what it is doing,
 //  and since when. Plain values; the rules that change them live in `AgentReducer`.
 //
 //  The shape follows Lookout's `AgentSession` (MIT, LookoutCore/AgentSession.swift), narrowed to
@@ -16,6 +16,8 @@ enum AgentKind: String, Codable, CaseIterable {
     case codex
     case pi
     case opencode
+    /// Driven by the app's gateway connection, never by a hook.
+    case hermes
 
     var displayName: String {
         switch self {
@@ -23,6 +25,7 @@ enum AgentKind: String, Codable, CaseIterable {
         case .codex: return "Codex"
         case .pi: return "Pi"
         case .opencode: return "OpenCode"
+        case .hermes: return "Hermes"
         }
     }
 }
@@ -46,6 +49,7 @@ enum AgentHost: Equatable {
     /// A thread of T3 Code. `environmentID` is what `t3code://threads/<env>/<thread>` needs, and
     /// is absent when the script could not read it.
     case t3Code(threadID: String, environmentID: String?)
+    case hermes(gatewayID: String)
     /// Anything else: a terminal, an editor. `bundleID` is the app that holds it.
     case app(bundleID: String?, termProgram: String?, tmuxPane: String?)
 

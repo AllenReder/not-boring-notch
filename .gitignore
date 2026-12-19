@@ -22,6 +22,8 @@ Carthage/Build/
 # Swift Package Manager
 .swiftpm/
 .build/
+/Vendor/HermesKit/
+/Vendor/.hermeskit-*
 
 # Derived data
 DerivedData/

@@ -347,6 +347,13 @@ enum ChannelOpenTarget: Codable, Equatable, Hashable {
     case url(URL)
     /// An application, brought forward or launched, by bundle identifier.
     case app(String)
+    /// An in-process chat. No wire payload can set this.
+    case hermes(gatewayID: String, botID: String)
+
+    var isHermes: Bool {
+        if case .hermes = self { return true }
+        return false
+    }
 }
 
 struct ChannelAction: Codable, Equatable, Hashable {

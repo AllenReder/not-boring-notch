@@ -116,6 +116,10 @@ curl -X POST http://127.0.0.1:45999/v2/notifications \
 
 ---
 
+## 个人版与 Hermes 聊天
+
+`local` 分支的个人版使用 macOS 26 及以上版本。请先按[个人构建指南](docs/local-build.md)准备 HermesKit、构建和登录。用 `⌥Return` 继续上次的对话，或在启动器中用 `@Bot` 打开草稿。下方 Homebrew 和 DMG 安装的是公开版。
+
 ## 🚀 安装指南
 
 **系统要求：**

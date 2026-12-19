@@ -1,0 +1,64 @@
+# Not Boring Notch Local 个人构建
+
+个人版使用 macOS 26 或更高版本。以下命令在仓库根目录执行，验证环境为 Xcode 27.2。个人版安装在 `~/Applications/Not Boring Notch Local.app`，Bundle ID 为 `com.allenreder.notboringnotch.local`。公开版可以保留。切换版本前先退出另一个版本，以免争用刘海和全局快捷键。
+
+## 安装和回滚
+
+```bash
+./scripts/install-local.sh
+./scripts/install-local.sh --status
+open "$HOME/Applications/Not Boring Notch Local.app"
+```
+
+安装脚本从当前分支的 `HEAD` 导出源码，在临时目录准备依赖、构建 Release，保留沙盒权限并重新进行 ad-hoc 签名。未提交的改动留在工作区。安装包通过签名和 Bundle ID 检查后才会替换个人版。脚本保留一份上个版本，`--status` 显示两份应用的版本和提交。
+
+退出个人版后执行 `./scripts/install-local.sh --rollback` 交换两个版本。回滚仅替换应用文件，保留设置、凭据、聊天缓存和 Gateway 上的会话。
+
+## 连接和使用
+
+打开「设置 → Hermes」，输入与 Usual Bot 相同的 Gateway 地址，点击「在浏览器中登录」。个人版通过自己的浏览器授权访问该网关上已有的 Bot Chat。退出登录时仅清除个人版在该网关的本地数据。
+
+| 操作 | 行为 |
+| --- | --- |
+| `⌥Return` 或点聊天图标 | 打开上次的 Bot，显示最近的对话。快捷键可在 Hermes 设置中更改或清空 |
+| `Tab` / `⇧Tab` | 在消息输入框中切换 Bot，各自保留草稿 |
+| `Return` / `⇧Return` | 发送 / 换行。输入法组词时先确认候选 |
+| `Esc` | 收起刘海，保留草稿和正在执行的对话 |
+| `⌥Space` 后输入 `@research 整理今天的笔记` | 选中对应 Bot，按回车打开草稿，确认后再发送 |
+| 点击回复横幅或收件箱中的 Bot | 打开对应的聊天。多个 Bot 同时运行时，可在收件箱中选择 |
+
+常规命令可允许一次或拒绝，提问可选择或输入答案。密码、保险库和额外授权通过 Usual Bot 处理。回复提醒沿用「通知 → 刘海通道」开关。锁屏时隐藏聊天和提醒，Hermes 提醒不会写入收件箱历史文件。
+
+个人版的刘海通道默认监听 `127.0.0.1:46000`。Claude Code 与 Codex 的脚本位于 `~/.not-boring-notch-local/bin`，pi 和 OpenCode 的扩展文件名带有 `-local`。需要时在个人版的通知设置中分别开启。若两个版本同时启用同一个 Agent，Agent 会运行两份独立的 hook。Usual Bot 和启动器默认都使用 `⌥Space`，同时使用时请为其中一个改键。
+
+## 在开发分支试用
+
+首次用 Xcode 打开工程前，先运行 `./scripts/prepare-hermeskit.sh`。在 Xcode 的 Run 环境变量里设置 `NOTCH_HERMES_DEMO=1` 可用 Debug 构建体验模拟对话。也可从终端启动。
+
+```bash
+./scripts/prepare-hermeskit.sh
+xcodebuild -project NotBoringNotch.xcodeproj -scheme NotBoringNotch \
+  -configuration Debug -derivedDataPath build/DerivedData build
+NOTCH_HERMES_DEMO=1 "build/DerivedData/Build/Products/Debug/Not Boring Notch.app/Contents/MacOS/Not Boring Notch"
+```
+
+直接安装已构建的个人版可用 `--from-app`。以下命令将安装和版本查询限定在临时目录，未带提交标记的包显示为 `prebuilt`。
+
+```bash
+(
+  export NOTCH_INSTALL_DIR="$(mktemp -d)"
+  ./scripts/install-local.sh --from-app "build/DerivedData/Build/Products/Debug/Not Boring Notch.app"
+  ./scripts/install-local.sh --status
+)
+```
+
+## 本地验证
+
+- `bash Tests/LocalInstallTests.sh` 在临时目录用小型签名应用验证安装、状态、回滚和异常处理。
+- 按上文构建 Debug 后运行 `./scripts/test-hermes-demo.sh` 和 `./scripts/testing/hermes-conversation.sh`。两者均接受自定义的 DerivedData 路径作为第一个参数。后者用内存中的模拟网关和回声回复连接两个独立的 `HermesChatStore`，交替发送中英文消息、收起重开聊天，再用全新客户端核对历史和顺序。这个测试覆盖 HermesKit 的协议和会话处理。登录页、实际网络和真实模型需要单独联调。
+
+## HermesKit 来源与隔离
+
+`scripts/prepare-hermeskit.sh` 从 [Usual Bot 的固定提交](https://github.com/usual-labs/usual-bot/tree/e133e93cc49e04a7eb58d2a756bcbec9e84fb07e/Packages/HermesKit) 导出 `Packages/HermesKit` 及 Apache 2.0 许可证到 `Vendor/HermesKit`。该包的 Git 树与 Usual Bot 个人版 `4c0e042` 一致。脚本只修改生成的副本，给钥匙串服务、草稿目录、离线缓存、播放临时文件和 Demo 数据加独立名称。应用通过自己的浏览器授权登录 Hermes Gateway。
+
+已有包含固定提交的 Usual Bot 克隆时，可在上述命令前设置 `export USUAL_BOT_REPO="$HOME/code/usual-bot"`，直接从 Git 对象准备 HermesKit。其他 Swift 包首次解析仍可能需要网络。更新依赖或补丁后重新运行准备脚本。生成目录由脚本管理，本地调整请写进脚本中。

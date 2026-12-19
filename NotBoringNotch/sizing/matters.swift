@@ -38,7 +38,7 @@ extension NotchViews {
         switch self {
         case .home, .shelf, .performance:
             return openNotchSize
-        case .launcher:
+        case .launcher, .chat:
             return launcherNotchSize
         case .inbox:
             return inboxNotchSize

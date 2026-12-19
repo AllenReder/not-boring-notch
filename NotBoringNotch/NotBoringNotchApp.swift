@@ -18,7 +18,7 @@ struct NotBoringNotchApp: App {
     @Environment(\.openWindow) var openWindow
 
     var body: some Scene {
-        MenuBarExtra("Not Boring Notch", systemImage: "sparkle", isInserted: $showMenuBarIcon) {
+        MenuBarExtra("Not Boring Notch Local", systemImage: "sparkle", isInserted: $showMenuBarIcon) {
             Button("Settings") {
                 DispatchQueue.main.async {
                     SettingsWindowController.shared.showWindow()
@@ -50,7 +50,6 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     private var onboardingWindowController: NSWindowController?
     private var screenLockedObserver: Any?
     private var screenUnlockedObserver: Any?
-    private var isScreenLocked: Bool = false
     private var windowScreenDidChangeObserver: Any?
     private var dragDetectors: [String: DragDetector] = [:] // UUID -> DragDetector
 
@@ -74,6 +73,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             DistributedNotificationCenter.default().removeObserver(observer)
             screenUnlockedObserver = nil
         }
+        HermesChatStore.shared.save()
         MusicManager.shared.destroy()
         NotchChannel.shared.stop()
         cleanupDragDetectors()
@@ -83,7 +83,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
     @MainActor
     func onScreenLocked(_ notification: Notification) {
-        isScreenLocked = true
+        coordinator.screenLocked = true
+        closeKeyboardTabs()
         if !Defaults[.showOnLockScreen] {
             cleanupWindows()
         } else {
@@ -93,7 +94,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
     @MainActor
     func onScreenUnlocked(_ notification: Notification) {
-        isScreenLocked = false
+        coordinator.screenLocked = false
         if !Defaults[.showOnLockScreen] {
             adjustWindowPosition(changeAlpha: true)
         } else {
@@ -138,6 +139,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func cleanupWindows(shouldInvert: Bool = false) {
+        closeKeyboardTabs()
         let shouldCleanupMulti = shouldInvert ? !Defaults[.showOnAllDisplays] : Defaults[.showOnAllDisplays]
         
         if shouldCleanupMulti {
@@ -231,7 +233,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         let window = NotBoringNotchSkyLightWindow(contentRect: rect, styleMask: styleMask, backing: .buffered, defer: false)
         
         // Enable SkyLight only when screen is locked
-        if isScreenLocked {
+        if coordinator.screenLocked {
             window.enableSkyLight()
         } else {
             window.disableSkyLight()
@@ -387,7 +389,9 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                     self.closeNotchTask = Task { [weak viewModel] in
                         do {
                             try await Task.sleep(for: .seconds(3))
-                            viewModel?.close()
+                            if viewModel?.coordinator.currentView.usesKeyboard != true {
+                                viewModel?.close()
+                            }
                         } catch {}
                     }
                 case .open:
@@ -397,11 +401,10 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         KeyboardShortcuts.onKeyDown(for: .toggleLauncher) { [weak self] in
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                self.cancelPendingClose()
-                self.notchUnderPointer().toggleLauncher()
-            }
+            Task { @MainActor in self?.toggleKeyboardTab(.launcher) }
+        }
+        KeyboardShortcuts.onKeyDown(for: .toggleHermesChat) { [weak self] in
+            Task { @MainActor in self?.toggleKeyboardTab(.chat) }
         }
 
         // Positioning creates the window once a display is available, including after wake.
@@ -422,8 +425,12 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             await XPCHelperClient.shared.t3HasPendingRequests(lookup)
         }
         NotchChannel.shared.start()
+        HermesChatStore.shared.start()
+        HermesActivityBridge.shared.start()
 
-        AgentHooksController.shared.repairInstalledAgents()
+        if !HermesChatStore.shared.demo {
+            AgentHooksController.shared.repairInstalledAgents()
+        }
 
         if UserDefaults.standard.bool(forKey: "reopenLanguageSettings") {
             UserDefaults.standard.removeObject(forKey: "reopenLanguageSettings")
@@ -444,7 +451,27 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         previousScreens = NSScreen.screens
     }
 
-    /// A close the notch toggle scheduled for itself must not take the launcher away mid-search.
+    @MainActor
+    private func closeKeyboardTabs() {
+        guard coordinator.currentView.usesKeyboard else { return }
+        for model in [vm] + Array(viewModels.values) where model.notchState == .open {
+            model.close()
+        }
+        coordinator.currentView = .home
+    }
+
+    @MainActor
+    private func toggleKeyboardTab(_ tab: NotchViews) {
+        guard !coordinator.screenLocked else { return }
+        cancelPendingClose()
+        let target = notchUnderPointer()
+        for model in viewModels.values where model !== target && model.notchState == .open {
+            model.close()
+        }
+        target.toggleKeyboardTab(tab)
+    }
+
+    /// A scheduled close should not interrupt typing.
     @MainActor
     private func cancelPendingClose() {
         closeNotchTask?.cancel()
