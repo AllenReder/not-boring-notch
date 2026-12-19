@@ -5,6 +5,18 @@ import Foundation
 enum HermesMediaTests {
     static func main() {
         typealias Part = HermesMediaParts
+        let mixed: [Part] = [.text("Intro"), .image("photo.png"), .audio("one.m4a"),
+                             .audio("two.opus"), .file("notes.pdf"), .text("End")]
+        precondition(Part.bubbles(mixed) == [
+            [.text("Intro"), .image("photo.png")], [.audio("one.m4a")],
+            [.audio("two.opus")], [.file("notes.pdf"), .text("End")],
+        ])
+        precondition(Part.bubbles([]).isEmpty)
+        precondition(Part.bubbles([.audio("one.m4a")]) == [[.audio("one.m4a")]])
+        let reply = Part.reply("**Ready**\nMEDIA:note.m4a")
+        precondition(Part.bubbles(reply) == [[.text("**Ready**")], [.audio("note.m4a")]])
+        let code = "```text\nMEDIA:note.m4a\n```"
+        precondition(Part.bubbles(Part.reply(code)) == [[.text(code)]])
         precondition(Part.reply("Your chart\r\nMEDIA: `/tmp/with spaces.PNG`\r\nRead on") ==
             [.text("Your chart"), .image("/tmp/with spaces.PNG"), .text("Read on")])
         precondition(Part.reply("[[audio_as_voice]]\nMEDIA:/tmp/test.opus") == [.audio("/tmp/test.opus")])

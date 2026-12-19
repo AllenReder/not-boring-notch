@@ -71,13 +71,13 @@ struct HermesMediaFile: Hashable {
 }
 
 struct HermesMediaContent<Words: View>: View {
-    let text: String
+    let parts: [HermesMediaParts]
+    let transcripts: [String: String]
     let item: TranscriptItem
     let chat: ChatThread
     @ViewBuilder let words: (String) -> Words
 
     var body: some View {
-        let (parts, transcripts) = HermesMediaParts.split(text, item: item, chat: chat)
         if case .text(let plain) = parts.first, parts.count == 1 {
             words(plain)
         } else {

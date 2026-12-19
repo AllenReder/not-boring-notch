@@ -8,6 +8,24 @@ enum HermesMediaParts: Equatable {
     case audio(String)
     case file(String)
 
+    /// Group consecutive text, images and files. Each recording gets its
+    /// own bubble without changing the order of the original message.
+    static func bubbles(_ parts: [Self]) -> [[Self]] {
+        var groups: [[Self]] = []
+        var body: [Self] = []
+        for part in parts {
+            if case .audio = part {
+                if !body.isEmpty { groups.append(body) }
+                groups.append([part])
+                body = []
+            } else {
+                body.append(part)
+            }
+        }
+        if !body.isEmpty { groups.append(body) }
+        return groups
+    }
+
     static func attachment(_ path: String, image: Bool = false) -> Self {
         if image { return .image(path) }
         let ext = webURL(path)?.pathExtension ?? (path as NSString).pathExtension

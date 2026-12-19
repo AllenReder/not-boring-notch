@@ -62,6 +62,12 @@ struct HermesVoiceTests {
         precondition(split.text == "Listen" && split.transcript != nil)
         precondition(message.attachments.count == 2 && message.attachments[0].kind == .image)
         precondition(VoiceNote.isVoiceNote(message.attachments[1].name))
+        let media = HermesMediaParts.split(raw, item: chat.state.items.last!, chat: chat)
+        let voice = message.attachments[1].path
+        precondition(HermesMediaParts.bubbles(media.parts) == [
+            [.image(message.attachments[0].path)], [.audio(voice)], [.text("Listen")],
+        ])
+        precondition(media.transcripts[voice] == split.transcript)
         print("Passed: image conversion, preview, voice message, simulated transcription, draft and Bot isolation")
     }
 
@@ -114,9 +120,10 @@ struct HermesVoiceTests {
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 300, height: 200),
                               styleMask: .borderless, backing: .buffered, defer: false)
         window.alphaValue = 0
-        window.contentView = NSHostingView(rootView: HermesMediaContent(text: body, item: message, chat: chat) {
-            Text(verbatim: $0)
-        }.frame(width: 300, height: 200).environment(preview))
+        let media = HermesMediaParts.split(body, item: message, chat: chat)
+        let image = HermesMediaContent(parts: media.parts, transcripts: media.transcripts,
+                                      item: message, chat: chat) { Text(verbatim: $0) }
+        window.contentView = NSHostingView(rootView: image.frame(width: 300, height: 200).environment(preview))
         window.orderFrontRegardless()
         defer { preview.dismiss(); window.orderOut(nil) }
         func click(_ count: Int) {

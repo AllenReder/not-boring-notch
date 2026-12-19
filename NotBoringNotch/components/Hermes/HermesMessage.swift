@@ -45,25 +45,26 @@ struct HermesBubbleShape: Shape {
     }
 }
 
-/// A single copy of the content keeps scrolling tables, voice playback and
-/// interactive media in place as the available width changes.
-private struct HermesStampedContent: Layout {
-    let textSize: CGFloat
+/// The footer takes the actual width of the bubble. A short reply can have
+/// a wider footer without forcing whitespace into the bubble itself.
+private struct HermesBubbleColumn: Layout {
+    let outgoing: Bool
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        let body = subviews[0].sizeThatFits(ProposedViewSize(width: proposal.width, height: nil))
-        let stamp = subviews[1].sizeThatFits(.unspecified)
-        let combined = body.width + 8 + stamp.width
-        if body.height < textSize * 2, combined <= (proposal.width ?? .infinity) {
-            return CGSize(width: combined, height: max(body.height, stamp.height))
-        }
-        return CGSize(width: max(body.width, stamp.width), height: body.height + 2 + stamp.height)
+        let row = subviews[0].sizeThatFits(.init(width: proposal.width, height: nil))
+        guard subviews.count > 1 else { return row }
+        let footer = subviews[1].sizeThatFits(.init(width: row.width, height: nil))
+        return CGSize(width: max(row.width, footer.width), height: row.height + 1 + footer.height)
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        let body = subviews[0].sizeThatFits(ProposedViewSize(width: proposal.width, height: nil))
-        subviews[0].place(at: bounds.origin, proposal: ProposedViewSize(body))
-        subviews[1].place(at: CGPoint(x: bounds.maxX, y: bounds.maxY), anchor: .bottomTrailing, proposal: .unspecified)
+        let x = outgoing ? bounds.maxX : bounds.minX
+        subviews[0].place(at: CGPoint(x: x, y: bounds.minY), anchor: outgoing ? .topTrailing : .topLeading,
+                          proposal: .init(width: proposal.width, height: nil))
+        if subviews.count > 1 {
+            subviews[1].place(at: CGPoint(x: bounds.minX, y: bounds.maxY), anchor: .bottomLeading,
+                              proposal: .init(width: bounds.width, height: nil))
+        }
     }
 }
 
@@ -75,36 +76,42 @@ struct HermesBubble<Content: View>: View {
     var joinsNext = false
     var itemID: TranscriptItem.ID?
     var date: Date?
+    var copySource: String?
+    var reactions: String = ""
     @ViewBuilder let content: Content
 
     var body: some View {
         let appearance = HermesAppearance.shared
-        let darkInk = !outgoing && appearance.agentNeedsDarkText
-        let shape = HermesBubbleShape(outgoing: outgoing, joined: joined, joinsNext: joinsNext)
+        let avatarColumn = outgoing ? 0 : appearance.avatarSize + 4
+        let width = 528 * appearance.width / HermesChatLayout.defaultSize.width
         HStack(alignment: .bottom, spacing: 4) {
-            if outgoing {
-                Spacer(minLength: 86)
-            } else if let bot, !joinsNext {
-                HermesAvatar(bot: bot, size: appearance.avatarSize)
-            } else {
-                // The avatar belongs to the last bubble only. Reserve its column
-                // for earlier messages and when the sender is ambiguous.
-                Color.clear.frame(width: appearance.avatarSize, height: 1)
+            if outgoing { Spacer(minLength: 86) }
+            HermesBubbleColumn(outgoing: outgoing) {
+                // Align the avatar with the tail, not the timestamp.
+                HStack(alignment: .bottom, spacing: 4) {
+                    if !outgoing {
+                        if let bot, !joinsNext {
+                            HermesAvatar(bot: bot, size: appearance.avatarSize)
+                        } else {
+                            Color.clear.frame(width: appearance.avatarSize, height: 1)
+                        }
+                    }
+                    surface
+                }
+                if date != nil || copySource != nil || !reactions.isEmpty {
+                    HStack(spacing: 4) {
+                        if outgoing { Spacer(minLength: 0) }
+                        if let copySource { CopyMarkdownButton(source: copySource) }
+                        if !reactions.isEmpty { HermesReactions(symbols: reactions) }
+                        if !outgoing { Spacer(minLength: 0) }
+                        if let date { HermesMessageTime(date: date, itemID: outgoing ? itemID : nil) }
+                    }
+                    .padding(.leading, outgoing ? 0 : avatarColumn + HermesBubbleShape.tail + 5)
+                    .padding(.trailing, outgoing ? HermesBubbleShape.tail + 6 : 10)
+                    .frame(minHeight: 18)
+                }
             }
-            stampedContent
-                .font(.system(size: appearance.textSize))
-                .lineSpacing(2)
-                .foregroundStyle(darkInk ? Color.black : .white)
-                .environment(\.hermesDarkInk, darkInk)
-                .environment(\.colorScheme, darkInk ? .light : .dark)
-                .padding(.horizontal, 12)
-                .padding(outgoing ? .trailing : .leading, HermesBubbleShape.tail)
-                .padding(.vertical, 6)
-                .frame(minWidth: 46, minHeight: 35)
-                .hermesFlightTarget(id: outgoing ? itemID : nil, shape: shape,
-                                    color: outgoing ? appearance.color.fill : appearance.agentFill)
-                .frame(maxWidth: 528 * appearance.width / HermesChatLayout.defaultSize.width,
-                       alignment: outgoing ? .trailing : .leading)
+            .frame(maxWidth: width + avatarColumn, alignment: outgoing ? .trailing : .leading)
             if !outgoing { Spacer(minLength: 42) }
         }
         .frame(maxWidth: .infinity, alignment: outgoing ? .trailing : .leading)
@@ -112,18 +119,22 @@ struct HermesBubble<Content: View>: View {
         .padding(.top, joined ? 3 : 9)
     }
 
-    @ViewBuilder
-    private var stampedContent: some View {
-        if let date {
-            HermesStampedContent(textSize: HermesAppearance.shared.textSize) {
-                // A ViewBuilder can expand into multiple children. Give the layout
-                // one content slot regardless of the number of Markdown/media views.
-                VStack(alignment: .leading, spacing: 0) { content }
-                HermesMessageTime(date: date, outgoing: outgoing)
-            }
-        } else {
-            content
-        }
+    private var surface: some View {
+        let appearance = HermesAppearance.shared
+        let darkInk = !outgoing && appearance.agentNeedsDarkText
+        let shape = HermesBubbleShape(outgoing: outgoing, joined: joined, joinsNext: joinsNext)
+        return VStack(alignment: .leading, spacing: 0) { content }
+            .font(.system(size: appearance.textSize))
+            .lineSpacing(2)
+            .foregroundStyle(darkInk ? Color.black : .white)
+            .environment(\.hermesDarkInk, darkInk)
+            .environment(\.colorScheme, darkInk ? .light : .dark)
+            .padding(.horizontal, 12)
+            .padding(outgoing ? .trailing : .leading, HermesBubbleShape.tail)
+            .padding(.vertical, 10)
+            .frame(minWidth: 46, minHeight: 35)
+            .hermesFlightTarget(id: outgoing ? itemID : nil, shape: shape,
+                                color: outgoing ? appearance.color.fill : appearance.agentFill)
     }
 }
 
@@ -184,6 +195,16 @@ private struct CopyMarkdownButton: View {
     }
 }
 
+private struct HermesReactions: View {
+    let symbols: String
+
+    var body: some View {
+        Text(symbols)
+            .font(.system(size: 13)).padding(.horizontal, 7).padding(.vertical, 3)
+            .background(.regularMaterial, in: Capsule())
+    }
+}
+
 struct HermesMessage: View {
     let item: TranscriptItem
     let previous: TranscriptItem?
@@ -218,31 +239,10 @@ struct HermesMessage: View {
                     .padding(.top, previous == nil ? 0 : 12)
             }
             row
-            if isMine, !item.reactions.isEmpty {
-                reactions
-                    .frame(maxWidth: .infinity, alignment: .trailing)
-                    .padding(.trailing, 10).padding(.top, -4)
-            }
         }
     }
 
-    private var reactions: some View {
-        Text(item.reactions.map(\.emoji).joined(separator: " "))
-            .font(.system(size: 13)).padding(.horizontal, 7).padding(.vertical, 3)
-            .background(.regularMaterial, in: Capsule())
-    }
-
-    @ViewBuilder
-    private func replyFooter(_ text: String) -> some View {
-        if !text.isEmpty || !item.reactions.isEmpty {
-            HStack(spacing: 4) {
-                if !text.isEmpty { CopyMarkdownButton(source: text) }
-                if !item.reactions.isEmpty { reactions }
-            }
-            .padding(.leading, HermesAppearance.shared.avatarSize + 16)
-            .padding(.top, 2)
-        }
-    }
+    private var reactions: String { item.reactions.map(\.emoji).joined(separator: " ") }
 
     private var isMine: Bool {
         if case .user = item.content { return true }
@@ -275,12 +275,12 @@ struct HermesMessage: View {
         case .notice(let text), .viewNotice(let text, _):
             notice(text)
         case .output(let text):
-            HermesBubble(bot: bot, outgoing: false, date: item.date) {
+            HermesBubble(bot: bot, outgoing: false, date: item.date,
+                         copySource: text.isEmpty ? nil : text, reactions: reactions) {
                 Text(verbatim: text)
                     .font(.system(size: HermesAppearance.shared.textSize - 1, design: .monospaced))
                     .textSelection(.enabled)
             }
-            replyFooter(text)
         case .background(let title, let text), .result(let title, let text),
              .routine(let title, let text):
             message(text, title: title)
@@ -324,29 +324,38 @@ struct HermesMessage: View {
         }
         let heading = source == nil ? title : author?.name ?? title
         let joined = joins(previous, item)
-        HermesBubble(bot: author, outgoing: isMine, joined: joined, joinsNext: joins(item, next),
-                     itemID: item.id, date: item.date) {
-            VStack(alignment: .leading, spacing: 5) {
-                if !joined, let heading, !heading.isEmpty {
-                    let accent = author.map { HermesAvatar.tint(for: $0) } ?? Color.secondary
-                    Text(verbatim: heading).font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(HermesAppearance.shared.agentNeedsDarkText
-                            ? accent.mix(with: .black, by: 0.72) : accent.mix(with: .white, by: 0.28))
+        let media = HermesMediaParts.split(text, item: item, chat: chat)
+        let groups = HermesMediaParts.bubbles(media.parts)
+        ForEach(groups.indices, id: \.self) { index in
+            let first = index == 0
+            let last = index == groups.count - 1
+            HermesBubble(bot: author, outgoing: isMine, joined: !first || joined,
+                         joinsNext: !last || joins(item, next),
+                         itemID: first ? item.id : nil, date: last ? item.date : nil,
+                         copySource: last && !isMine && copyable && !text.isEmpty ? text : nil,
+                         reactions: last ? reactions : "") {
+                VStack(alignment: .leading, spacing: 5) {
+                    if first, !joined, let heading, !heading.isEmpty {
+                        let accent = author.map { HermesAvatar.tint(for: $0) } ?? Color.secondary
+                        Text(verbatim: heading).font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(HermesAppearance.shared.agentNeedsDarkText
+                                ? accent.mix(with: .black, by: 0.72) : accent.mix(with: .white, by: 0.28))
+                    }
+                    HermesMediaContent(parts: groups[index], transcripts: media.transcripts,
+                                       item: item, chat: chat) { words in
+                        HermesMarkdown(source: words, outgoing: isMine)
+                    }
                 }
-                HermesMediaContent(text: text, item: item, chat: chat) { words in
-                    HermesMarkdown(source: words, outgoing: isMine)
-                }
-            }
-            .contextMenu {
-                Button("Copy Markdown") { HermesMessageClipboard.copyMarkdown(text) }
-                Button("Copy to draft") {
-                    let store = HermesChatStore.shared
-                    if store.thread === chat {
-                        store.appendDraft(HermesMediaParts.cleanText(text, item: item, chat: chat), to: chat.contactID)
+                .contextMenu {
+                    Button("Copy Markdown") { HermesMessageClipboard.copyMarkdown(text) }
+                    Button("Copy to draft") {
+                        let store = HermesChatStore.shared
+                        if store.thread === chat {
+                            store.appendDraft(HermesMediaParts.cleanText(text, item: item, chat: chat), to: chat.contactID)
+                        }
                     }
                 }
             }
         }
-        if !isMine && copyable { replyFooter(text) }
     }
 }

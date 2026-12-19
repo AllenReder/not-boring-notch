@@ -52,7 +52,7 @@ Bot 改名时，个人版会核对之前的名称和会话。遇到旧名被复�
 
 ### 聊天界面
 
-聊天区沿用刘海底色。每条消息在气泡内显示时间。同一天、同一发送者、同一方向且相隔不到 10 分钟的普通消息连续排列，仅在组尾显示尾巴和发消息的 Bot 头像。点击左侧回形针添加图片时，刘海先收至顶部栏，再打开系统文件窗口。取消选择或图片读入草稿后，聊天恢复原高度。确认预览后，点发送才会上传图片。右侧麦克风可录制语音。输入文字后，发送键显示在输入框右端，可以点旁边的小麦克风录制带说明的语音。按钮和空输入框支持按压和拖动回弹，动效参考 [Telegram macOS 的玻璃交互](https://github.com/TelegramMessenger/telegram-macos/blob/46a3378ec05122a2adddd6ba32e0419f6c770a26/packages/LoomNative/Sources/LoomNative/Controls/GlassTouchEffect.swift#L23-L104)。开启系统「减弱动态效果」后关闭形变，拖选文字时保留原生选区。
+聊天区沿用刘海底色。每段语音独立显示为一个气泡，文字、图片和语音保持原有顺序。同一条消息共用一个时间，显示在最后一个气泡外的右下方。Agent 回复的复制按钮在同一行左侧，点击可复制整条回复的 Markdown。同一天、同一发送者、同一方向且相隔不到 10 分钟的普通消息连续排列，仅在组尾显示尾巴和发消息的 Bot 头像。点击左侧回形针添加图片时，刘海先收至顶部栏，再打开系统文件窗口。取消选择或图片读入草稿后，聊天恢复原高度。确认预览后，点发送才会上传图片。右侧麦克风可录制语音。输入文字后，发送键显示在输入框右端，可以点旁边的小麦克风录制带说明的语音。按钮和空输入框支持按压和拖动回弹，动效参考 [Telegram macOS 的玻璃交互](https://github.com/TelegramMessenger/telegram-macos/blob/46a3378ec05122a2adddd6ba32e0419f6c770a26/packages/LoomNative/Sources/LoomNative/Controls/GlassTouchEffect.swift#L23-L104)。开启系统「减弱动态效果」后关闭形变，拖选文字时保留原生选区。
 
 在对话底部发送文字时，输入框中的文字移入对应的消息气泡。动画时序参考 [Telegram macOS](https://github.com/TelegramMessenger/telegram-macos/blob/46a3378ec05122a2adddd6ba32e0419f6c770a26/packages/ChatUI/Sources/ChatUI/ChatTextSendFlight.swift#L9-L14)。手动滚动时、开启「减弱动态效果」或整条消息超出可见区域时跳过飞入动效。
 

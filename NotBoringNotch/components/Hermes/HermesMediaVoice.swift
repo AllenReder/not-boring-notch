@@ -57,7 +57,6 @@ struct HermesMediaVoice: View {
             }
         }
         .frame(width: 270, alignment: .leading)
-        .padding(.vertical, 3)
     }
 
     private func details(elapsed: TimeInterval) -> some View {
@@ -98,8 +97,9 @@ struct HermesMediaVoice: View {
             let stride = size.width / CGFloat(count)
             for (index, sample) in levels.enumerated() {
                 let height = max(3, size.height * sample)
-                let bar = CGRect(x: CGFloat(index) * stride, y: (size.height - height) / 2,
-                                 width: max(1, stride - 2), height: height)
+                let width = max(1, stride - 2)
+                let bar = CGRect(x: CGFloat(index) * stride + (stride - width) / 2, y: (size.height - height) / 2,
+                                 width: width, height: height)
                 let passed = Double(index) / Double(count) < progress
                 context.fill(Path(roundedRect: bar, cornerRadius: 2), with: .color(.primary.opacity(passed ? 1 : 0.55)))
             }

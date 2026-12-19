@@ -121,8 +121,8 @@ private enum DestinationKey: PreferenceKey {
     }
 }
 
-/// The animation reuses the final measured content, including Markdown and
-/// its timestamp, without applying the outer alignment frame or the row opacity.
+/// Only the measured message and its Markdown travel from the editor.
+/// The avatar, timestamp and controls stay in the transcript.
 private struct Destination<Content: View>: View {
     @Environment(HermesSendFlight.self) private var flight: HermesSendFlight?
     let id: TranscriptItem.ID?
@@ -141,22 +141,24 @@ private struct Destination<Content: View>: View {
     }
 }
 
-extension EnvironmentValues {
-    @Entry var hermesFlyingTime: (offset: CGFloat, opacity: Double) = (0, 1)
-}
-
+/// Stay at the final footer position and fade in with the outgoing message.
 struct HermesMessageTime: View {
     let date: Date
-    let outgoing: Bool
-    @Environment(\.hermesFlyingTime) private var stamp
+    let itemID: TranscriptItem.ID?
+    @Environment(HermesSendFlight.self) private var flight: HermesSendFlight?
 
     var body: some View {
-        Text(date, format: .dateTime.hour().minute())
+        let time = Text(date, format: .dateTime.hour().minute())
             .font(.system(size: 10.5).monospacedDigit())
-            .foregroundStyle(Color.primary.opacity(outgoing ? 0.8 : 0.72))
+            .foregroundStyle(.white.opacity(0.60))
             .fixedSize()
-            .offset(x: stamp.offset)
-            .opacity(stamp.opacity)
+        if let itemID, let source = flight?.active, source.itemID == itemID {
+            TimelineView(.animation) { _ in
+                time.opacity(HermesFlightMotion(seconds: CACurrentMediaTime() - source.start).stampAlpha)
+            }
+        } else {
+            time
+        }
     }
 }
 
@@ -234,7 +236,6 @@ private struct FlightOverlay: View {
             ZStack(alignment: .topLeading) {
                 shape.fill(HermesAppearance.shared.color.fill).opacity(1 - motion.sourceAlpha)
                 destination.bubble
-                    .environment(\.hermesFlyingTime, (frame.width - target.width, motion.stampAlpha))
                     .frame(width: target.width, height: target.height)
                     .offset(x: dx, y: dy)
                     .opacity(motion.bodyAlpha)

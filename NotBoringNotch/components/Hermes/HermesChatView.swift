@@ -163,6 +163,7 @@ private struct HermesHistory: View {
     @State private var following = true
     @State private var position = ScrollPosition(edge: .bottom)
     @State private var scrolling = false
+    @State private var bottomAtGestureStart: CGFloat?
 
     var body: some View {
         let state = chat.state
@@ -237,11 +238,23 @@ private struct HermesHistory: View {
         .onScrollPhaseChange { _, phase, context in
             switch phase {
             case .tracking, .interacting, .decelerating:
+                if !scrolling {
+                    bottomAtGestureStart = Self.atEnd(context.geometry) ? context.geometry.visibleRect.maxY : nil
+                }
                 flight.scrolling = true
                 flight.cancel()
                 scrolling = true
             case .idle:
-                if scrolling { following = Self.atEnd(context.geometry) }
+                if scrolling {
+                    following = Self.atEnd(context.geometry)
+                    // Lazy history can grow its estimated range during a wheel event.
+                    // Scrolling down past the old end still means "stay at latest".
+                    if !following, let bottomAtGestureStart,
+                       context.geometry.visibleRect.maxY > bottomAtGestureStart {
+                        jumpToLatest()
+                    }
+                }
+                bottomAtGestureStart = nil
                 flight.scrolling = false
                 scrolling = false
             default: break
@@ -256,6 +269,7 @@ private struct HermesHistory: View {
             // Clearing the transcript invalidates the old document's wheel phase.
             flight.scrolling = false
             scrolling = false
+            bottomAtGestureStart = nil
             jumpToLatest()
         }
         .onChange(of: chat.sends) { jumpToLatest() }

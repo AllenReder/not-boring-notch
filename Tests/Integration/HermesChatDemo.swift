@@ -19,6 +19,7 @@ struct HermesChatDemo {
         checkMarkdownCopy()
         let app = NSApplication.shared
         app.setActivationPolicy(.prohibited)
+        checkBubbleFooters()
         let store = HermesChatStore.shared
         precondition(store.demo)
         store.start()
@@ -385,6 +386,26 @@ struct HermesChatDemo {
         precondition(board.string(forType: .string) == source)
         precondition(!HermesMessageClipboard.copyMarkdown("", to: board))
         precondition(board.string(forType: .string) == source)
+    }
+
+    @MainActor
+    private static func checkBubbleFooters() {
+        func height(withTime: Bool, width: CGFloat, locale: String) -> CGFloat {
+            let bubble = HermesBubble(bot: nil, outgoing: false,
+                                      date: withTime ? .now : nil, copySource: "Reply") {
+                Color.clear.frame(width: width, height: 40)
+            }
+            return NSHostingView(rootView: bubble.frame(width: 570)
+                .environment(\.locale, Locale(identifier: locale))).fittingSize.height
+        }
+        for width: CGFloat in [16, 270] {
+            for locale in ["en_US", "zh_CN"] {
+                let copyOnly = height(withTime: false, width: width, locale: locale)
+                let stamped = height(withTime: true, width: width, locale: locale)
+                precondition(copyOnly > 40 && stamped == copyOnly,
+                             "A timestamp shares the existing copy row even on a short reply")
+            }
+        }
     }
 
     private static func checkTransition() {
