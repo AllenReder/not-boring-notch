@@ -71,10 +71,13 @@ struct HermesMediaContent<Words: View>: View {
                         }
                         .id(path)
                     case .audio(let path):
-                        HermesMediaConsent(path: path) {
-                            HermesMediaVoice(path: path, profile: profile, transcript: transcripts[path])
+                        if let gateway = store.gatewayID {
+                            let key = HermesVoiceClip.Key(gateway: gateway, botID: chat.contactID,
+                                                         profile: profile, path: path,
+                                                         messageID: item.id, rowID: item.rowID)
+                            HermesMediaVoice(key: key, transcript: transcripts[path])
+                                .id(key)
                         }
-                        .id(path)
                     case .file(let path):
                         Label((path as NSString).lastPathComponent, systemImage: "doc")
                             .font(.callout)
@@ -96,13 +99,14 @@ struct HermesMediaContent<Words: View>: View {
 
 /// Only gateway media loads on appearance. A web URL in a message must never
 /// announce that the user scrolled past it to an external host.
-private struct HermesMediaConsent<Content: View>: View {
+struct HermesMediaConsent<Content: View>: View {
     let path: String
+    var available = false
     @ViewBuilder let content: () -> Content
     @State private var requested = false
 
     var body: some View {
-        if !requested, let host = HermesMediaParts.webURL(path)?.host {
+        if !requested, !available, let host = HermesMediaParts.webURL(path)?.host {
             Button { requested = true } label: {
                 Label("Load media from \(host)", systemImage: "arrow.down.circle")
                     .lineLimit(1)

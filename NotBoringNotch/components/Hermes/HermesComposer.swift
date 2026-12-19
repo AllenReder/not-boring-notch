@@ -109,6 +109,7 @@ struct HermesComposer: View {
                 .accessibilityLabel("Message \(name)")
             if files.voiceNote == nil {
                 icon("mic", "Record voice message") {
+                    HermesVoiceClip.pauseCurrent()
                     recorder.start(into: files)
                 }
                 .disabled(files.busy)
@@ -195,6 +196,7 @@ struct HermesComposer: View {
 
     private func preview(_ item: Attachment) {
         if player != nil { return stopPreview() }
+        HermesVoiceClip.pauseCurrent()
         guard let audio = try? AVAudioPlayer(data: item.data), audio.play() else {
             files.problem = String(localized: "Could not play this recording.")
             return

@@ -40,7 +40,10 @@ final class HermesActivityBridge: ObservableObject {
             .sink { [weak self] locked in
                 guard let self else { return }
                 self.allowed = !locked
-                if !self.allowed { self.channel.clearHermesAlerts() }
+                if !self.allowed {
+                    HermesVoiceClip.stopCurrent()
+                    self.channel.clearHermesAlerts()
+                }
                 self.refresh()
             }
             .store(in: &subscriptions)
@@ -67,6 +70,7 @@ final class HermesActivityBridge: ObservableObject {
     private func refresh() {
         let current = store.gatewayID
         if gatewayID != current {
+            HermesVoiceClip.stopCurrent()
             gatewayID = current
             history = HermesAlertHistory()
             channel.clearHermesAlerts()

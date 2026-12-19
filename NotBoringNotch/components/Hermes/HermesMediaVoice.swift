@@ -2,22 +2,31 @@ import AVFoundation
 import HermesKit
 import SwiftUI
 
-/// One voice message in the visible chat. Another play button takes over playback,
-/// and hiding the message releases its player.
 struct HermesMediaVoice: View {
-    let path: String
-    let profile: String
+    let key: HermesVoiceClip.Key
     let transcript: String?
-    @State private var player: AVAudioPlayer?
-    @State private var elapsed: TimeInterval = 0
-    @State private var levels: [CGFloat] = []
-    @State private var playing = false
-    @State private var failed = false
+    @State private var clip: HermesVoiceClip?
+    @State private var loadFailed = false
     @State private var attempt = 0
     @State private var showingTranscript = false
-    @MainActor private static weak var current: AVAudioPlayer?
+
+    init(key: HermesVoiceClip.Key, transcript: String?) {
+        self.key = key
+        self.transcript = transcript
+        _clip = State(initialValue: HermesVoiceClip.active(for: key))
+    }
+
+    private var playing: Bool { clip?.playing == true }
+    private var failed: Bool { loadFailed || clip?.failed == true }
 
     var body: some View {
+        // Reusing the current clip never makes a new request to a web host.
+        HermesMediaConsent(path: key.path, available: clip != nil) {
+            controls.task(id: attempt) { await load() }
+        }
+    }
+
+    private var controls: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 10) {
                 Button(action: togglePlayback) {
@@ -25,7 +34,7 @@ struct HermesMediaVoice: View {
                         Circle().fill(.white.opacity(0.16))
                         if failed {
                             Image(systemName: "arrow.clockwise")
-                        } else if player == nil {
+                        } else if clip == nil {
                             ProgressView().controlSize(.small)
                         } else {
                             Image(systemName: playing ? "pause.fill" : "play.fill")
@@ -36,30 +45,11 @@ struct HermesMediaVoice: View {
                     .frame(width: 34, height: 34)
                 }
                 .buttonStyle(.plain)
-                .disabled(player == nil && !failed)
+                .disabled(clip == nil && !failed)
                 .accessibilityLabel(playLabel)
                 .help(playLabel)
-                VStack(spacing: 3) {
-                    waveform
-                    HStack(spacing: 6) {
-                        if failed {
-                            Text("Audio unavailable")
-                        } else if let player {
-                            Text(Self.clock(playing || elapsed > 0 ? elapsed : player.duration))
-                                .monospacedDigit()
-                        } else {
-                            Text("Voice message")
-                        }
-                        Spacer()
-                        if transcript != nil {
-                            Button { showingTranscript.toggle() } label: {
-                                Text(showingTranscript ? "Hide transcript" : "Show transcript")
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(.secondary)
+                TimelineView(.animation(minimumInterval: 0.08, paused: !playing)) { _ in
+                    details(elapsed: clip?.elapsed ?? 0)
                 }
             }
             if let transcript, showingTranscript {
@@ -68,24 +58,30 @@ struct HermesMediaVoice: View {
         }
         .frame(width: 270, alignment: .leading)
         .padding(.vertical, 3)
-        .task(id: attempt) { await load() }
-        .task(id: playing) {
-            guard playing, let player else { return }
-            while player.isPlaying {
-                elapsed = player.currentTime
-                do { try await Task.sleep(for: .milliseconds(80)) } catch { return }
+    }
+
+    private func details(elapsed: TimeInterval) -> some View {
+        VStack(spacing: 3) {
+            waveform(elapsed: elapsed)
+            HStack(spacing: 6) {
+                if failed {
+                    Text("Audio unavailable")
+                } else if let clip {
+                    Text(Self.clock(playing || elapsed > 0 ? elapsed : clip.duration))
+                        .monospacedDigit()
+                } else {
+                    Text("Voice message")
+                }
+                Spacer()
+                if transcript != nil {
+                    Button { showingTranscript.toggle() } label: {
+                        Text(showingTranscript ? "Hide transcript" : "Show transcript")
+                    }
+                    .buttonStyle(.plain)
+                }
             }
-            if !Task.isCancelled {
-                playing = false
-                elapsed = 0
-                player.currentTime = 0
-            }
-        }
-        .onDisappear {
-            player?.stop()
-            player = nil
-            playing = false
-            elapsed = 0
+            .font(.system(size: 11, weight: .medium))
+            .foregroundStyle(.secondary)
         }
     }
 
@@ -94,9 +90,10 @@ struct HermesMediaVoice: View {
         return playing ? Text("Pause voice message") : Text("Play voice message")
     }
 
-    private var waveform: some View {
-        Canvas { context, size in
-            let progress = player.map { elapsed / $0.duration } ?? 0
+    private func waveform(elapsed: TimeInterval) -> some View {
+        let levels = clip?.levels ?? []
+        let progress = clip.map { elapsed / $0.duration } ?? 0
+        return Canvas { context, size in
             let count = max(levels.count, 1)
             let stride = size.width / CGFloat(count)
             for (index, sample) in levels.enumerated() {
@@ -110,65 +107,50 @@ struct HermesMediaVoice: View {
         .frame(height: 23)
         .contentShape(Rectangle())
         .gesture(DragGesture(minimumDistance: 0).onChanged { event in
-            guard let player else { return }
+            guard let clip else { return }
             // Width of the voice strip minus the play button and its spacing.
-            seek(to: player.duration * event.location.x / (270 - 34 - 10))
+            clip.seek(to: clip.duration * event.location.x / (270 - 34 - 10))
         })
         .accessibilityElement()
         .accessibilityLabel("Playback position")
         .accessibilityValue(Text(Self.clock(elapsed)))
         .accessibilityAdjustableAction { direction in
-            seek(to: elapsed + (direction == .increment ? 5 : -5))
+            clip?.seek(to: elapsed + (direction == .increment ? 5 : -5))
         }
-    }
-
-    private func seek(to time: TimeInterval) {
-        guard let player else { return }
-        elapsed = min(max(0, time), player.duration)
-        player.currentTime = elapsed
     }
 
     private func togglePlayback() {
         if failed {
+            clip = nil
             attempt += 1
-        } else if let player {
-            if player.isPlaying {
-                player.pause()
-                elapsed = player.currentTime
-                playing = false
-            } else {
-                if Self.current !== player { Self.current?.stop() }
-                Self.current = player
-                if player.currentTime >= player.duration { seek(to: 0) }
-                playing = player.play()
-                failed = !playing
-            }
+        } else {
+            clip?.toggle()
         }
     }
 
     private func load() async {
-        guard player == nil || failed else { return }
-        failed = false
+        guard clip == nil else { return }
+        loadFailed = false
         let media = HermesChatStore.shared.model.media
         do {
             let url: URL
-            let remote = HermesMediaParts.webURL(path)
+            let remote = HermesMediaParts.webURL(key.path)
             if let remote {
                 guard !media.isDemo else { throw GatewayError.disconnected }
                 url = try await HermesMediaLoader.webFile(remote)
             } else {
-                url = try await media.localFile(at: path, profile: profile)
+                url = try await media.localFile(at: key.path, profile: key.profile)
             }
             defer { if remote != nil { try? FileManager.default.removeItem(at: url) } }
             try Task.checkCancellation()
             let waveform = await Self.waveform(url)
             try Task.checkCancellation()
-            let clip = try AVAudioPlayer(contentsOf: url)
-            guard clip.duration.isFinite, clip.duration > 0 else { throw GatewayError.invalidResponse }
-            levels = waveform
-            player = clip
+            guard key.gateway == HermesChatStore.shared.gatewayID else { return }
+            let player = try AVAudioPlayer(contentsOf: url)
+            guard player.duration.isFinite, player.duration > 0 else { throw GatewayError.invalidResponse }
+            clip = HermesVoiceClip(key: key, player: player, levels: waveform)
         } catch {
-            if !Task.isCancelled { failed = true }
+            if !Task.isCancelled { loadFailed = true }
         }
     }
 
