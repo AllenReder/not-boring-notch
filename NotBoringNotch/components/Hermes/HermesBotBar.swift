@@ -87,7 +87,7 @@ private struct BotTab: View {
                 HermesAvatar(bot: bot, size: 36)
                     .padding(4)
                     .overlay {
-                        Circle().strokeBorder(.white.opacity(selected ? 0.96 : (hovering ? 0.42 : 0)), lineWidth: 2)
+                        Circle().strokeBorder(selected ? Color.accentColor : .white.opacity(hovering ? 0.42 : 0), lineWidth: 2)
                     }
                     .overlay(alignment: .bottomTrailing) {
                         if let indicator {
@@ -102,7 +102,7 @@ private struct BotTab: View {
                     .font(.system(size: 12, weight: selected ? .semibold : .medium))
                     .lineLimit(1)
                     .padding(.horizontal, 3)
-                    .foregroundStyle(.white.opacity(selected || hovering ? 1 : 0.65))
+                    .foregroundStyle(selected ? Color.accentColor : .white.opacity(hovering ? 1 : 0.65))
             }
             .frame(width: width, height: 62)
             .contentShape(Rectangle())

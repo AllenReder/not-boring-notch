@@ -6,12 +6,9 @@ enum HermesChatLayout {
     static let heightRange: ClosedRange<CGFloat> = 500...840
     static let maximum = CGSize(width: widthRange.upperBound, height: heightRange.upperBound)
 
-    // The outer panel supplies all three insets around the bottom of the composer.
+    // The macOS composer sits 12 points from the notch on all three sides.
     static let edgeInset: CGFloat = 8
-
-    static func composerRadius(outerRadius: CGFloat) -> CGFloat {
-        max(0, outerRadius - edgeInset)
-    }
+    static let composerInset: CGFloat = 12 - edgeInset
 
     /// Keep the notch anchored to the top and leave room for the desktop below it.
     static func size(on screen: CGSize?, preferred: CGSize = defaultSize) -> CGSize {
@@ -32,6 +29,11 @@ enum HermesChatLayout {
 
     static func separates(_ date: Date, from previous: Date?, calendar: Calendar = .current) -> Bool {
         guard let previous else { return true }
-        return !calendar.isDate(date, inSameDayAs: previous) || date.timeIntervalSince(previous) >= 900
+        return !calendar.isDate(date, inSameDayAs: previous)
+    }
+
+    static func canGroup(_ first: Date?, _ second: Date?, calendar: Calendar = .current) -> Bool {
+        guard let first, let second, (0..<600).contains(second.timeIntervalSince(first)) else { return false }
+        return calendar.isDate(first, inSameDayAs: second)
     }
 }

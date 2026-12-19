@@ -18,7 +18,7 @@ extension HermesAppearance.BubbleColor {
     /// Each swatch uses white message text in the dark notch.
     var fill: Color {
         switch self {
-        case .blue: Color(red: 0.16, green: 0.42, blue: 0.89)
+        case .blue: Color(red: 0.20, green: 0.41, blue: 0.69)
         case .purple: Color(red: 0.43, green: 0.29, blue: 0.78)
         case .teal: Color(red: 0.02, green: 0.45, blue: 0.45)
         case .rose: Color(red: 0.72, green: 0.20, blue: 0.37)

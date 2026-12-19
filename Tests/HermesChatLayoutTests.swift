@@ -18,10 +18,7 @@ struct HermesChatLayoutTests {
         precondition(HermesChatLayout.size(on: small, preferred: full) == .init(width: 752, height: 480))
         precondition(HermesChatLayout.size(on: small, preferred: .init(width: 640, height: 540))
                      == .init(width: 640, height: 480))
-        // Concentric corners in both radius settings.
-        precondition(HermesChatLayout.composerRadius(outerRadius: 24) == 16)
-        precondition(HermesChatLayout.composerRadius(outerRadius: 14) == 6)
-        precondition(HermesChatLayout.composerRadius(outerRadius: 4) == 0)
+        precondition(HermesChatLayout.edgeInset + HermesChatLayout.composerInset == 12)
 
         // A 692 pt chat reserves 42 pt on either side for connection status and Settings.
         let width: CGFloat = 608
@@ -40,6 +37,11 @@ struct HermesChatLayoutTests {
         precondition(HermesChatLayout.separates(date, from: nil))
         precondition(HermesChatLayout.separates(date, from: date - 20, calendar: calendar))
         precondition(!HermesChatLayout.separates(date + 30, from: date, calendar: calendar))
-        precondition(HermesChatLayout.separates(date + 900, from: date))
+        precondition(!HermesChatLayout.separates(date + 900, from: date, calendar: calendar))
+        precondition(HermesChatLayout.canGroup(date, date + 599, calendar: calendar))
+        precondition(!HermesChatLayout.canGroup(date, date + 600, calendar: calendar))
+        precondition(!HermesChatLayout.canGroup(date - 1, date, calendar: calendar))
+        precondition(!HermesChatLayout.canGroup(date + 1, date, calendar: calendar))
+        precondition(!HermesChatLayout.canGroup(nil, date, calendar: calendar))
     }
 }

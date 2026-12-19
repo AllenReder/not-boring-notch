@@ -15,6 +15,7 @@ struct HermesChatDemo {
     @MainActor
     static func main() async throws {
         precondition(ProcessInfo.processInfo.environment["NOTCH_HERMES_DEMO"] == "1")
+        checkTransition()
         let app = NSApplication.shared
         app.setActivationPolicy(.prohibited)
         let store = HermesChatStore.shared
@@ -68,7 +69,7 @@ struct HermesChatDemo {
         let window = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.borderless],
                               backing: .buffered, defer: false)
         var closed = false
-        let host = NSHostingView(rootView: HermesChatView(outerRadius: 24, onClose: { closed = true }).frame(width: size.width, height: size.height)
+        let host = NSHostingView(rootView: HermesChatView(onClose: { closed = true }).frame(width: size.width, height: size.height)
             .foregroundStyle(.white).background(.black))
         window.contentView = host
         window.appearance = NSAppearance(named: .darkAqua)
@@ -163,6 +164,7 @@ struct HermesChatDemo {
             store.model.drafts["atlas"] = draft
             try await wait(host) { editor.string == draft }
         }
+        checkProjection(editor: editor, chat: chat)
         func pressReturn(_ flags: NSEvent.ModifierFlags = []) {
             editor.keyDown(with: NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags,
                 timestamp: 0, windowNumber: window.windowNumber, context: nil, characters: "\r",
@@ -202,6 +204,53 @@ struct HermesChatDemo {
         precondition(store.thread === chat && !chat.state.isRunning && chat.state.items.count >= count + 2)
         try await checkLiveReplies(in: window, host: host, chat: chat)
         print("Passed: \(count) history rows, Command-1/2/3/9 switching, pending approval, reopening, drafts, IME, newline, sending and background reply")
+    }
+
+    private static func checkTransition() {
+        let from = CGRect(x: 54, y: 500, width: 648, height: 40)
+        let to = CGRect(x: 530, y: 395, width: 172, height: 35)
+        let start = HermesFlightMotion(seconds: 0)
+        precondition(start.frame(from: from, to: to) == from)
+        precondition(start.sourceAlpha == 1 && start.bodyAlpha == 0 && start.stampAlpha == 0)
+        let hold = HermesFlightMotion(seconds: 0.07)
+        precondition(hold.horizontal > 0 && hold.vertical == 0)
+        let glide = HermesFlightMotion(seconds: 0.185)
+        precondition(glide.horizontal == 1 && (0.55...0.6).contains(glide.vertical))
+        precondition(glide.sourceAlpha == 0 && glide.bodyAlpha == 1 && glide.stampAlpha < 1)
+        let finish = HermesFlightMotion(seconds: HermesFlightMotion.duration)
+        precondition(finish.frame(from: from, to: to) == to && finish.stampAlpha == 1)
+    }
+
+    @MainActor
+    private static func checkProjection(editor: NSTextView, chat: ChatThread) {
+        let original = chat.state
+        defer { chat.state = original }
+        let flight = HermesSendFlight()
+        flight.textView = editor
+        flight.viewport = CGRect(x: 0, y: 0, width: 680, height: 360)
+        flight.field = CGRect(x: 50, y: 370, width: 630, height: 40)
+        flight.editor = CGRect(x: 64, y: 377, width: 500, height: 25)
+        let draft = editor.string.trimmingCharacters(in: .whitespacesAndNewlines)
+        precondition(!draft.isEmpty)
+        flight.send(chat) {}
+        precondition(flight.active == nil, "No echo for a refused submission")
+        flight.send(chat) { chat.state.sendLocally("earlier queue entry") }
+        precondition(flight.active == nil, "A released queue item must not inherit the new draft")
+        flight.nearBottom = false
+        flight.send(chat) { chat.state.sendLocally(draft) }
+        precondition(flight.active == nil, "No animation while reading older messages")
+        flight.nearBottom = true
+        flight.send(chat) { chat.state.sendLocally(draft) }
+        if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            precondition(flight.active == nil)
+        } else {
+            precondition(flight.active?.itemID == chat.state.items.last?.id)
+            flight.moveHistory(by: 123)
+            flight.moveHistory(by: -35)
+            precondition(flight.historyOffset == 88)
+        }
+        flight.cancel()
+        precondition(flight.active == nil && flight.historyOffset == 0)
     }
 
     /// Measure the rendered transcript. The model receives every delta even when a

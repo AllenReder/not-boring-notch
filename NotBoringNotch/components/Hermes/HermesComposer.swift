@@ -8,11 +8,12 @@ struct HermesComposer: View {
     let chat: ChatThread
     let name: String
     let onClose: () -> Void
-    let cornerRadius: CGFloat
+    @Environment(HermesSendFlight.self) private var flight
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private let store = HermesChatStore.shared
     private var accent: Color {
         let color = HermesAppearance.shared.color
-        return color == .blue ? Color(red: 55/255, green: 123/255, blue: 244/255) : color.fill
+        return color == .blue ? Color(red: 40/255, green: 156/255, blue: 239/255) : color.fill
     }
     private var files: HermesVoiceDraft { .forChat(chat) }
     @State private var recorder = HermesVoiceRecorder()
@@ -27,7 +28,6 @@ struct HermesComposer: View {
     }
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .circular)
         VStack(spacing: 6) {
             if let problem = recorder.problem ?? files.problem {
                 HStack {
@@ -72,20 +72,18 @@ struct HermesComposer: View {
                 .disabled(!canSend)
                 .font(.caption)
             }
-            VStack(spacing: 6) {
-                if !files.attachments.isEmpty {
-                    previews
-                }
-                if recorder.active {
-                    recording
-                } else {
-                    input
-                }
+            if !files.attachments.isEmpty {
+                previews
             }
-            .padding(8)
-            .background(Color(red: 32/255, green: 33/255, blue: 37/255), in: shape)
-            .overlay(shape.strokeBorder(.white.opacity(0.08)))
+            if recorder.active {
+                recording
+                    .padding(5)
+                    .composerGlass(in: .capsule)
+            } else {
+                GlassEffectContainer(spacing: 6) { input }
+            }
         }
+        .padding([.horizontal, .bottom], HermesChatLayout.composerInset)
         .font(.system(size: 14))
         .buttonStyle(.plain)
         .onDisappear {
@@ -102,17 +100,38 @@ struct HermesComposer: View {
         }
     }
 
+    private enum Action { case voice, stop, upload, send }
+
+    private var primaryAction: Action {
+        if files.busy || chat.isUploading { return .upload }
+        if chat.state.isRunning && !canSend { return .stop }
+        let draft = store.model.drafts[chat.contactID]
+        return files.attachments.isEmpty && draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? .voice : .send
+    }
+
     private var input: some View {
         let draft = Binding<String>(
             get: { store.model.drafts[chat.contactID] },
             set: { if store.thread === chat { store.model.drafts[chat.contactID] = $0 } }
         )
-        return HStack(alignment: .bottom, spacing: 8) {
-            icon("plus", "Attach images", action: chooseImages)
-                .background(.white.opacity(0.09), in: Circle())
+        let action = primaryAction
+        let expanded = action == .send
+        // Keep recording available for a captioned note while typing or waiting for a reply.
+        let inlineMic = (expanded || action == .stop) && files.voiceNote == nil
+        // When several lines disappear, the outer stack already relocates the
+        // editor. A second vertical interpolation here detaches it from the buttons.
+        let collapsesLines = (flight.active?.field.height ?? 0) > 41
+        let motion: Animation = expanded
+            ? .timingCurve(0.35, 1.35, 0.5, 1, duration: 0.5)
+            : .easeOut(duration: 0.22)
+        return HStack(alignment: .bottom, spacing: 10) {
+            icon("paperclip", "Attach images", size: 40, action: chooseImages)
+                .composerGlass(in: .circle, interactive: true)
                 .disabled(!files.canAttach)
             HermesEditor(text: draft, font: .systemFont(ofSize: HermesAppearance.shared.textSize),
                          submit: { submit() }, cycle: store.cycle, onClose: onClose, paste: paste)
+                .hermesFlightEditor()
                 .overlay(alignment: .topLeading) {
                     if draft.wrappedValue.isEmpty {
                         Text("Message \(name)")
@@ -121,36 +140,87 @@ struct HermesComposer: View {
                             .padding(.top, 4)
                             .allowsHitTesting(false)
                             .lineLimit(1)
+                            .transition(.asymmetric(insertion: .opacity, removal: .identity))
                     }
                 }
-                .padding(.vertical, 3)
                 .accessibilityLabel("Message \(name)")
-            if files.voiceNote == nil {
-                icon("mic", "Record voice message") {
-                    HermesVoiceClip.pauseCurrent()
-                    recorder.start(into: files)
+                .padding(.vertical, 4)
+                .padding(.leading, 14)
+                .padding(.trailing, (expanded ? 50 : 14) + (inlineMic ? 32 : 0))
+                .frame(maxWidth: .infinity, minHeight: 40)
+                .composerGlass(in: .rect(cornerRadius: 20, style: .circular))
+                .hermesFlightSource()
+                .overlay(alignment: .bottomTrailing) {
+                    if inlineMic {
+                        microphone(size: 32)
+                            .foregroundStyle(.white.opacity(0.7))
+                            .padding(.bottom, 4)
+                            .padding(.trailing, expanded ? 48 : 6)
+                    }
                 }
-                .disabled(!files.canAttach)
-            }
-            if files.busy || chat.isUploading {
-                ProgressView().controlSize(.small).frame(width: 30, height: 30)
-            } else if chat.state.isRunning && !canSend {
-                icon("stop.fill", "Stop reply") { chat.stop() }
-                    .background(.white.opacity(0.15), in: Circle())
-                    .disabled(!chat.canSend)
-            } else {
-                icon("arrow.up", "Send") { submit() }
-                    .background(canSend ? accent : .white.opacity(0.11), in: Circle())
-                    .disabled(!canSend)
-            }
+                // Grow over the 40 pt voice control and its 10 pt gap without replacing the editor.
+                .padding(.trailing, expanded ? 0 : 50)
+                .animation(reduceMotion || collapsesLines ? nil : motion, value: expanded)
+                .overlay(alignment: .bottomTrailing) {
+                    controls(action)
+                        .animation(reduceMotion ? nil : .easeOut(duration: 0.08), value: action)
+                }
         }
     }
 
-    private func icon(_ symbol: String, _ label: LocalizedStringKey, action: @escaping () -> Void) -> some View {
+    private func microphone(size: CGFloat) -> some View {
+        icon("mic", "Record voice message", size: size) {
+            HermesVoiceClip.pauseCurrent()
+            recorder.start(into: files)
+        }
+        .disabled(!files.canAttach)
+    }
+
+    private func controls(_ action: Action) -> some View {
+        let send = action == .send
+        return ZStack {
+            switch action {
+            case .voice:
+                microphone(size: 40).composerGlass(in: .circle, interactive: true)
+            case .stop:
+                icon("stop.fill", "Stop reply", size: 40) { chat.stop() }
+                    .composerGlass(in: .circle, interactive: true)
+                    .disabled(!chat.canSend)
+            case .upload:
+                ProgressView().controlSize(.small).frame(width: 40, height: 40)
+                    .composerGlass(in: .circle)
+            case .send:
+                EmptyView()
+            }
+            Button { submit() } label: {
+                Image(systemName: "paperplane.fill")
+                    .font(.system(size: 17, weight: .medium))
+                    .foregroundStyle(.white)
+                    .offset(x: send ? 0 : -22, y: send ? 0 : 18)
+                    .animation(reduceMotion || !send ? nil :
+                        .interpolatingSpring(stiffness: 555.027, damping: 47.118), value: send)
+                    .frame(width: 40, height: 32)
+                    .background(accent)
+                    .clipShape(Capsule())
+                    .contentShape(Capsule())
+            }
+            .disabled(!send || !canSend)
+            .allowsHitTesting(send)
+            .accessibilityHidden(!send)
+            .accessibilityLabel("Send")
+            .help("Send")
+            .opacity(send ? 1 : 0)
+        }
+        .frame(height: 40)
+        .padding(.trailing, send ? 4 : 0)
+    }
+
+    private func icon(_ symbol: String, _ label: LocalizedStringKey, size: CGFloat = 30,
+                      action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: symbol)
-                .font(.system(size: 16, weight: .semibold))
-                .frame(width: 30, height: 30)
+                .font(.system(size: size == 40 ? 19 : 16, weight: .medium))
+                .frame(width: size, height: size)
                 .contentShape(Circle())
         }
         .help(Text(label))
@@ -230,7 +300,7 @@ struct HermesComposer: View {
     private func submit(audioOnly: Bool = false) {
         guard canSend else { return }
         if files.attachments.isEmpty {
-            store.send(chat)
+            flight.send(chat) { store.send(chat) }
         } else {
             stopPreview()
             files.send(chat: chat, audioOnly: audioOnly, store: store)
@@ -274,8 +344,18 @@ struct HermesComposer: View {
     }
 }
 
+private extension View {
+    func composerGlass<S: InsettableShape>(in shape: S, interactive: Bool = false) -> some View {
+        // Keep an edge against a black notch even when the glass has no detail to sample.
+        background(Color(red: 0.18, green: 0.23, blue: 0.28).opacity(0.52), in: shape)
+            .overlay(shape.strokeBorder(.white.opacity(0.1), lineWidth: 0.75).allowsHitTesting(false))
+            .glassEffect(.regular.interactive(interactive), in: shape)
+    }
+}
+
 private struct HermesEditor: NSViewRepresentable {
     @Binding var text: String
+    @Environment(HermesSendFlight.self) private var flight
     let font: NSFont
     let submit: () -> Void
     let cycle: (Bool) -> Void
@@ -303,6 +383,7 @@ private struct HermesEditor: NSViewRepresentable {
         editor.textContainer?.lineFragmentPadding = 0
         editor.textContainer?.widthTracksTextView = true
         scroll.documentView = editor
+        flight.textView = editor
         return scroll
     }
 

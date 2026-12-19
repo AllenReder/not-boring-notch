@@ -2,7 +2,6 @@ import HermesKit
 import SwiftUI
 
 struct HermesChatView: View {
-    let outerRadius: CGFloat
     let onClose: () -> Void
     private let store = HermesChatStore.shared
 
@@ -20,7 +19,7 @@ struct HermesChatView: View {
                 HermesBotBar(onSettings: showSettings)
                 Divider().opacity(0.7)
                 if let chat = store.thread, let bot = store.bots.first(where: { $0.id == chat.contactID }) {
-                    conversation(chat, bot: bot)
+                    HermesConversation(chat: chat, bot: bot, onClose: onClose)
                         .id(ObjectIdentifier(chat))
                 } else {
                     Spacer()
@@ -49,9 +48,24 @@ struct HermesChatView: View {
         onClose()
         SettingsWindowController.shared.showHermesSettings()
     }
+}
+
+private struct HermesConversation: View {
+    let chat: ChatThread
+    let bot: HermesKit.Contact
+    let onClose: () -> Void
+    private let store = HermesChatStore.shared
+    @State private var flight = HermesSendFlight()
+
+    var body: some View {
+        VStack(spacing: 10) {
+            main
+        }
+        .hermesSendOverlay(flight)
+    }
 
     @ViewBuilder
-    private func conversation(_ chat: ChatThread, bot: HermesKit.Contact) -> some View {
+    private var main: some View {
         GeometryReader { area in
             VStack(spacing: 10) {
                 HermesHistory(chat: chat, bot: bot)
@@ -70,8 +84,7 @@ struct HermesChatView: View {
             Text(reason).lineLimit(2).help(reason).foregroundStyle(.orange)
         }
         HermesPendingView(chat: chat)
-        HermesComposer(chat: chat, name: bot.name, onClose: onClose,
-                       cornerRadius: HermesChatLayout.composerRadius(outerRadius: outerRadius))
+        HermesComposer(chat: chat, name: bot.name, onClose: onClose)
             .layoutPriority(1)
             .onChange(of: chat.prefill, initial: true) {
                 guard let text = chat.prefill, store.thread === chat else { return }
@@ -131,6 +144,7 @@ private struct HermesSideQuestions: View {
 private struct HermesHistory: View {
     let chat: ChatThread
     let bot: HermesKit.Contact
+    @Environment(HermesSendFlight.self) private var flight
     @State private var following = true
     @State private var position = ScrollPosition(edge: .bottom)
     @State private var scrolling = false
@@ -138,11 +152,21 @@ private struct HermesHistory: View {
     var body: some View {
         let state = chat.state
         let items = state.items
+        let lastPair = items.count - 2
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 0) {
                 ForEach(items.enumerated(), id: \.element.id) { index, item in
+                    let next = index + 1 < items.count ? items[index + 1] : nil
                     HermesMessage(item: item, previous: index > 0 ? items[index - 1] : nil,
-                                  chat: chat, bot: bot)
+                                  next: next, chat: chat, bot: bot)
+                        .offset(y: item.id == flight.active?.itemID ? 0 : flight.historyOffset)
+                        .onGeometryChange(for: CGFloat.self) { proxy in
+                            index >= lastPair ? proxy.frame(in: .named(FlightSpace.chat)).maxY : 0
+                        } action: { before, after in
+                            if let next, flight.active?.itemID == next.id, before > 0 {
+                                flight.moveHistory(by: before - after)
+                            }
+                        }
                 }
                 if !state.draft.isEmpty || state.isRunning {
                     HermesBubble(bot: bot, outgoing: false) {
@@ -155,6 +179,7 @@ private struct HermesHistory: View {
                             HermesWorkingStatus(status: state.live.status)
                         }
                     }
+                    .offset(y: flight.historyOffset)
                     // Lazy history re-estimates its height while a reader scrolls.
                     // Only growth of the live reply should request a move to the end.
                     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { previous, current in
@@ -180,15 +205,21 @@ private struct HermesHistory: View {
                 }
             }
         }
+        .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(FlightSpace.chat)) } action: { flight.viewport = $0 }
+        .hermesFlightViewport()
         .scrollPosition($position)
+        .defaultScrollAnchor(.bottom, for: .alignment)
         .defaultScrollAnchor(.bottom, for: .initialOffset)
         .defaultScrollAnchor(following && !scrolling ? .bottom : nil, for: .sizeChanges)
         .onScrollPhaseChange { _, phase, context in
             switch phase {
             case .tracking, .interacting, .decelerating:
+                flight.scrolling = true
+                flight.cancel()
                 scrolling = true
             case .idle:
                 if scrolling { following = context.geometry.visibleRect.maxY >= context.geometry.contentSize.height - 12 }
+                flight.scrolling = false
                 scrolling = false
             default: break
             }
@@ -196,9 +227,13 @@ private struct HermesHistory: View {
         .onScrollGeometryChange(for: Bool.self) { geometry in
             geometry.visibleRect.maxY >= geometry.contentSize.height - 12
         } action: { _, atEnd in
+            flight.nearBottom = atEnd
             if atEnd || scrolling { following = atEnd }
         }
         .onChange(of: chat.sends) { jumpToLatest() }
+        .onChange(of: items.last?.id) {
+            if let active = flight.active, items.last?.id != active.itemID { flight.cancel() }
+        }
         .overlay(alignment: .bottom) {
             if !following {
                 Button { jumpToLatest() } label: {

@@ -2,49 +2,128 @@ import AppKit
 import HermesKit
 import SwiftUI
 
+/// The tail lies inside the measured bounds so a send animation and its destination
+/// have the same silhouette. Reserve its width even in the middle of a group.
+struct HermesBubbleShape: Shape {
+    let outgoing: Bool
+    var joined = false
+    var joinsNext = false
+
+    static let tail: CGFloat = 6
+
+    func path(in rect: CGRect) -> Path {
+        let w = rect.width - Self.tail
+        let h = rect.height
+        guard w > 0, h > 0 else { return Path() }
+        let radius = min(16, w / 2, h / 2)
+        let inner = min(8, radius)
+        var path = Path()
+        path.move(to: CGPoint(x: radius, y: 0))
+        path.addArc(tangent1End: CGPoint(x: w, y: 0), tangent2End: CGPoint(x: w, y: h),
+                    radius: joined ? inner : radius)
+        if joinsNext || radius < 14 {
+            path.addArc(tangent1End: CGPoint(x: w, y: h), tangent2End: CGPoint(x: 0, y: h),
+                        radius: joinsNext ? inner : radius)
+        } else {
+            path.addLine(to: CGPoint(x: w, y: h - radius))
+            path.addCurve(to: CGPoint(x: w + 5.5, y: h - 1.5),
+                          control1: CGPoint(x: w, y: h - 8), control2: CGPoint(x: w + 1, y: h - 5))
+            path.addQuadCurve(to: CGPoint(x: w + 5, y: h), control: CGPoint(x: w + 6.5, y: h - 0.5))
+            path.addQuadCurve(to: CGPoint(x: w - 4, y: h - 3), control: CGPoint(x: w, y: h))
+            path.addQuadCurve(to: CGPoint(x: w - radius, y: h), control: CGPoint(x: w - 9, y: h))
+        }
+        path.addArc(tangent1End: CGPoint(x: 0, y: h), tangent2End: .zero, radius: radius)
+        path.addArc(tangent1End: .zero, tangent2End: CGPoint(x: w, y: 0), radius: radius)
+        path.closeSubpath()
+        return path.applying(CGAffineTransform(a: outgoing ? 1 : -1, b: 0, c: 0, d: 1,
+                                              tx: outgoing ? rect.minX : rect.maxX, ty: rect.minY))
+    }
+}
+
+/// A single copy of the content keeps scrolling tables, voice playback and
+/// interactive media in place as the available width changes.
+private struct HermesStampedContent: Layout {
+    let textSize: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let body = subviews[0].sizeThatFits(ProposedViewSize(width: proposal.width, height: nil))
+        let stamp = subviews[1].sizeThatFits(.unspecified)
+        let combined = body.width + 8 + stamp.width
+        if body.height < textSize * 2, combined <= (proposal.width ?? .infinity) {
+            return CGSize(width: combined, height: max(body.height, stamp.height))
+        }
+        return CGSize(width: max(body.width, stamp.width), height: body.height + 2 + stamp.height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let body = subviews[0].sizeThatFits(ProposedViewSize(width: proposal.width, height: nil))
+        subviews[0].place(at: bounds.origin, proposal: ProposedViewSize(body))
+        subviews[1].place(at: CGPoint(x: bounds.maxX, y: bounds.maxY), anchor: .bottomTrailing, proposal: .unspecified)
+    }
+}
+
 /// Both streaming and completed messages use the same margins and type metrics.
 struct HermesBubble<Content: View>: View {
     let bot: HermesKit.Contact?
     let outgoing: Bool
     var joined = false
+    var joinsNext = false
+    var itemID: TranscriptItem.ID?
+    var date: Date?
     @ViewBuilder let content: Content
 
     var body: some View {
         let appearance = HermesAppearance.shared
-        let shape = UnevenRoundedRectangle(
-            topLeadingRadius: !outgoing && joined ? 6 : 19, bottomLeadingRadius: outgoing ? 19 : 6,
-            bottomTrailingRadius: outgoing ? 6 : 19, topTrailingRadius: outgoing && joined ? 6 : 19)
-        HStack(alignment: .bottom, spacing: 9) {
+        let shape = HermesBubbleShape(outgoing: outgoing, joined: joined, joinsNext: joinsNext)
+        HStack(alignment: .bottom, spacing: 4) {
             if outgoing {
                 Spacer(minLength: 86)
-            } else if let bot {
+            } else if let bot, !joinsNext {
                 HermesAvatar(bot: bot, size: appearance.avatarSize)
             } else {
-                // Preserve the incoming text column when Hermes can't identify the sender.
+                // The avatar belongs to the last bubble only. Reserve its column
+                // for earlier messages and when the sender is ambiguous.
                 Color.clear.frame(width: appearance.avatarSize, height: 1)
             }
-            content
+            stampedContent
                 .font(.system(size: appearance.textSize))
                 .lineSpacing(2)
                 .foregroundStyle(.white)
-                .padding(.horizontal, 14)
-                .padding(.vertical, 10)
-                .background(outgoing ? appearance.color.fill
-                                      : Color(red: 0.13, green: 0.135, blue: 0.155), in: shape)
-                .overlay(shape.strokeBorder(.white.opacity(0.055)))
+                .padding(.horizontal, 12)
+                .padding(outgoing ? .trailing : .leading, HermesBubbleShape.tail)
+                .padding(.vertical, 6)
+                .frame(minWidth: 46, minHeight: 35)
+                .hermesFlightTarget(id: outgoing ? itemID : nil, shape: shape,
+                                    color: outgoing ? appearance.color.fill
+                                        : Color(red: 39/255, green: 55/255, blue: 70/255))
                 .frame(maxWidth: 528 * appearance.width / HermesChatLayout.defaultSize.width,
                        alignment: outgoing ? .trailing : .leading)
             if !outgoing { Spacer(minLength: 42) }
         }
         .frame(maxWidth: .infinity, alignment: outgoing ? .trailing : .leading)
         .fixedSize(horizontal: false, vertical: true)
-        .padding(.top, joined ? 5 : 12)
+        .padding(.top, joined ? 3 : 9)
+    }
+
+    @ViewBuilder
+    private var stampedContent: some View {
+        if let date {
+            HermesStampedContent(textSize: HermesAppearance.shared.textSize) {
+                // A ViewBuilder can expand into multiple children. Give the layout
+                // one content slot regardless of the number of Markdown/media views.
+                VStack(alignment: .leading, spacing: 0) { content }
+                HermesMessageTime(date: date, outgoing: outgoing)
+            }
+        } else {
+            content
+        }
     }
 }
 
 struct HermesMessage: View {
     let item: TranscriptItem
     let previous: TranscriptItem?
+    let next: TranscriptItem?
     let chat: ChatThread
     let bot: HermesKit.Contact
 
@@ -53,10 +132,14 @@ struct HermesMessage: View {
         return date
     }
 
-    private var joined: Bool {
-        guard dividerDate == nil, let previous else { return false }
-        switch (previous.content, item.content) {
+    private func joins(_ earlier: TranscriptItem?, _ later: TranscriptItem?) -> Bool {
+        guard let earlier, let later, HermesChatLayout.canGroup(earlier.date, later.date) else { return false }
+        switch (earlier.content, later.content) {
         case (.user, .user), (.assistant, .assistant): return true
+        case (.member(let a, _), .member(let b, _)):
+            return a == b && !a.isEmpty
+        case (.botMessage(let a, _, _), .botMessage(let b, _, _)):
+            return a == b && HermesChatStore.shared.sender(.displayName(a), in: chat) != nil
         default: return false
         }
     }
@@ -64,7 +147,7 @@ struct HermesMessage: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             if let date = dividerDate {
-                Text(date.formatted(.dateTime.month(.abbreviated).day().hour().minute()))
+                Text(date.formatted(.dateTime.month(.abbreviated).day()))
                     .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(.white.opacity(0.5))
                     .frame(maxWidth: .infinity)
@@ -112,7 +195,7 @@ struct HermesMessage: View {
         case .notice(let text), .viewNotice(let text, _):
             notice(text)
         case .output(let text):
-            HermesBubble(bot: bot, outgoing: false) {
+            HermesBubble(bot: bot, outgoing: false, date: item.date) {
                 Text(verbatim: text)
                     .font(.system(size: HermesAppearance.shared.textSize - 1, design: .monospaced))
                     .textSelection(.enabled)
@@ -156,9 +239,11 @@ struct HermesMessage: View {
             author = bot
         }
         let heading = source == nil ? title : author?.name ?? title
-        return HermesBubble(bot: author, outgoing: isMine, joined: joined) {
+        let joined = joins(previous, item)
+        return HermesBubble(bot: author, outgoing: isMine, joined: joined, joinsNext: joins(item, next),
+                            itemID: item.id, date: item.date) {
             VStack(alignment: .leading, spacing: 5) {
-                if let heading, !heading.isEmpty {
+                if !joined, let heading, !heading.isEmpty {
                     Text(verbatim: heading).font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(author.map { HermesAvatar.tint(for: $0) } ?? Color.secondary)
                 }
