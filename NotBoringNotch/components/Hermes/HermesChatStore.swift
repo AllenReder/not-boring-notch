@@ -66,6 +66,31 @@ final class HermesChatStore {
         return model.contacts.first { $0.id == id && $0.kind == .agent }
     }
 
+    enum Sender {
+        case displayName(String)
+        case profile(String)
+    }
+
+    /// Incoming Bot messages retain a display name, while answers carry a profile.
+    /// Only trust a single matching agent on this chat's gateway.
+    func sender(_ source: Sender, in chat: ChatThread) -> HermesKit.Contact? {
+        guard thread === chat else { return nil }
+        let agents = (model.contacts + model.hiddenBots).filter { $0.kind == .agent }
+        let matches: [HermesKit.Contact]
+        switch source {
+        case .displayName(let name):
+            let key = name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            guard !key.isEmpty else { return nil }
+            matches = agents.filter { $0.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == key }
+        case .profile(let handle):
+            let key = handle.trimmingCharacters(in: .whitespacesAndNewlines).drop { $0 == "@" }.lowercased()
+            guard !key.isEmpty, !key.contains("/") else { return nil }
+            matches = agents.filter { ($0.details?.profile ?? $0.id).lowercased() == key }
+        }
+        guard matches.count == 1, let sender = matches.first, sender.id != chat.contactID else { return nil }
+        return sender
+    }
+
     var selectedID: String? {
         guard let gatewayID else { return nil }
         return HermesChatPolicy.selection(in: bots.map(\.id), preferred: recipients[gatewayID])

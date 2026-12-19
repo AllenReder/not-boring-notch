@@ -27,10 +27,25 @@ struct HermesChatDemo {
         precondition(store.bot(for: "forge", on: gateway)?.id == "forge" && store.selectedID == "atlas")
         precondition(store.bot(for: "forge", on: "other-gateway") == nil)
         precondition(store.bot(for: "unknown-bot", on: gateway) == nil)
+        let originalContacts = store.model.contacts
+        let originalHidden = store.model.hiddenBots
+        let fish = Contact(id: "fish", name: "大肥鱼", details: AgentDetails(profile: "puffer"))
+        store.model.contacts += [fish, Contact(id: "room", name: "大肥鱼", kind: .room(memberIDs: []))]
+        precondition(store.sender(.displayName(" 大肥鱼 "), in: chat)?.id == "fish")
+        precondition(store.sender(.displayName("Atlas"), in: chat) == nil)
+        precondition(store.sender(.displayName("unlisted"), in: chat) == nil)
+        precondition(store.sender(.profile("peer/puffer"), in: chat) == nil)
+        precondition(store.sender(.profile(""), in: chat) == nil)
+        store.model.hiddenBots.append(Contact(id: "fish2", name: "大肥鱼"))
+        precondition(store.sender(.displayName("大肥鱼"), in: chat) == nil)
+        precondition(store.sender(.profile("@puffer"), in: chat)?.id == "fish")
+        store.model.contacts = originalContacts
+        store.model.hiddenBots = originalHidden
         let count = chat.state.items.count
         precondition(count >= 160 && chat.contactID == "atlas")
         store.setVisible(false)
         precondition(store.model.visibleContactID == nil)
+        precondition(store.sender(.displayName("Forge"), in: chat) == nil)
         store.select("forge")
         store.setVisible(true)
         precondition(store.thread?.approvals.isEmpty == false)

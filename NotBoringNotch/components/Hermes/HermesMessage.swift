@@ -3,7 +3,7 @@ import SwiftUI
 
 /// Both streaming and completed messages use the same margins and type metrics.
 struct HermesBubble<Content: View>: View {
-    let bot: HermesKit.Contact
+    let bot: HermesKit.Contact?
     let outgoing: Bool
     var joined = false
     @ViewBuilder let content: Content
@@ -15,8 +15,11 @@ struct HermesBubble<Content: View>: View {
         HStack(alignment: .bottom, spacing: 9) {
             if outgoing {
                 Spacer(minLength: 86)
-            } else {
+            } else if let bot {
                 HermesAvatar(bot: bot, size: 30)
+            } else {
+                // Preserve the incoming text column when Hermes can't identify the sender.
+                Color.clear.frame(width: 30, height: 1)
             }
             content
                 .font(.system(size: 14))
@@ -83,8 +86,10 @@ struct HermesMessage: View {
     @ViewBuilder
     private var row: some View {
         switch item.content {
-        case .user(let text), .assistant(let text), .member(_, let text):
+        case .user(let text), .assistant(let text):
             message(text)
+        case .member(let id, let text):
+            message(text, title: id, source: .profile(id))
         case .activity(let steps):
             if let last = steps.last {
                 DisclosureGroup {
@@ -108,8 +113,10 @@ struct HermesMessage: View {
                 Text(verbatim: text).font(.system(.callout, design: .monospaced)).textSelection(.enabled)
             }
         case .background(let title, let text), .result(let title, let text),
-             .routine(let title, let text), .botMessage(let title, let text, _):
+             .routine(let title, let text):
             message(text, title: title)
+        case .botMessage(let from, let text, _):
+            message(text, title: from, source: .displayName(from))
         case .pluginCard(let card):
             message(card.text, title: card.pluginName)
         case .approvals(let approved):
@@ -120,7 +127,7 @@ struct HermesMessage: View {
             ForEach(Array(answers.enumerated()), id: \.offset) { _, answer in
                 switch answer.outcome {
                 case .answered(let text), .failed(let text), .pending(let text):
-                    message(text, title: answer.from)
+                    message(text, title: answer.from, source: .profile(answer.from))
                 case .lost, .silent: EmptyView()
                 @unknown default: EmptyView()
                 }
@@ -136,12 +143,19 @@ struct HermesMessage: View {
             .frame(maxWidth: .infinity).padding(.top, 10)
     }
 
-    private func message(_ text: String, title: String? = nil) -> some View {
-        HermesBubble(bot: bot, outgoing: isMine, joined: joined) {
+    private func message(_ text: String, title: String? = nil, source: HermesChatStore.Sender? = nil) -> some View {
+        let author: HermesKit.Contact?
+        if let source {
+            author = HermesChatStore.shared.sender(source, in: chat)
+        } else {
+            author = bot
+        }
+        let heading = source == nil ? title : author?.name ?? title
+        return HermesBubble(bot: author, outgoing: isMine, joined: joined) {
             VStack(alignment: .leading, spacing: 5) {
-                if let title, !title.isEmpty {
-                    Text(verbatim: title).font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(HermesAvatar.tint(for: bot))
+                if let heading, !heading.isEmpty {
+                    Text(verbatim: heading).font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(author.map { HermesAvatar.tint(for: $0) } ?? Color.secondary)
                 }
                 HermesMediaContent(text: text, item: item, chat: chat) { words in
                     (isMine ? Text(verbatim: words) : reply(words)).textSelection(.enabled)
