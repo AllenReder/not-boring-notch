@@ -24,6 +24,7 @@ private struct NotchSurface: Equatable {
 @MainActor
 struct ContentView: View {
     @EnvironmentObject var vm: NotchViewModel
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ObservedObject var webcamManager = WebcamManager.shared
 
     @ObservedObject var coordinator = NotchViewCoordinator.shared
@@ -173,6 +174,7 @@ struct ContentView: View {
     }
 
     var body: some View {
+        let chatOpen = vm.notchState == .open && coordinator.currentView == .chat && !coordinator.screenLocked
         // Calculate scale based on gesture progress only
         let gestureScale: CGFloat = {
             guard gestureProgress != 0 else { return 1.0 }
@@ -188,9 +190,9 @@ struct ContentView: View {
                     .padding([.horizontal, .bottom], contentInset)
                     // Clip the mounted chat from below. The transcript keeps its
                     // scroll position and the text editor keeps the draft and selection.
-                    .frame(height: vm.presentingChatPanel ? vm.chatSize.height - vm.bottomClearance : nil,
+                    .frame(height: chatOpen ? vm.chatSize.height - vm.bottomClearance : nil,
                            alignment: .top)
-                    .frame(height: vm.presentingChatPanel ? vm.notchSize.height - vm.bottomClearance : nil,
+                    .frame(height: chatOpen ? vm.notchSize.height - vm.bottomClearance : nil,
                            alignment: .top)
                     .allowsHitTesting(!vm.presentingChatPanel)
                     .background {
@@ -238,10 +240,11 @@ struct ContentView: View {
                     .conditionalModifier(true) { view in
                         let openAnimation = Animation.spring(response: 0.42 / min(2, max(0.5, openSpeed)), dampingFraction: 0.8, blendDuration: 0)
                         let closeAnimation = Animation.spring(response: 0.45, dampingFraction: 1.0, blendDuration: 0)
+                        let resizing = chatOpen && vm.attachmentPicker.isActive ? Animation.easeInOut(duration: 0.24) : openAnimation
                         
                         return view
                             .animation(
-                                vm.notchState == .open ? openAnimation : closeAnimation,
+                                chatOpen && reduceMotion ? nil : (vm.notchState == .open ? resizing : closeAnimation),
                                 value: NotchSurface(isOpen: vm.notchState == .open, size: vm.notchSize)
                             )
                             .animation(.smooth, value: gestureProgress)
@@ -354,6 +357,10 @@ struct ContentView: View {
         .preferredColorScheme(.dark)
         .environmentObject(vm)
         .environment(\.agentMarkNamespace, agentMarkNamespace)
+        .onChange(of: chatOpen) { _, open in
+            // A closing tab can remain mounted until its exit animation ends.
+            if !open { vm.attachmentPicker.cancel() }
+        }
         .onChange(of: vm.anyDropZoneTargeting) { _, isTargeted in
             anyDropDebounceTask?.cancel()
 

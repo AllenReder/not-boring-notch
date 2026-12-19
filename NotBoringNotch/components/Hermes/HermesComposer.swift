@@ -9,41 +9,61 @@ import UniformTypeIdentifiers
 /// user's preferred height or unmounting the composer that presented it.
 @MainActor @Observable
 final class HermesAttachmentPicker {
-    private var current: NSOpenPanel?
-    @ObservationIgnored private weak var recipient: ChatThread?
+    private final class Request {
+        weak var recipient: ChatThread?
+        var panel: NSOpenPanel?
+
+        init(_ chat: ChatThread) { recipient = chat }
+    }
+
+    private var current: Request?
 
     var isActive: Bool { current != nil }
 
-    func begin(for chat: ChatThread) -> NSOpenPanel? {
+    func begin(for chat: ChatThread, canPresent: @escaping () -> Bool,
+               present: @escaping (NSOpenPanel) -> Void) {
         guard !isActive, !HermesVoiceRecorder.requestingPermission,
-              HermesVoiceDraft.forChat(chat).canAttach else { return nil }
-        let panel = NSOpenPanel()
-        panel.allowedContentTypes = [.image]
-        panel.allowsMultipleSelection = true
-        panel.canChooseDirectories = false
-        recipient = chat
-        current = panel
-        return panel
+              HermesVoiceDraft.forChat(chat).canAttach else { return }
+        let request = Request(chat)
+        // ContentView supplies the surface animation. Even constructing an open
+        // panel can block AppKit, so wait for that transaction to finish first.
+        withAnimation(nil, completionCriteria: .removed) {
+            current = request
+        } completion: { [weak self, weak request] in
+            Task { @MainActor in
+                guard let self, let request, self.current === request else { return }
+                guard canPresent() else { self.current = nil; return }
+                let panel = NSOpenPanel()
+                panel.allowedContentTypes = [.image]
+                panel.allowsMultipleSelection = true
+                panel.canChooseDirectories = false
+                guard self.current === request else { return }
+                request.panel = panel
+                present(panel)
+            }
+        }
     }
 
     /// A stale panel can finish after a new thread (or a new panel) took over.
     func finish(_ panel: NSOpenPanel, urls: [URL], store: HermesChatStore) async -> Bool {
-        guard current === panel else { return false }
-        if let recipient, store.thread === recipient, !urls.isEmpty {
+        guard let request = current, request.panel === panel else { return false }
+        if let recipient = request.recipient, store.thread === recipient, !urls.isEmpty {
             await HermesVoiceDraft.forChat(recipient).importImages(urls)
         }
-        guard current === panel else { return false }
-        let restoreFocus = recipient != nil && store.thread === recipient
+        guard current === request else { return false }
         current = nil
-        recipient = nil
-        return restoreFocus
+        return request.recipient != nil && store.thread === request.recipient
     }
 
     func cancel(for chat: ChatThread) {
-        guard recipient === chat, let panel = current else { return }
+        guard current?.recipient === chat else { return }
+        cancel()
+    }
+
+    func cancel() {
+        guard let request = current else { return }
         current = nil
-        recipient = nil
-        panel.cancel(nil)
+        request.panel?.cancel(nil)
     }
 }
 
@@ -346,17 +366,20 @@ struct HermesComposer: View {
     }
 
     private func chooseImages() {
-        guard store.thread === chat, let panel = picker.begin(for: chat) else { return }
-        let owner = flight.textView?.window ?? NSApp.keyWindow
+        guard store.thread === chat, let owner = flight.textView?.window ?? NSApp.keyWindow else { return }
         let session = picker
-        panel.begin { [weak owner, weak panel] response in
-            guard let panel else { return }
-            let urls = response == .OK ? panel.urls : []
-            Task { @MainActor in
-                guard await session.finish(panel, urls: urls, store: store),
-                      let owner, owner.isVisible, NSApp.isActive,
-                      NSApp.keyWindow == nil || NSApp.keyWindow === panel || NSApp.keyWindow === owner else { return }
-                owner.makeKey()
+        session.begin(for: chat, canPresent: { [weak owner] in
+            store.thread === chat && owner?.isKeyWindow == true && NSApp.isActive
+        }) { [weak owner] panel in
+            panel.begin { [weak panel] response in
+                guard let panel else { return }
+                let urls = response == .OK ? panel.urls : []
+                Task { @MainActor in
+                    guard await session.finish(panel, urls: urls, store: store),
+                          let owner, owner.isVisible, NSApp.isActive,
+                          NSApp.keyWindow == nil || NSApp.keyWindow === panel || NSApp.keyWindow === owner else { return }
+                    owner.makeKey()
+                }
             }
         }
     }

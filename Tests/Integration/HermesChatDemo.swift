@@ -170,7 +170,7 @@ struct HermesChatDemo {
             store.model.drafts["atlas"] = draft
             try await wait(host) { editor.string == draft }
         }
-        try await checkPicker(picker, chat: chat, other: forge, store: store)
+        try await checkPicker(picker, chat: chat, other: forge, store: store, host: host)
         precondition(findEditor(host) === editor && store.model.drafts[chat.contactID] == editor.string)
         checkProjection(editor: editor, chat: chat)
         func pressReturn(_ flags: NSEvent.ModifierFlags = []) {
@@ -217,30 +217,45 @@ struct HermesChatDemo {
     /// Create panels without displaying them or interacting with the real desktop.
     @MainActor
     private static func checkPicker(_ picker: HermesAttachmentPicker, chat: ChatThread,
-                                    other: ChatThread, store: HermesChatStore) async throws {
+                                    other: ChatThread, store: HermesChatStore, host: NSView) async throws {
         let draft = HermesVoiceDraft.forChat(chat)
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".png")
         let data = DemoPictures.files[DemoPictures.desktopPath]!
         try data.write(to: url)
         defer { try? FileManager.default.removeItem(at: url) }
 
-        let first = picker.begin(for: chat)!
-        precondition(picker.isActive && picker.begin(for: chat) == nil)
+        func prepare() async throws -> NSOpenPanel {
+            var result: NSOpenPanel?
+            picker.begin(for: chat, canPresent: { store.thread === chat }) { result = $0 }
+            precondition(picker.isActive && result == nil, "Claim the notch before touching AppKit")
+            picker.begin(for: chat, canPresent: { true }) { _ in preconditionFailure("Duplicate picker") }
+            try await wait(host) { result != nil }
+            guard let result else { fatalError("Picker did not become ready") }
+            return result
+        }
+        picker.begin(for: chat, canPresent: { true }) { _ in preconditionFailure("Cancelled during collapse") }
+        picker.cancel(for: chat)
+        precondition(!picker.isActive)
+        picker.begin(for: chat, canPresent: { false }) { _ in preconditionFailure("Owner no longer active") }
+        try await wait(host) { !picker.isActive }
+        precondition(!picker.isActive)
+
+        let first = try await prepare()
         picker.cancel(for: other)
         precondition(picker.isActive)
         let cancelled = await picker.finish(first, urls: [], store: store)
         precondition(cancelled && !picker.isActive && draft.attachments.isEmpty)
 
-        let stale = picker.begin(for: other)!
-        picker.cancel(for: other)
-        let second = picker.begin(for: chat)!
+        let stale = try await prepare()
+        picker.cancel(for: chat)
+        let second = try await prepare()
         let refocus = await picker.finish(stale, urls: [url], store: store)
         precondition(!refocus && picker.isActive && draft.attachments.isEmpty)
         let ready = await picker.finish(second, urls: [url], store: store)
         precondition(ready && !picker.isActive && draft.attachments.count == 1 && draft.thumbnails.count == 1)
         draft.remove(draft.attachments[0])
 
-        let unreadable = picker.begin(for: chat)!
+        let unreadable = try await prepare()
         let missing = url.appendingPathExtension("missing")
         let failed = await picker.finish(unreadable, urls: [missing], store: store)
         precondition(failed && !picker.isActive && draft.attachments.isEmpty && draft.problem != nil)
