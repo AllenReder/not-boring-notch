@@ -20,6 +20,11 @@ struct HermesChatLayoutTests {
                      == .init(width: 640, height: 480))
         precondition(HermesChatLayout.edgeInset + HermesChatLayout.composerInset == 12)
 
+        let compact = HermesChatLayout.pickerSize(expanded: full, header: 32, bottomClearance: 0)
+        precondition(compact == CGSize(width: full.width, height: 48))
+        precondition(HermesChatLayout.pickerSize(expanded: .init(width: 600, height: 440),
+                                                 header: 24, bottomClearance: 10) == .init(width: 600, height: 50))
+
         // A 692 pt chat reserves 42 pt on either side for connection status and Settings.
         let width: CGFloat = 608
         precondition(HermesChatLayout.botSlotWidth(count: 0, available: 0).isFinite)

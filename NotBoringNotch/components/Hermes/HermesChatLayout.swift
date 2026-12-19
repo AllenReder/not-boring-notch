@@ -19,6 +19,12 @@ enum HermesChatLayout {
                       height: min(height, floor(screen.height * 0.8)))
     }
 
+    /// Leave only the top controls visible while the file picker owns the keyboard.
+    /// No minimum chat height applies to this temporary state.
+    static func pickerSize(expanded: CGSize, header: CGFloat, bottomClearance: CGFloat) -> CGSize {
+        CGSize(width: expanded.width, height: min(expanded.height, header + 2 * edgeInset + bottomClearance))
+    }
+
     /// Fit whole tabs before scrolling. A short list stays together and a long
     /// list scrolls before labels and tap targets get too narrow.
     static func botSlotWidth(count: Int, available: CGFloat) -> CGFloat {

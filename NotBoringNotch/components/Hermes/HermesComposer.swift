@@ -4,6 +4,49 @@ import HermesKit
 import SwiftUI
 import UniformTypeIdentifiers
 
+/// One picker belongs to one notch, even when several screens show a panel.
+/// Keep the session alive through thumbnail generation, without changing the
+/// user's preferred height or unmounting the composer that presented it.
+@MainActor @Observable
+final class HermesAttachmentPicker {
+    private var current: NSOpenPanel?
+    @ObservationIgnored private weak var recipient: ChatThread?
+
+    var isActive: Bool { current != nil }
+
+    func begin(for chat: ChatThread) -> NSOpenPanel? {
+        guard !isActive, !HermesVoiceRecorder.requestingPermission,
+              HermesVoiceDraft.forChat(chat).canAttach else { return nil }
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.image]
+        panel.allowsMultipleSelection = true
+        panel.canChooseDirectories = false
+        recipient = chat
+        current = panel
+        return panel
+    }
+
+    /// A stale panel can finish after a new thread (or a new panel) took over.
+    func finish(_ panel: NSOpenPanel, urls: [URL], store: HermesChatStore) async -> Bool {
+        guard current === panel else { return false }
+        if let recipient, store.thread === recipient, !urls.isEmpty {
+            await HermesVoiceDraft.forChat(recipient).importImages(urls)
+        }
+        guard current === panel else { return false }
+        let restoreFocus = recipient != nil && store.thread === recipient
+        current = nil
+        recipient = nil
+        return restoreFocus
+    }
+
+    func cancel(for chat: ChatThread) {
+        guard recipient === chat, let panel = current else { return }
+        current = nil
+        recipient = nil
+        panel.cancel(nil)
+    }
+}
+
 struct HermesComposer: View {
     let chat: ChatThread
     let name: String
@@ -19,9 +62,7 @@ struct HermesComposer: View {
     @State private var recorder = HermesVoiceRecorder()
     @State private var discardEarlier = false
     @State private var player: AVAudioPlayer?
-    @State private var picker: NSOpenPanel?
-    private static var choosingPhotos = false
-    static var presentingPanel: Bool { choosingPhotos || HermesVoiceRecorder.requestingPermission }
+    @Environment(HermesAttachmentPicker.self) private var picker
 
     private var canSend: Bool {
         !files.busy && !recorder.active && store.canSend(chat, hasAttachments: !files.attachments.isEmpty)
@@ -89,7 +130,7 @@ struct HermesComposer: View {
         .onDisappear {
             recorder.cancel()
             stopPreview()
-            picker?.cancel(nil)
+            picker.cancel(for: chat)
         }
         .task(id: player.map(ObjectIdentifier.init)) {
             guard let current = player else { return }
@@ -308,20 +349,18 @@ struct HermesComposer: View {
     }
 
     private func chooseImages() {
-        guard !Self.presentingPanel else { return }
-        let panel = NSOpenPanel()
-        panel.allowedContentTypes = [.image]
-        panel.allowsMultipleSelection = true
-        panel.canChooseDirectories = false
-        let owner = NSApp.keyWindow
-        picker = panel
-        Self.choosingPhotos = true
-        panel.begin { response in
-            picker = nil
-            Self.choosingPhotos = false
-            guard store.thread === chat else { return }
-            owner?.makeKey()
-            if response == .OK { Task { await files.importImages(panel.urls) } }
+        guard store.thread === chat, let panel = picker.begin(for: chat) else { return }
+        let owner = flight.textView?.window ?? NSApp.keyWindow
+        let session = picker
+        panel.begin { [weak owner, weak panel] response in
+            guard let panel else { return }
+            let urls = response == .OK ? panel.urls : []
+            Task { @MainActor in
+                guard await session.finish(panel, urls: urls, store: store),
+                      let owner, owner.isVisible, NSApp.isActive,
+                      NSApp.keyWindow == nil || NSApp.keyWindow === panel || NSApp.keyWindow === owner else { return }
+                owner.makeKey()
+            }
         }
     }
 

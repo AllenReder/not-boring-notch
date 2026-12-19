@@ -39,13 +39,25 @@ class NotchViewModel: NSObject, ObservableObject {
     /// The middle of the closed notch that content keeps out of: the camera housing and a margin.
     @Published var closedNotchGap: CGFloat = getClosedNotchGap()
 
+    let attachmentPicker = HermesAttachmentPicker()
+    var pickingAttachment: Bool {
+        notchState == .open && coordinator.currentView == .chat && attachmentPicker.isActive
+    }
+
+    var chatSize: CGSize {
+        HermesChatLayout.size(on: getScreenFrame(screenUUID)?.size, preferred: HermesAppearance.shared.preferredSize)
+    }
+
+    var bottomClearance: CGFloat { effectiveClosedNotchHeight == 0 ? 10 : 0 }
+
     /// The surface the notch is drawing: the closed notch, or the size the open tab asks for.
     /// Derived, so the open state and the tab can never disagree about it.
     var notchSize: CGSize {
         guard notchState == .open else { return closedNotchSize }
         if coordinator.currentView == .chat {
-            return HermesChatLayout.size(on: getScreenFrame(screenUUID)?.size,
-                                         preferred: HermesAppearance.shared.preferredSize)
+            guard pickingAttachment else { return chatSize }
+            return HermesChatLayout.pickerSize(expanded: chatSize, header: notchHeaderHeight,
+                                               bottomClearance: bottomClearance)
         }
         let declared = coordinator.currentView.expandedSize
         // A tab that knows how tall what it is showing is asks for that instead of the whole

@@ -186,6 +186,13 @@ struct ContentView: View {
                     .frame(alignment: .top)
                     .padding(.horizontal, wallInset)
                     .padding([.horizontal, .bottom], contentInset)
+                    // Clip the mounted chat from below. The transcript keeps its
+                    // scroll position and the text editor keeps the draft and selection.
+                    .frame(height: vm.pickingAttachment ? vm.chatSize.height - vm.bottomClearance : nil,
+                           alignment: .top)
+                    .frame(height: vm.pickingAttachment ? vm.notchSize.height - vm.bottomClearance : nil,
+                           alignment: .top)
+                    .allowsHitTesting(!vm.pickingAttachment)
                     .background {
                         let ambientColor = (musicManager.isPlaying && Defaults[.playerColorTinting]) ? musicManager.avgColor.map { Color(nsColor: $0) } : nil
                         LiquidGlassNotchBackground(
@@ -207,10 +214,7 @@ struct ContentView: View {
                         color: ((vm.notchState == .open || isHovering) && Defaults[.enableShadow])
                             ? .black.opacity(0.7) : .clear, radius: Defaults[.cornerRadiusScaling] ? 6 : 4
                     )
-                    .padding(
-                        .bottom,
-                        vm.effectiveClosedNotchHeight == 0 ? 10 : 0
-                    )
+                    .padding(.bottom, vm.bottomClearance)
                 
                 mainLayout
                     .frame(
@@ -507,6 +511,9 @@ struct ContentView: View {
                         case .chat:
                             if !coordinator.screenLocked {
                                 HermesChatView(onClose: vm.close)
+                                    .environment(vm.attachmentPicker)
+                                    .opacity(vm.pickingAttachment ? 0 : 1)
+                                    .accessibilityHidden(vm.pickingAttachment)
                                     .modifier(KeyboardNotchTab(tab: .chat))
                                     .onDisappear { coordinator.hideChat(on: vm) }
                             }

@@ -69,7 +69,10 @@ struct HermesChatDemo {
         let window = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.borderless],
                               backing: .buffered, defer: false)
         var closed = false
-        let host = NSHostingView(rootView: HermesChatView(onClose: { closed = true }).frame(width: size.width, height: size.height)
+        let picker = HermesAttachmentPicker()
+        let host = NSHostingView(rootView: HermesChatView(onClose: { closed = true })
+            .environment(picker)
+            .frame(width: size.width, height: size.height)
             .foregroundStyle(.white).background(.black))
         window.contentView = host
         window.appearance = NSAppearance(named: .darkAqua)
@@ -164,6 +167,8 @@ struct HermesChatDemo {
             store.model.drafts["atlas"] = draft
             try await wait(host) { editor.string == draft }
         }
+        try await checkPicker(picker, chat: chat, other: forge, store: store)
+        precondition(findEditor(host) === editor && store.model.drafts[chat.contactID] == editor.string)
         checkProjection(editor: editor, chat: chat)
         func pressReturn(_ flags: NSEvent.ModifierFlags = []) {
             editor.keyDown(with: NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags,
@@ -204,6 +209,40 @@ struct HermesChatDemo {
         precondition(store.thread === chat && !chat.state.isRunning && chat.state.items.count >= count + 2)
         try await checkLiveReplies(in: window, host: host, chat: chat)
         print("Passed: \(count) history rows, Command-1/2/3/9 switching, pending approval, reopening, drafts, IME, newline, sending and background reply")
+    }
+
+    /// Create panels without displaying them or interacting with the real desktop.
+    @MainActor
+    private static func checkPicker(_ picker: HermesAttachmentPicker, chat: ChatThread,
+                                    other: ChatThread, store: HermesChatStore) async throws {
+        let draft = HermesVoiceDraft.forChat(chat)
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".png")
+        let data = DemoPictures.files[DemoPictures.desktopPath]!
+        try data.write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+
+        let first = picker.begin(for: chat)!
+        precondition(picker.isActive && picker.begin(for: chat) == nil)
+        picker.cancel(for: other)
+        precondition(picker.isActive)
+        let cancelled = await picker.finish(first, urls: [], store: store)
+        precondition(cancelled && !picker.isActive && draft.attachments.isEmpty)
+
+        let stale = picker.begin(for: other)!
+        picker.cancel(for: other)
+        let second = picker.begin(for: chat)!
+        let refocus = await picker.finish(stale, urls: [url], store: store)
+        precondition(!refocus && picker.isActive && draft.attachments.isEmpty)
+        let ready = await picker.finish(second, urls: [url], store: store)
+        precondition(ready && !picker.isActive && draft.attachments.count == 1 && draft.thumbnails.count == 1)
+        draft.remove(draft.attachments[0])
+
+        let unreadable = picker.begin(for: chat)!
+        let missing = url.appendingPathExtension("missing")
+        let failed = await picker.finish(unreadable, urls: [missing], store: store)
+        precondition(failed && !picker.isActive && draft.attachments.isEmpty && draft.problem != nil)
+        draft.problem = nil
+        print("Passed: attachment picker cancellation, stale callbacks, preview and read failure")
     }
 
     private static func checkTransition() {
