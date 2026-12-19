@@ -188,6 +188,10 @@ class MusicManager: ObservableObject {
     // MARK: - Update Methods
     @MainActor
     private func updateFromPlaybackState(_ state: PlaybackState) {
+        var state = state
+        state.duration = EstimatedPosition.validTime(state.duration)
+        state.currentTime = EstimatedPosition.validTime(state.currentTime)
+        if !state.playbackRate.isFinite { state.playbackRate = 1 }
         // Check for playback state changes (playing/paused)
         if state.isPlaying != self.isPlaying {
             NSLog("Playback state changed: \(state.isPlaying ? "Playing" : "Paused")")

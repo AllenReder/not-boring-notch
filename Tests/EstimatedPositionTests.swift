@@ -36,6 +36,9 @@ struct EstimatedPositionTestsRunner {
     static let now = Date(timeIntervalSinceReferenceDate: 1_000_000)
 
     static func main() {
+        for value in [Double.nan, .infinity, -.infinity, -1, Double(Int.max)] {
+            checkHolds(EstimatedPosition.validTime(value) == 0)
+        }
         testPausedReportsTheLastKnownPosition()
         testPlayingExtrapolatesFromTheReport()
         testEstimateIsClampedToTheTrack()

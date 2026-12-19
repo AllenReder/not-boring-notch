@@ -25,8 +25,9 @@ extension NSImage {
                 return
             }
             
-            let width = cgImage.width
-            let height = cgImage.height
+            let scale = min(1, 64.0 / Double(max(cgImage.width, cgImage.height)))
+            let width = max(1, Int((Double(cgImage.width) * scale).rounded()))
+            let height = max(1, Int((Double(cgImage.height) * scale).rounded()))
             let totalPixels = width * height
             
             guard let context = CGContext(data: nil,
@@ -42,6 +43,7 @@ extension NSImage {
                 return
             }
             
+            context.interpolationQuality = .high
             context.draw(cgImage, in: CGRect(x: 0, y: 0, width: width, height: height))
             
             guard let data = context.data else {
