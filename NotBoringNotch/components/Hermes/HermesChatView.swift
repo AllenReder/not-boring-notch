@@ -60,6 +60,7 @@ private struct HermesConversation: View {
     let onClose: () -> Void
     private let store = HermesChatStore.shared
     @State private var flight = HermesSendFlight()
+    @State private var suggestions = HermesSlashSelection()
 
     var body: some View {
         VStack(spacing: 10) {
@@ -78,6 +79,10 @@ private struct HermesConversation: View {
                 }
             }
         }
+        .simultaneousGesture(TapGesture().onEnded {
+            let draft = store.model.drafts[chat.contactID]
+            if suggestions.query(in: draft) != nil { suggestions.dismiss(draft) }
+        })
         if case .failed(let reason) = chat.phase {
             HStack {
                 Text(reason).lineLimit(2).help(reason)
@@ -88,7 +93,7 @@ private struct HermesConversation: View {
             Text(reason).lineLimit(2).help(reason).foregroundStyle(.orange)
         }
         HermesPendingView(chat: chat)
-        HermesComposer(chat: chat, name: bot.name, onClose: onClose)
+        HermesComposer(chat: chat, bot: bot, suggestions: suggestions, onClose: onClose)
             .layoutPriority(1)
             .onChange(of: chat.prefill, initial: true) {
                 guard let text = chat.prefill, store.thread === chat else { return }

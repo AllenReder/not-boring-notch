@@ -170,6 +170,8 @@ struct HermesChatDemo {
             store.model.drafts["atlas"] = draft
             try await wait(host) { editor.string == draft }
         }
+        try await checkSlashCommands(in: window, host: host, editor: editor, chat: chat, store: store)
+        precondition(!closed, "Escape dismisses the menu before the notch")
         try await checkPicker(picker, chat: chat, other: forge, store: store, host: host)
         precondition(findEditor(host) === editor && store.model.drafts[chat.contactID] == editor.string)
         checkProjection(editor: editor, chat: chat)
@@ -212,6 +214,73 @@ struct HermesChatDemo {
         precondition(store.thread === chat && !chat.state.isRunning && chat.state.items.count >= count + 2)
         try await checkLiveReplies(in: window, host: host, chat: chat)
         print("Passed: \(count) history rows, Command-1/2/3/9 switching, pending approval, reopening, drafts, IME, newline, sending and background reply")
+    }
+
+    @MainActor
+    private static func checkSlashCommands(in window: NSWindow, host: NSView, editor: NSTextView,
+                                           chat: ChatThread, store: HermesChatStore) async throws {
+        let source = editor.string
+        let sends = chat.sends
+        let catalog = chat.availableCommands
+        precondition(catalog.count > 6 && catalog.contains { $0.name == "/status" })
+        for ordinary in ["https://example.org/docs", "/usr/bin", "1/2", "hello/", "//", "/status ", "/a\n"] {
+            precondition(HermesSlashQuery(ordinary) == nil)
+        }
+        let query = HermesSlashQuery("帮我 📝 /Re")!
+        let options = query.matches(in: catalog)
+        precondition(options.first?.name == "/release-notes" && options.last?.name == "/compress")
+        precondition(HermesSlashQuery("/status")!.matches(in: catalog).isEmpty)
+
+        func draft(_ text: String) async throws {
+            store.model.drafts[chat.contactID] = text
+            try await wait(host) { editor.string == text }
+            precondition(editor.string == text)
+            window.makeFirstResponder(editor)
+            try await Task.sleep(for: .milliseconds(70))
+        }
+        func key(_ code: UInt16, _ char: String, _ flags: NSEvent.ModifierFlags = []) {
+            editor.keyDown(with: NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags,
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
+                characters: char, charactersIgnoringModifiers: char, isARepeat: false, keyCode: code)!)
+        }
+        try await draft("/")
+        key(126, "\u{f700}")
+        key(48, "\t")
+        precondition(store.thread === chat && editor.string == catalog.last!.name + " ", "Up wraps and Tab completes")
+        try await draft("前文 📝 /rel")
+        key(36, "\r")
+        precondition(editor.string == "前文 📝 /release-notes " && chat.sends == sends)
+        try await draft("/st")
+        key(53, "\u{1b}")
+        key(125, "\u{f701}")
+        precondition(editor.string == "/st")
+        try await draft("/bt")
+        key(36, "\r")
+        precondition(editor.string == "/btw " && chat.sends == sends)
+        key(36, "\r")
+        precondition(chat.sends == sends && editor.string == "/btw ", "An empty side question is not a prompt")
+        try await draft("   /btw  ")
+        key(36, "\r")
+        precondition(chat.sends == sends && editor.string == "   /btw  ")
+        try await draft("正文 /st")
+        editor.setSelectedRange(NSRange(location: 1, length: 0))
+        editor.insertText("字", replacementRange: editor.selectedRange())
+        try await Task.sleep(for: .milliseconds(70))
+        key(126, "\u{f700}")
+        precondition(editor.selectedRange().location == 0 && editor.string == "正字文 /st",
+                     "Editing earlier text must leave the arrow keys with AppKit")
+        try await draft("/st")
+        key(36, "\r", .shift)
+        precondition(chat.sends == sends && editor.string == "/st\n")
+        try await draft("/st")
+        editor.setMarkedText("ni", selectedRange: NSRange(location: 2, length: 0),
+                             replacementRange: NSRange(location: NSNotFound, length: 0))
+        key(36, "\r")
+        precondition(chat.sends == sends && !editor.string.hasSuffix("/status "))
+        editor.unmarkText()
+        try await draft(source)
+        precondition(chat.sends == sends && store.thread === chat)
+        print("Passed: per-agent slash commands, filtering, keyboard selection, IME, paths and argument handling")
     }
 
     /// Create panels without displaying them or interacting with the real desktop.

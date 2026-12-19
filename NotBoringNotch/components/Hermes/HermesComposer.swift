@@ -69,7 +69,8 @@ final class HermesAttachmentPicker {
 
 struct HermesComposer: View {
     let chat: ChatThread
-    let name: String
+    let bot: HermesKit.Contact
+    let suggestions: HermesSlashSelection
     let onClose: () -> Void
     @Environment(HermesSendFlight.self) private var flight
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -84,8 +85,45 @@ struct HermesComposer: View {
     @State private var player: AVAudioPlayer?
     @Environment(HermesAttachmentPicker.self) private var picker
 
+    private struct CatalogRequest: Equatable {
+        let target: ChatThread.AttachmentTarget?
+        let refresh: Int
+    }
+    @State private var catalog: HermesSlashMenu.Catalog = .loading
+    @State private var refresh = 0
+    @State private var menuSpace: CGFloat = 0
+
+    private var text: String { store.model.drafts[chat.contactID] }
+    private var acceptsCommands: Bool {
+        chat.canSend && !files.busy && files.attachments.isEmpty && !recorder.active && !picker.isActive
+    }
+    private var query: HermesSlashQuery? {
+        acceptsCommands ? suggestions.query(in: text) : nil
+    }
+    private var matches: [SlashCommand] {
+        query?.matches(in: chat.availableCommands) ?? []
+    }
+    private var showsMenu: Bool {
+        guard let query else { return false }
+        return !matches.isEmpty || query.word.isEmpty || (chat.commands.isEmpty && catalog != .ready)
+    }
+
     private var canSend: Bool {
-        !files.busy && !recorder.active && store.canSend(chat, hasAttachments: !files.attachments.isEmpty)
+        guard !files.busy, !recorder.active, store.canSend(chat, hasAttachments: !files.attachments.isEmpty)
+        else { return false }
+        let message = text.drop(while: \.isWhitespace)
+        guard files.attachments.isEmpty, message.first == "/" else { return true }
+        // Never race the first commands.catalog request by sending the typed
+        // command to the model as an ordinary message.
+        let token = message.prefix { !$0.isWhitespace }
+        if HermesSlashQuery(String(token)) == nil { return true }
+        if chat.commands.isEmpty && (catalog == .loading || (catalog == .failed && showsMenu)) { return false }
+        if token == "/" { return false }
+        if let command = chat.commands.first(where: { $0.name.lowercased() == token.lowercased() }) {
+            guard chat.availableCommands.contains(command) else { return false }
+            if command.requiresArgument && message.dropFirst(token.count).allSatisfy(\.isWhitespace) { return false }
+        }
+        return true
     }
 
     var body: some View {
@@ -142,11 +180,36 @@ struct HermesComposer: View {
                     .composerGlass(in: .capsule)
             } else {
                 GlassEffectContainer(spacing: 6) { input }
+                    .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named(FlightSpace.chat)).minY } action: {
+                        menuSpace = $0
+                    }
+                    .overlay(alignment: .top) { commandMenu }
             }
         }
         .padding([.horizontal, .bottom], HermesChatLayout.composerInset)
         .font(.system(size: 14))
         .buttonStyle(.plain)
+        .onChange(of: text) { _, value in
+            suggestions.reset()
+            if let editor = flight.textView, editor.string == value, !canComplete(in: editor) {
+                suggestions.dismiss(value)
+            }
+        }
+        .onChange(of: query != nil) { _, opened in
+            if opened && catalog != .loading { refresh += 1 }
+        }
+        .task(id: CatalogRequest(target: chat.attachmentTarget, refresh: refresh)) {
+            guard let target = chat.attachmentTarget else { return }
+            catalog = .loading
+            let loaded = await chat.loadCommands()
+            guard !Task.isCancelled, chat.attachmentTarget == target else { return }
+            catalog = loaded ? .ready : .failed
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSTextView.didChangeSelectionNotification)) { notice in
+            guard let editor = notice.object as? NSTextView, editor === flight.textView,
+                  editor.string == text, query != nil else { return }
+            if !canComplete(in: editor) { suggestions.dismiss(text) }
+        }
         .onDisappear {
             recorder.cancel()
             stopPreview()
@@ -161,12 +224,77 @@ struct HermesComposer: View {
         }
     }
 
+    private var commandMenu: some View {
+        ZStack {
+            if showsMenu {
+                HermesSlashMenu(bot: bot, items: matches, selection: suggestions, catalog: catalog,
+                                maxHeight: min(248, menuSpace * 0.52), pick: complete, retry: { refresh += 1 })
+                    .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
+            }
+        }
+        .animation(reduceMotion ? nil : .spring(duration: 0.4, bounce: 0.12), value: showsMenu)
+        .padding(.leading, 50) // Align with the text capsule, clear of the attachment control.
+        .padding(.trailing, primaryAction == .send ? 0 : 50)
+        .alignmentGuide(.top) { $0[.bottom] + 10 }
+    }
+
+    private func openCommands() {
+        guard acceptsCommands, store.thread === chat, text.isEmpty,
+              let editor = flight.textView, !editor.hasMarkedText() else { return }
+        editor.window?.makeFirstResponder(editor)
+        editor.insertText("/", replacementRange: NSRange(location: 0, length: 0))
+    }
+
+    private func canComplete(in editor: NSTextView) -> Bool {
+        !editor.hasMarkedText() && editor.selectedRange() == NSRange(location: editor.string.utf16.count, length: 0)
+    }
+
+    private func complete(_ command: SlashCommand) {
+        guard store.thread === chat, let query, matches.contains(command),
+              let editor = flight.textView, editor.string == text, canComplete(in: editor) else { return }
+        editor.window?.makeFirstResponder(editor)
+        editor.insertText(command.name + " ", replacementRange: query.range)
+        suggestions.reset()
+    }
+
+    private func handleCommandKey(_ key: UInt16) -> Bool {
+        guard [36, 76, 48, 53, 125, 126].contains(key), showsMenu,
+              store.thread === chat, flight.textView?.string == text else { return false }
+        if key == 53 {
+            suggestions.dismiss(text)
+            return true
+        }
+        let items = matches
+        guard !items.isEmpty else { return false }
+        switch key {
+        case 125, 126: suggestions.move(key == 125 ? 1 : -1, in: items)
+        case 36, 76, 48:
+            if let command = suggestions.selected(in: items) { complete(command) }
+        default: return false
+        }
+        return true
+    }
+
+    private var commandButton: some View {
+        Button(action: openCommands) {
+            Text(verbatim: "/").font(.system(size: 13, weight: .bold, design: .rounded))
+                .frame(width: 18, height: 18)
+                .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(lineWidth: 1.4))
+                .foregroundStyle(.white.opacity(0.7))
+                .frame(width: 32, height: 32)
+                .contentShape(Rectangle())
+        }
+        .accessibilityLabel("Commands and skills")
+        .help("Commands and skills")
+        .focusable(false)
+    }
+
     private enum Action { case voice, stop, upload, send }
 
     private var primaryAction: Action {
         if files.busy || chat.isUploading { return .upload }
-        if chat.state.isRunning && !canSend { return .stop }
         let draft = store.model.drafts[chat.contactID]
+        if chat.state.isRunning && !canSend && draft.drop(while: \.isWhitespace).first != "/" { return .stop }
         return files.attachments.isEmpty && draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             ? .voice : .send
     }
@@ -178,6 +306,7 @@ struct HermesComposer: View {
         )
         let action = primaryAction
         let expanded = action == .send
+        let showCommands = action == .voice && acceptsCommands && draft.wrappedValue.isEmpty
         // Keep recording available for a captioned note while typing or waiting for a reply.
         let inlineMic = (expanded || action == .stop) && files.voiceNote == nil
         // When several lines disappear, the outer stack already relocates the
@@ -191,11 +320,12 @@ struct HermesComposer: View {
                 .composerGlass(in: .circle, interactive: true)
                 .disabled(!files.canAttach)
             HermesEditor(text: draft, font: .systemFont(ofSize: HermesAppearance.shared.textSize),
-                         submit: { submit() }, cycle: store.cycle, onClose: onClose, paste: paste)
+                         submit: { submit() }, cycle: store.cycle, onClose: onClose, paste: paste,
+                         commandKey: handleCommandKey)
                 .hermesFlightEditor()
                 .overlay(alignment: .topLeading) {
                     if draft.wrappedValue.isEmpty {
-                        Text("Message \(name)")
+                        Text("Message \(bot.name)")
                             .font(.system(size: HermesAppearance.shared.textSize))
                             .foregroundStyle(.secondary)
                             .padding(.top, 4)
@@ -204,15 +334,17 @@ struct HermesComposer: View {
                             .transition(.asymmetric(insertion: .opacity, removal: .identity))
                     }
                 }
-                .accessibilityLabel("Message \(name)")
+                .accessibilityLabel("Message \(bot.name)")
                 .padding(.vertical, 4)
                 .padding(.leading, 14)
-                .padding(.trailing, (expanded ? 50 : 14) + (inlineMic ? 32 : 0))
+                .padding(.trailing, (expanded ? 50 : 14) + (inlineMic || showCommands ? 32 : 0))
                 .frame(maxWidth: .infinity, minHeight: 40)
                 .composerGlass(in: .rect(cornerRadius: 20, style: .circular))
                 .hermesFlightSource()
                 .overlay(alignment: .bottomTrailing) {
-                    if inlineMic {
+                    if showCommands {
+                        commandButton.padding(.bottom, 4).padding(.trailing, 6)
+                    } else if inlineMic {
                         microphone(size: 32)
                             .foregroundStyle(.white.opacity(0.7))
                             .padding(.bottom, 4)
@@ -253,7 +385,9 @@ struct HermesComposer: View {
             case .send:
                 EmptyView()
             }
-            Button { submit() } label: {
+            Button {
+                if !handleCommandKey(36) { submit() }
+            } label: {
                 Image(systemName: "paperplane.fill")
                     .font(.system(size: 17, weight: .medium))
                     .foregroundStyle(.white)
@@ -265,7 +399,7 @@ struct HermesComposer: View {
                     .clipShape(Capsule())
                     .contentShape(Capsule())
             }
-            .disabled(!send || !canSend)
+            .disabled(!send || (!canSend && matches.isEmpty))
             .allowsHitTesting(send)
             .accessibilityHidden(!send)
             .accessibilityLabel("Send")
@@ -463,6 +597,7 @@ private struct HermesEditor: NSViewRepresentable {
     let cycle: (Bool) -> Void
     let onClose: () -> Void
     let paste: (NSPasteboard) -> Bool
+    let commandKey: (UInt16) -> Bool
 
     func makeNSView(context: Context) -> NSScrollView {
         let scroll = NSScrollView()
@@ -492,6 +627,7 @@ private struct HermesEditor: NSViewRepresentable {
     func updateNSView(_ scroll: NSScrollView, context: Context) {
         guard let editor = scroll.documentView as? Editor else { return }
         if !editor.hasMarkedText(), editor.font != font { editor.font = font }
+        editor.commandKey = commandKey
         editor.submit = submit
         editor.cycle = cycle
         editor.onClose = onClose
@@ -520,6 +656,7 @@ private struct HermesEditor: NSViewRepresentable {
     }
 
     private final class Editor: NSTextView {
+        var commandKey: ((UInt16) -> Bool)?
         var submit: (() -> Void)?
         var cycle: ((Bool) -> Void)?
         var onClose: (() -> Void)?
@@ -558,6 +695,8 @@ private struct HermesEditor: NSViewRepresentable {
             guard !hasMarkedText(), event.modifierFlags.isDisjoint(with: [.command, .control, .option]) else {
                 return super.keyDown(with: event)
             }
+            if !event.modifierFlags.contains(.shift), !event.isARepeat || [125, 126].contains(event.keyCode),
+               commandKey?(event.keyCode) == true { return }
             switch event.keyCode {
             case 36, 76: // Return, keypad Enter
                 if event.modifierFlags.contains(.shift) { insertNewline(nil) }

@@ -11,6 +11,10 @@ private final class EchoGateway {
     private let session: JSONValue = "local-test-chat"
     private(set) var firstClientSessions: JSONValue?
 
+    var submittedTexts: [String] {
+        history.compactMap { $0["role"] == "user" ? $0["text"]?.stringValue : nil }
+    }
+
     func stop() {
         tasks.forEach { $0.cancel() }
         sockets.forEach { $0.close() }
@@ -68,6 +72,35 @@ private final class EchoGateway {
                    "last_sequence": .number(Double(sequence)), "display_messages": .array(history)])
         case "session.history":
             reply(["messages": .array(history), "display_messages": .array(history)])
+        case "commands.catalog":
+            precondition(frame["params"]?["session_id"] == session)
+            reply([
+                "pairs": [["/status", "Session status"], ["/new", "New chat"], ["/model", "Desktop only"],
+                          ["/translate", "Translate text"], ["/retry", "Edit last message"]],
+                "commands": ["/status": [:], "/new": [:], "/model": ["desktop": "hidden"]],
+                "skills": ["/translate": ["origin": "bundled"]],
+            ])
+        case "command.dispatch":
+            precondition(frame["params"]?["session_id"] == session)
+            let argument = frame["params"]?["arg"]
+            switch frame["params"]?["name"]?.stringValue {
+            case "status":
+                precondition(argument == "")
+                deliver(["jsonrpc": "2.0", "id": frame["id"] ?? .null,
+                         "error": ["code": 4018, "message": "not a quick/plugin/bundle/skill command: status"]],
+                        to: socket)
+            case "translate":
+                precondition(argument == "Good morning  早安")
+                reply(["type": "skill", "message": "Translate: Good morning  早安"])
+            case "retry":
+                precondition(argument == "")
+                reply(["type": "prefill", "message": "Edit before sending"])
+            default:
+                preconditionFailure("Unexpected command dispatch")
+            }
+        case "slash.exec":
+            precondition(frame["params"]?["session_id"] == session && frame["params"]?["command"] == "/status")
+            reply(["output": "Scout is ready"])
         case "prompt.submit":
             precondition(frame["params"]?["session_id"] == session)
             precondition(frame["params"]?["profile"] == "scout")
@@ -107,7 +140,46 @@ struct HermesConversationTests {
         precondition(condition(), "Timed out waiting for a chat update")
     }
 
+    private static func checkCommands() async throws {
+        let gateway = EchoGateway()
+        defer { gateway.stop() }
+        let store = try await gateway.client()
+        let chat = store.thread!
+        try await wait { chat.canSend }
+        await chat.loadCommands()
+        precondition(chat.commands == [
+            SlashCommand(name: "/status", description: "Session status", kind: .command),
+            SlashCommand(name: "/translate", description: "Translate text", kind: .skill),
+            SlashCommand(name: "/retry", description: "Edit last message", kind: .command),
+        ])
+
+        func send(_ text: String) {
+            store.appendDraft(text, to: chat.contactID)
+            precondition(store.canSend(chat))
+            store.send(chat)
+            precondition(store.model.drafts[chat.contactID].isEmpty)
+        }
+        send("/status")
+        try await wait { chat.state.items.last?.content == .output("Scout is ready") }
+        precondition(chat.state.items.map(\.content) == [.user("/status"), .output("Scout is ready")])
+        precondition(!chat.state.isRunning && gateway.submittedTexts.isEmpty)
+
+        let skill = "/translate   Good morning  早安"
+        send(skill)
+        try await wait { !chat.state.isRunning && chat.state.items.count >= 4 }
+        precondition(chat.state.items.suffix(2).map(\.content) == [
+            .user(skill), .assistant("Echo: Translate: Good morning  早安"),
+        ])
+        send("/retry")
+        store.appendDraft("New draft", to: chat.contactID)
+        try await wait { chat.prefill == "Edit before sending" }
+        precondition(store.model.drafts[chat.contactID] == "New draft")
+        precondition(chat.state.items.count == 4 && gateway.submittedTexts == ["Translate: Good morning  早安"])
+        print("Passed: slash catalog, built-in fallback, skill arguments and editable prefill")
+    }
+
     static func main() async throws {
+        try await checkCommands()
         let gateway = EchoGateway()
         defer { gateway.stop() }
         let first = try await gateway.client()
