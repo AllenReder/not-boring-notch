@@ -174,6 +174,7 @@ struct HermesChatDemo {
             store.model.drafts["atlas"] = draft
             try await wait(host) { editor.string == draft }
         }
+        try await checkGlass(in: window, host: host, editor: editor, chat: chat)
         try await checkSlashCommands(in: window, host: host, editor: editor, chat: chat, store: store)
         precondition(!closed, "Escape dismisses the menu before the notch")
         try await checkPicker(picker, chat: chat, other: forge, store: store, host: host)
@@ -218,6 +219,32 @@ struct HermesChatDemo {
         precondition(store.thread === chat && !chat.state.isRunning && chat.state.items.count >= count + 2)
         try await checkLiveReplies(in: window, host: host, chat: chat)
         print("Passed: \(count) history rows, Command-1/2/3/9 switching, pending approval, reopening, drafts, IME, newline, sending and background reply")
+    }
+
+    @MainActor
+    private static func checkGlass(in window: NSWindow, host: NSView, editor: NSTextView, chat: ChatThread) async throws {
+        let size = CGSize(width: 40, height: 40)
+        let lifted = HermesGlassTransform(size: size, drag: .zero, field: false)
+        let pulled = HermesGlassTransform(size: size, drag: CGSize(width: 100, height: 0), field: false)
+        let neutral = HermesGlassTransform(size: size, drag: nil, field: false)
+        precondition(lifted.scale.width > 1 && lifted.scale.height == lifted.scale.width)
+        precondition(pulled.scale.width > lifted.scale.width && pulled.scale.height < lifted.scale.height)
+        precondition((0...24).contains(pulled.offset.width) && pulled.offset.height == 0)
+        precondition(neutral.scale == CGSize(width: 1, height: 1) && neutral.offset == .zero)
+
+        // Exercise the actual send button without submitting or asking for permission.
+        let text = editor.string
+        let sends = chat.sends
+        let point = NSPoint(x: host.bounds.width - HermesChatLayout.composerInset - 24,
+                            y: HermesChatLayout.composerInset + 20)
+        for kind in [NSEvent.EventType.leftMouseDown, .leftMouseDragged, .leftMouseUp] {
+            let location = kind == .leftMouseDown ? point : NSPoint(x: point.x - 94, y: point.y + 56)
+            window.sendEvent(NSEvent.mouseEvent(with: kind, location: location, modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                context: nil, eventNumber: 1, clickCount: 1, pressure: 1)!)
+            try await Task.sleep(for: .milliseconds(75))
+        }
+        precondition(chat.sends == sends && editor.string == text && findEditor(host) === editor)
     }
 
     @MainActor

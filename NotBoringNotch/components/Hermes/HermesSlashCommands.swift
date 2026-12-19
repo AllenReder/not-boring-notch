@@ -38,8 +38,19 @@ struct HermesSlashQuery: Equatable {
 final class HermesSlashSelection {
     var highlighted: String?
     private var dismissed: String?
+    @ObservationIgnored private var pointer = NSEvent.mouseLocation
+
+    /// A newly shown or keyboard-scrolled row can arrive under a stationary
+    /// pointer. Do not let those hover events undo keyboard selection.
+    func hover(_ name: String) {
+        let location = NSEvent.mouseLocation
+        guard location != pointer else { return }
+        pointer = location
+        highlighted = name
+    }
 
     func reset() {
+        pointer = NSEvent.mouseLocation
         highlighted = nil
         dismissed = nil
     }
@@ -60,6 +71,7 @@ final class HermesSlashSelection {
 
     func move(_ step: Int, in items: [SlashCommand]) {
         guard !items.isEmpty else { return }
+        pointer = NSEvent.mouseLocation
         let i = items.firstIndex { $0.name == highlighted } ?? 0
         highlighted = items[(i + step + items.count) % items.count].name
     }
@@ -165,7 +177,9 @@ struct HermesSlashMenu: View {
                         }
                         .buttonStyle(.plain)
                         .focusable(false)
-                        .onHover { if $0 { selection.highlighted = command.name } }
+                        .onContinuousHover { phase in
+                            if case .active = phase { selection.hover(command.name) }
+                        }
                         .accessibilityAddTraits(active ? .isSelected : [])
                         .help(Text(verbatim: command.description.isEmpty ? command.name : command.description))
                         .id(command.id)

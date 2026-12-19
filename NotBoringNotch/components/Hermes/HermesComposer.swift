@@ -179,7 +179,7 @@ struct HermesComposer: View {
                     .padding(5)
                     .composerGlass(in: .capsule)
             } else {
-                GlassEffectContainer(spacing: 6) { input }
+                input
                     .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named(FlightSpace.chat)).minY } action: {
                         menuSpace = $0
                     }
@@ -208,7 +208,15 @@ struct HermesComposer: View {
         .onReceive(NotificationCenter.default.publisher(for: NSTextView.didChangeSelectionNotification)) { notice in
             guard let editor = notice.object as? NSTextView, editor === flight.textView,
                   editor.string == text, query != nil else { return }
-            if !canComplete(in: editor) { suggestions.dismiss(text) }
+            guard !canComplete(in: editor) else { return }
+            // Assigning editor.string can briefly reset selection to the start.
+            // Wait until AppKit has installed the final caret for this draft.
+            let value = text
+            DispatchQueue.main.async { [weak editor] in
+                guard let editor, editor === flight.textView, editor.string == value,
+                      text == value, !canComplete(in: editor) else { return }
+                suggestions.dismiss(value)
+            }
         }
         .onDisappear {
             recorder.cancel()
@@ -286,6 +294,7 @@ struct HermesComposer: View {
         }
         .accessibilityLabel("Commands and skills")
         .help("Commands and skills")
+        .modifier(HermesGlassPress())
         .focusable(false)
     }
 
@@ -339,23 +348,34 @@ struct HermesComposer: View {
                 .padding(.leading, 14)
                 .padding(.trailing, (expanded ? 50 : 14) + (inlineMic || showCommands ? 32 : 0))
                 .frame(maxWidth: .infinity, minHeight: 40)
+                .contentShape(.rect(cornerRadius: 20))
                 .composerGlass(in: .rect(cornerRadius: 20, style: .circular))
                 .hermesFlightSource()
+                // Keep the controls in a single foreground layer above the glass.
                 .overlay(alignment: .bottomTrailing) {
-                    if showCommands {
-                        commandButton.padding(.bottom, 4).padding(.trailing, 6)
-                    } else if inlineMic {
-                        microphone(size: 32)
-                            .foregroundStyle(.white.opacity(0.7))
-                            .padding(.bottom, 4)
-                            .padding(.trailing, expanded ? 48 : 6)
+                    HStack(spacing: 4) {
+                        if showCommands {
+                            commandButton
+                        } else if inlineMic {
+                            microphone(size: 32)
+                                .foregroundStyle(.white.opacity(0.8))
+                                .modifier(HermesGlassPress())
+                        }
+                        if expanded {
+                            sendButton
+                                .transition(.scale(scale: 0.65, anchor: .trailing).combined(with: .opacity))
+                        }
                     }
+                    .padding(.bottom, 4)
+                    .padding(.trailing, expanded ? 4 : 6)
                 }
+                .modifier(HermesGlassPress(field: true, editableText: !draft.wrappedValue.isEmpty,
+                                           controlsWidth: expanded ? 86 : (inlineMic || showCommands ? 42 : 0)))
                 // Grow over the 40 pt voice control and its 10 pt gap without replacing the editor.
                 .padding(.trailing, expanded ? 0 : 50)
                 .animation(reduceMotion || collapsesLines ? nil : motion, value: expanded)
                 .overlay(alignment: .bottomTrailing) {
-                    controls(action)
+                    trailingControl(action)
                         .animation(reduceMotion ? nil : .easeOut(duration: 0.08), value: action)
                 }
         }
@@ -369,45 +389,43 @@ struct HermesComposer: View {
         .disabled(!files.canAttach)
     }
 
-    private func controls(_ action: Action) -> some View {
-        let send = action == .send
-        return ZStack {
-            switch action {
-            case .voice:
-                microphone(size: 40).composerGlass(in: .circle, interactive: true)
-            case .stop:
-                icon("stop.fill", "Stop reply", size: 40) { chat.stop() }
-                    .composerGlass(in: .circle, interactive: true)
-                    .disabled(!chat.canSend)
-            case .upload:
-                ProgressView().controlSize(.small).frame(width: 40, height: 40)
-                    .composerGlass(in: .circle)
-            case .send:
-                EmptyView()
-            }
-            Button {
-                if !handleCommandKey(36) { submit() }
-            } label: {
-                Image(systemName: "paperplane.fill")
-                    .font(.system(size: 17, weight: .medium))
-                    .foregroundStyle(.white)
-                    .offset(x: send ? 0 : -22, y: send ? 0 : 18)
-                    .animation(reduceMotion || !send ? nil :
-                        .interpolatingSpring(stiffness: 555.027, damping: 47.118), value: send)
-                    .frame(width: 40, height: 32)
-                    .background(accent)
-                    .clipShape(Capsule())
-                    .contentShape(Capsule())
-            }
-            .disabled(!send || (!canSend && matches.isEmpty))
-            .allowsHitTesting(send)
-            .accessibilityHidden(!send)
-            .accessibilityLabel("Send")
-            .help("Send")
-            .opacity(send ? 1 : 0)
+    @ViewBuilder
+    private func trailingControl(_ action: Action) -> some View {
+        switch action {
+        case .voice:
+            microphone(size: 40).composerGlass(in: .circle, interactive: true)
+        case .stop:
+            icon("stop.fill", "Stop reply", size: 40) { chat.stop() }
+                .composerGlass(in: .circle, interactive: true)
+                .disabled(!chat.canSend)
+        case .upload:
+            ProgressView().controlSize(.small).frame(width: 40, height: 40)
+                .composerGlass(in: .circle)
+        case .send:
+            EmptyView()
         }
-        .frame(height: 40)
-        .padding(.trailing, send ? 4 : 0)
+    }
+
+    private var sendButton: some View {
+        Button {
+            if !handleCommandKey(36) { submit() }
+        } label: {
+            Image(systemName: "paperplane.fill")
+                .font(.system(size: 17, weight: .medium))
+                .foregroundStyle(.white)
+                .frame(width: 40, height: 32)
+                .background {
+                    Capsule().fill(accent.opacity(0.9))
+                        .glassEffect(.regular.tint(accent).interactive(), in: .capsule)
+                        .allowsHitTesting(false)
+                }
+                .overlay(Capsule().strokeBorder(.white.opacity(0.17), lineWidth: 0.7))
+                .contentShape(Capsule())
+        }
+        .modifier(HermesGlassPress())
+        .disabled(!canSend && matches.isEmpty)
+        .accessibilityLabel("Send")
+        .help("Send")
     }
 
     private func icon(_ symbol: String, _ label: LocalizedStringKey, size: CGFloat = 30,
@@ -582,10 +600,80 @@ private struct HermesDraftImage: View {
 
 private extension View {
     func composerGlass<S: InsettableShape>(in shape: S, interactive: Bool = false) -> some View {
-        // Keep an edge against a black notch even when the glass has no detail to sample.
-        background(Color(red: 0.18, green: 0.23, blue: 0.28).opacity(0.52), in: shape)
-            .overlay(shape.strokeBorder(.white.opacity(0.1), lineWidth: 0.75).allowsHitTesting(false))
-            .glassEffect(.regular.interactive(interactive), in: shape)
+        // An AppKit text view and a sibling glass container can composite above
+        // SwiftUI overlays. Only the backdrop belongs in the glass surface.
+        background {
+            shape.fill(Color(red: 0.18, green: 0.23, blue: 0.28).opacity(0.38))
+                .glassEffect(.regular.interactive(interactive), in: shape)
+                .overlay(shape.strokeBorder(.white.opacity(0.12), lineWidth: 0.75))
+                .allowsHitTesting(false)
+        }
+        .modifier(HermesGlassPress(enabled: interactive))
+    }
+}
+
+/// Telegram macOS GlassTouchEffect uses separate lift and release springs.
+/// Only transform presentation. The editor and buttons retain their layout bounds.
+private struct HermesGlassPress: ViewModifier {
+    var enabled = true
+    var field = false
+    var editableText = false
+    var controlsWidth: CGFloat = 0
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.isEnabled) private var isEnabled
+    @State private var size: CGSize = .zero
+    @GestureState(resetTransaction: Transaction(animation:
+        .interpolatingSpring(mass: 2, stiffness: 460, damping: 21.8))) private var pull: CGSize?
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if enabled && !reduceMotion {
+            let effect = HermesGlassTransform(size: size, drag: isEnabled ? pull : nil, field: field)
+            content
+                .onGeometryChange(for: CGSize.self) { $0.size } action: { size = $0 }
+                .scaleEffect(effect.scale)
+                .offset(effect.offset)
+                .simultaneousGesture(DragGesture(minimumDistance: 0, coordinateSpace: .local)
+                    .updating($pull) { drag, state, transaction in
+                        guard isEnabled else { return }
+                        let start = drag.startLocation
+                        // Let the trailing buttons lift independently, and keep
+                        // the text immobile while AppKit positions or drags a selection.
+                        if field {
+                            guard start.x < size.width - controlsWidth else { return }
+                            if editableText && start.x >= 14 && start.y >= 5 && start.y <= size.height - 5 { return }
+                        }
+                        if state == nil {
+                            transaction.animation = .interpolatingSpring(mass: 1.36, stiffness: 568, damping: 39.7)
+                        }
+                        state = drag.translation
+                    })
+        } else {
+            content
+        }
+    }
+}
+
+struct HermesGlassTransform {
+    var scale = CGSize(width: 1, height: 1)
+    var offset: CGSize = .zero
+
+    init(size: CGSize, drag: CGSize?, field: Bool) {
+        guard let drag, size.width > 0, size.height > 0 else { return }
+        let lift = 1 + 4 / max(size.width, size.height)
+        let x = drag.width * (field ? 0.5 : size.height / size.width)
+        let y = drag.height
+        let distance = hypot(x, y)
+        let tension = distance / (distance + 5 * (field ? size.height : size.width))
+        let direction = distance == 0 ? 0 : (abs(x) - abs(y)) / distance
+        let stretch = 1 + (field ? 12 / size.width : 16 / size.height) * abs(direction) * tension
+        let horizontal = direction > 0 ? stretch : 1 / stretch
+        let verticalLift = field ? 1 + 3 / size.height : lift
+        scale = CGSize(width: lift * horizontal, height: verticalLift / horizontal)
+        if distance > 0 {
+            let amount = (field ? 12 : 24) * tension / distance
+            offset = CGSize(width: x * amount, height: y * amount)
+        }
     }
 }
 
