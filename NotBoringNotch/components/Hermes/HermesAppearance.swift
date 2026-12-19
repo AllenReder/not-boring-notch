@@ -15,6 +15,7 @@ final class HermesAppearance {
     }()
 
     enum BubbleColor: String, CaseIterable { case blue, purple, teal, rose, graphite }
+    enum Indicator: String, CaseIterable { case orb, matrix, globe, orbit, dots, system }
 
     static let textRange: ClosedRange<CGFloat> = 12...20
     static let avatarRange: ClosedRange<CGFloat> = 22...42
@@ -27,6 +28,7 @@ final class HermesAppearance {
         static let text = "hermes.appearance.text"
         static let avatar = "hermes.appearance.avatar"
         static let color = "hermes.appearance.color"
+        static let indicator = "hermes.appearance.indicator"
     }
 
     private let defaults: UserDefaults?
@@ -35,6 +37,7 @@ final class HermesAppearance {
     var textSize: CGFloat { didSet { defaults?.set(Double(textSize), forKey: Key.text) } }
     var avatarSize: CGFloat { didSet { defaults?.set(Double(avatarSize), forKey: Key.avatar) } }
     var color: BubbleColor { didSet { defaults?.set(color.rawValue, forKey: Key.color) } }
+    var indicator: Indicator { didSet { defaults?.set(indicator.rawValue, forKey: Key.indicator) } }
 
     init(defaults: UserDefaults?) {
         self.defaults = defaults
@@ -48,13 +51,14 @@ final class HermesAppearance {
         textSize = read(Key.text, in: Self.textRange, fallback: Self.standardText)
         avatarSize = read(Key.avatar, in: Self.avatarRange, fallback: Self.standardAvatar)
         color = (defaults?.string(forKey: Key.color)).flatMap(BubbleColor.init(rawValue:)) ?? .blue
+        indicator = defaults?.string(forKey: Key.indicator).flatMap(Indicator.init(rawValue:)) ?? .orb
     }
 
     var preferredSize: CGSize { CGSize(width: width, height: height) }
 
     var isDefault: Bool {
         width == HermesChatLayout.defaultSize.width && height == HermesChatLayout.defaultSize.height &&
-            textSize == Self.standardText && avatarSize == Self.standardAvatar && color == .blue
+            textSize == Self.standardText && avatarSize == Self.standardAvatar && color == .blue && indicator == .orb
     }
 
     func reset() {
@@ -63,5 +67,6 @@ final class HermesAppearance {
         textSize = Self.standardText
         avatarSize = Self.standardAvatar
         color = .blue
+        indicator = .orb
     }
 }

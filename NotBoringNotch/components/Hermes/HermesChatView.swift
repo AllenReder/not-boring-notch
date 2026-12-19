@@ -94,11 +94,7 @@ private struct HermesHistory: View {
                         if !state.draft.isEmpty {
                             Text(verbatim: state.draft).textSelection(.enabled)
                         } else {
-                            HStack(spacing: 8) {
-                                ProgressView().controlSize(.small)
-                                Text(state.live.status ?? String(localized: "Working…"))
-                                    .font(.callout).foregroundStyle(.secondary)
-                            }
+                            HermesWorkingStatus(status: state.live.status)
                         }
                     }
                 }

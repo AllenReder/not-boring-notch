@@ -19,7 +19,8 @@ enum HermesSettingsPage: String, CaseIterable {
         case .bots: ["Bot order", "Default bot", "Pin", "Hide bot", "Hidden bots", "Agents"]
         case .notifications: ["Show active bots on the notch", "Replies and completed tasks", "Approvals and questions",
                               "Show reply previews", "Muted bots", "Reply banner duration"]
-        case .appearance: ["Chat appearance", "Chat width", "Chat height", "Message text size", "Message avatar size", "Sent bubble color"]
+        case .appearance: ["Chat appearance", "Chat width", "Chat height", "Message text size", "Message avatar size",
+                           "Sent bubble color", "Working indicator"]
         }
     }
 

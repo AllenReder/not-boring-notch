@@ -1,6 +1,19 @@
 import HermesKit
 import SwiftUI
 
+private extension HermesAppearance.Indicator {
+    var label: LocalizedStringKey {
+        switch self {
+        case .orb: "Glowing orb"
+        case .matrix: "Pixel wave"
+        case .globe: "Particle globe"
+        case .orbit: "Orbits"
+        case .dots: "Bouncing dots"
+        case .system: "System spinner and text"
+        }
+    }
+}
+
 extension HermesAppearance.BubbleColor {
     /// Each swatch uses white message text in the dark notch.
     var fill: Color {
@@ -53,6 +66,29 @@ struct HermesAppearanceSettings: View {
                         .help(Text(color.label))
                         .accessibilityLabel(Text(color.label))
                         .accessibilityAddTraits(color == appearance.color ? .isSelected : [])
+                    }
+                }
+            }
+            LabeledContent("Working indicator") {
+                HStack(spacing: 7) {
+                    ForEach(HermesAppearance.Indicator.allCases, id: \.self) { style in
+                        let selected = appearance.indicator == style
+                        Button { appearance.indicator = style } label: {
+                            HermesWorkingIndicator(style: style)
+                                .environment(\.colorScheme, .dark)
+                                .frame(width: 34, height: 34)
+                                .background(Color(white: 0.11), in: RoundedRectangle(cornerRadius: 9))
+                                .overlay {
+                                    RoundedRectangle(cornerRadius: 9)
+                                        .strokeBorder(selected ? Color.accentColor : Color.secondary.opacity(0.2),
+                                                      lineWidth: selected ? 2 : 1)
+                                }
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .help(Text(style.label))
+                        .accessibilityLabel(Text(style.label))
+                        .accessibilityAddTraits(selected ? .isSelected : [])
                     }
                 }
             }
