@@ -18,10 +18,21 @@ app="$dest/$name.app"
 previous="$dest/.$name.previous"
 
 verify() {
+    local helper entitlements key
     [[ -d "$1" && ! -L "$1" ]] || die "Missing or invalid app: $1"
     [[ $(plutil -extract CFBundleIdentifier raw "$1/Contents/Info.plist") == "$identifier" ]] ||
         die "Unexpected bundle ID at $1"
     codesign --verify --deep --strict "$1"
+    helper="$1/Contents/XPCServices/NotBoringNotchXPCHelper.xpc"
+    [[ -d "$helper" && ! -L "$helper" &&
+       $(plutil -extract CFBundleIdentifier raw "$helper/Contents/Info.plist") == "$identifier.NotBoringNotchXPCHelper" ]] ||
+        die "Missing or unexpected personal XPC helper at $1"
+    entitlements=$(codesign -d --entitlements - --xml "$1" 2>/dev/null) ||
+        die "Cannot read signed entitlements at $1"
+    for key in app-sandbox network.client network.server device.audio-input files.user-selected.read-write; do
+        [[ $(plutil -extract "com\.apple\.security\.${key//./\\.}" raw -expect bool - \
+            <<< "$entitlements" 2>/dev/null) == true ]] || die "Missing signed entitlement $key at $1"
+    done
 }
 if [[ "$mode" == --status ]]; then
     for bundle in "$app" "$previous"; do

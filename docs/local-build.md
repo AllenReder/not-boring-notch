@@ -10,7 +10,7 @@
 open "$HOME/Applications/Not Boring Notch Local.app"
 ```
 
-安装脚本从当前分支的 `HEAD` 导出源码，在临时目录准备依赖、构建 Release，保留沙盒权限并重新进行 ad-hoc 签名。未提交的改动留在工作区。安装包通过签名和 Bundle ID 检查后才会替换个人版。脚本保留一份上个版本，`--status` 显示两份应用的版本和提交。
+安装脚本从当前分支的 `HEAD` 导出源码，在临时目录准备依赖、构建 Release，保留沙盒权限并重新进行 ad-hoc 签名。未提交的改动留在工作区。安装包通过签名、Bundle ID、沙盒及必要权限、内嵌 XPC 服务标识检查后才会替换个人版。脚本保留一份上个版本，`--status` 显示两份应用的版本和提交。
 
 退出个人版后执行 `./scripts/install-local.sh --rollback` 交换两个版本。回滚仅替换应用文件，保留设置、凭据、聊天缓存和 Gateway 上的会话。
 
@@ -24,6 +24,7 @@ open "$HOME/Applications/Not Boring Notch Local.app"
 | `⌘1` 到 `⌘9` | 在聊天页按顶部头像顺序切换到对应 Bot，悬停头像可以查看快捷键 |
 | `Tab` / `⇧Tab` | 在消息输入框中切换 Bot，各自保留草稿 |
 | `Return` / `⇧Return` | 发送 / 换行。输入法组词时先确认候选 |
+| `/btw` 后跟问题 | 临时提问。回答单独显示，可独立滚动和关闭 |
 | `Esc` | 收起刘海，保留草稿和正在执行的对话 |
 | `⌥Space` 后输入 `@research 整理今天的笔记` | 选中对应 Bot，按回车打开草稿，确认后再发送 |
 | 点击回复横幅或收件箱中的 Bot | 打开对应的聊天。多个 Bot 同时运行时，可在收件箱中选择 |
@@ -32,11 +33,12 @@ open "$HOME/Applications/Not Boring Notch Local.app"
 
 <img src="images/hermes-chat.png" alt="Hermes 离线演示，顶部头像栏下方展示模拟图片和语音对话" width="706">
 
+- **发送失败**　网关拒收时，文字会留在待发箱中供编辑或重试，图文会保留在输入区。回执丢失时，请先等聊天重连并同步历史，确认消息仍未送达再重试。
 - **发图片**　点输入框左侧的加号选择图片，也可以直接粘贴。发送前可以移除缩略图。
-- **发语音**　点麦克风开始录音，首次使用需允许麦克风访问。点停止后可试听、删除或发送。录音最长五分钟，收起窗口或切换 Bot 会取消正在录制的语音。已选图片和录完的语音按会话暂存在内存中，退出应用后清除。
-- **听语音**　收起刘海、滚动消息或切换 Bot 时继续播放。重新打开原消息可以暂停或拖动波形调整进度。播放另一条语音会停止上一条，开始录音或试听草稿会暂停消息。锁屏、退出登录或切换网关时停止播放。收到转写时可展开文字。发送时由网关转写，转写失败可重试或选择仅发送原始语音。
+- **发语音**　点麦克风开始录音，首次使用需允许麦克风访问。点停止后可试听、删除或发送。录音最长五分钟，收起窗口或切换 Bot 会取消正在录制的语音。已选图片和录完的语音按会话暂存在内存中，退出应用后清除。点击发送后，即使收起刘海或切换 Bot，转写和投递仍继续发往原会话。若转写失败或没有识别到文字，可以重试或选择仅发送原始语音。
+- **听语音**　收起刘海、滚动消息或切换 Bot 时继续播放。重新打开原消息可以暂停或拖动波形调整进度。播放另一条语音会停止上一条，开始录音或试听草稿会暂停消息。锁屏、退出登录或切换网关时停止播放。收到转写时可展开文字。
 
-常规命令可允许一次或拒绝，提问可选择或输入答案。密码、保险库和额外授权通过 Usual Bot 处理。锁屏时隐藏聊天和提醒，Hermes 提醒不会写入收件箱历史文件。
+常规命令可允许一次或拒绝，提问可选择或输入答案。网关确认后才显示本机决定。其他设备已经处理或请求过期时，刘海会提示本次操作没有生效。密码、保险库和额外授权通过 Usual Bot 处理。锁屏时隐藏聊天和提醒，Hermes 提醒不会写入收件箱历史文件。
 
 ### 本机偏好
 
@@ -51,7 +53,7 @@ open "$HOME/Applications/Not Boring Notch Local.app"
 
 ## 在开发分支试用
 
-首次用 Xcode 打开工程前或切换到含头像的新版本后，先运行 `./scripts/prepare-hermeskit.sh`。在 Xcode 的 Run 环境变量里设置 `NOTCH_HERMES_DEMO=1` 可用 Debug 构建体验模拟对话。也可从终端启动。
+首次用 Xcode 打开工程前或更新 HermesKit 补丁后，先运行 `./scripts/prepare-hermeskit.sh`。在 Xcode 的 Run 环境变量里设置 `NOTCH_HERMES_DEMO=1` 可用 Debug 构建体验模拟对话。也可从终端启动。
 
 ```bash
 ./scripts/prepare-hermeskit.sh
@@ -73,10 +75,12 @@ NOTCH_HERMES_DEMO=1 "build/DerivedData/Build/Products/Debug/Not Boring Notch.app
 ## 本地验证
 
 - `bash Tests/LocalInstallTests.sh` 在临时目录用小型签名应用验证安装、状态、回滚和异常处理。
-- 按上文构建 Debug 后运行 `./scripts/test-hermes-demo.sh` 和 `./scripts/testing/hermes-conversation.sh`。两者均接受自定义的 DerivedData 路径作为第一个参数。后者用内存中的模拟网关和回声回复连接两个独立的 `HermesChatStore`，交替发送中英文消息、收起重开聊天，再用全新客户端核对历史和顺序。这个测试覆盖 HermesKit 的协议和会话处理。登录页、实际网络和真实模型需要单独联调。
+- 按上文构建 Debug 后运行 `./scripts/test-hermes-demo.sh` 和 `./scripts/testing/hermes-conversation.sh`。两者均接受自定义的 DerivedData 路径作为第一个参数。后者用内存中的模拟网关和回声回复连接两个独立的 `HermesChatStore`，交替发送中英文消息、收起重开聊天，再用全新客户端核对历史和顺序。还会模拟提交拒收、重连、转写为空、审批被其他客户端处理，以及跨网关的图片与语音下载。登录页、实际网络和真实模型需要单独联调。
 
 ## HermesKit 来源与隔离
 
 `scripts/prepare-hermeskit.sh` 从 [Usual Bot 的固定提交](https://github.com/usual-labs/usual-bot/tree/e133e93cc49e04a7eb58d2a756bcbec9e84fb07e/Packages/HermesKit) 导出 `Packages/HermesKit` 及 Apache 2.0 许可证到 `Vendor/HermesKit`。脚本还会从同一提交导出 Usual Bot 的 50 张 Bot 插画和 Hermes 图标，随应用放在 `Resources/HermesAvatars`，附带原项目许可证和来源。该包的 Git 树与 Usual Bot 个人版 `4c0e042` 一致。脚本只修改生成的副本，给钥匙串服务、草稿目录、离线缓存、播放临时文件和 Demo 数据加独立名称。应用通过自己的浏览器授权登录 Hermes Gateway。
 
-已有包含固定提交的 Usual Bot 克隆时，可在上述命令前设置 `export USUAL_BOT_REPO="$HOME/code/usual-bot"`，直接从 Git 对象准备 HermesKit。其他 Swift 包首次解析仍可能需要网络。更新依赖或补丁后重新运行准备脚本。生成目录由脚本管理，本地调整请写进脚本中。
+已有包含固定提交的 Usual Bot 克隆时，可在上述命令前设置 `export USUAL_BOT_REPO="$HOME/code/usual-bot"`，直接从 Git 对象准备 HermesKit。其他 Swift 包首次解析仍可能需要网络。
+
+`scripts/hermeskit-patches/` 中的补丁按文件名顺序应用，覆盖审批确认、提交恢复、媒体缓存隔离和会话状态观察。准备脚本会检查脚本与补丁内容的指纹。更新依赖或补丁后重新运行准备脚本，成功后才会替换现有副本。生成目录由脚本管理，本地调整请保存在补丁或准备脚本里。

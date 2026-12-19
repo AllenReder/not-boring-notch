@@ -17,7 +17,17 @@ plutil -insert CFBundleExecutable -string Fixture "$plist"
 plutil -insert CFBundlePackageType -string APPL "$plist"
 plutil -insert CFBundleIdentifier -string com.allenreder.notboringnotch.local "$plist"
 plutil -insert CFBundleShortVersionString -string 1.0 "$plist"
-codesign --sign - --entitlements NotBoringNotch/NotBoringNotch.entitlements "$bundle"
+helper="$bundle/Contents/XPCServices/NotBoringNotchXPCHelper.xpc"
+mkdir -p "$helper/Contents/MacOS"
+cp "$bundle/Contents/MacOS/Fixture" "$helper/Contents/MacOS/Fixture"
+helper_plist="$helper/Contents/Info.plist"
+cp "$plist" "$helper_plist"
+plutil -replace CFBundlePackageType -string 'XPC!' "$helper_plist"
+sign_fixture() {
+    plutil -replace CFBundleIdentifier -string "$1" "$helper_plist"
+    codesign --force --sign - "$helper"
+    codesign --force --sign - --entitlements NotBoringNotch/NotBoringNotch.entitlements "$bundle"
+}
 
 expect_failure() {
     if "$installer" "$@" >/dev/null 2>&1; then
@@ -28,6 +38,18 @@ expect_failure() {
 
 [[ -z $("$installer" --status) && ! -e "$NOTCH_INSTALL_DIR" ]] || exit 1
 expect_failure --rollback
+sign_fixture com.allenreder.notboringnotch.NotBoringNotchXPCHelper
+expect_failure --from-app "$bundle"
+helper_id=com.allenreder.notboringnotch.local.NotBoringNotchXPCHelper
+sign_fixture "$helper_id"
+codesign --force --sign - "$bundle"
+expect_failure --from-app "$bundle"  # Valid signature, absent entitlements.
+cp NotBoringNotch/NotBoringNotch.entitlements "$work/partial.plist"
+plutil -replace 'com\.apple\.security\.device\.audio-input' -bool false "$work/partial.plist"
+codesign --force --sign - --entitlements "$work/partial.plist" "$bundle"
+expect_failure --from-app "$bundle"
+[[ ! -e "$installed" ]] || exit 1
+sign_fixture "$helper_id"
 "$installer" --from-app "$bundle"
 expect_failure --rollback
 [[ $("$installer" --status) == "$installed (1.0, prebuilt)" ]] || exit 1
@@ -36,14 +58,14 @@ expect_failure --rollback
 
 plutil -replace CFBundleShortVersionString -string 2.0 "$plist"
 expect_failure --from-app "$bundle"  # Broken signature.
-codesign --force --sign - "$bundle"
+sign_fixture "$helper_id"
 "$installer" --from-app "$bundle"
 [[ $("$installer" --status) == "$installed (2.0, prebuilt)"*"(1.0, prebuilt)" ]] || exit 1
 "$installer" --rollback
 [[ $("$installer" --status) == "$installed (1.0, prebuilt)"*"(2.0, prebuilt)" ]] || exit 1
 
 plutil -replace CFBundleIdentifier -string com.allenreder.notboringnotch "$plist"
-codesign --force --sign - "$bundle"
+sign_fixture "$helper_id"
 expect_failure --from-app "$bundle"
 mv "$installed" "$work/real.app"
 ln -s "$work/real.app" "$installed"
