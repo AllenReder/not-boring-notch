@@ -21,6 +21,7 @@ open "$HOME/Applications/Not Boring Notch Local.app"
 | 操作 | 行为 |
 | --- | --- |
 | `⌥Return` 或点聊天图标 | 打开上次的 Bot，显示最近的对话。快捷键可在 Hermes 设置中更改或清空 |
+| `⌘1` 到 `⌘9` | 在聊天页按顶部头像顺序切换到对应 Bot，悬停头像可以查看快捷键 |
 | `Tab` / `⇧Tab` | 在消息输入框中切换 Bot，各自保留草稿 |
 | `Return` / `⇧Return` | 发送 / 换行。输入法组词时先确认候选 |
 | `Esc` | 收起刘海，保留草稿和正在执行的对话 |

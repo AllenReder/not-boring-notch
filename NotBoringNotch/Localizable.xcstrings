@@ -496,13 +496,46 @@
         }
       }
     },
-    "Tab switches bots. Return sends a message. Shift-Return adds a line." : {
+    "Select a bot by position" : {
       "extractionState" : "manual",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "按 Tab 切换 Bot，回车发送，Shift + 回车换行。"
+            "value" : "按位置切换 Bot"
+          }
+        }
+      }
+    },
+    "Next / previous bot" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "下一个 / 上一个 Bot"
+          }
+        }
+      }
+    },
+    "Send / new line" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "发送 / 换行"
+          }
+        }
+      }
+    },
+    "In Chat, ⌘1 through ⌘9 select the first nine bots from left to right. Hover over a bot to see its shortcut." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "聊天时，按 ⌘1 到 ⌘9 可从左到右切换前九个 Bot。将指针停在头像上可查看对应快捷键。"
           }
         }
       }

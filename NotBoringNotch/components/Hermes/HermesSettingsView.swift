@@ -55,11 +55,15 @@ struct HermesSettingsView: View {
                     }
                 }
             }
-            Section("Chat") {
+            Section {
                 KeyboardShortcuts.Recorder("Toggle Hermes Chat", name: .toggleHermesChat)
-                Text("Tab switches bots. Return sends a message. Shift-Return adds a line.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                LabeledContent("Select a bot by position", value: "⌘1 – ⌘9")
+                LabeledContent("Next / previous bot", value: "Tab / ⇧Tab")
+                LabeledContent("Send / new line", value: "↩ / ⇧↩")
+            } header: {
+                Text("Keyboard shortcuts")
+            } footer: {
+                Text("In Chat, ⌘1 through ⌘9 select the first nine bots from left to right. Hover over a bot to see its shortcut.")
             }
         }
         .navigationTitle("Hermes")

@@ -15,8 +15,8 @@ struct HermesBotBar: View {
             ScrollViewReader { proxy in
                 ScrollView(.horizontal) {
                     HStack(spacing: 0) {
-                        ForEach(bots) { bot in
-                            BotTab(bot: bot, width: slot, selected: selected == bot.id,
+                        ForEach(bots.enumerated(), id: \.element.id) { index, bot in
+                            BotTab(bot: bot, position: index + 1, width: slot, selected: selected == bot.id,
                                    duplicate: (byName[bot.name]?.count ?? 0) > 1) {
                                 store.select(bot.id)
                             }
@@ -70,6 +70,7 @@ struct HermesBotBar: View {
 
 private struct BotTab: View {
     let bot: HermesKit.Contact
+    let position: Int
     let width: CGFloat
     let selected: Bool
     let duplicate: Bool
@@ -79,6 +80,8 @@ private struct BotTab: View {
     var body: some View {
         let handle = "@" + (bot.details?.profile ?? bot.id)
         let title = duplicate ? handle : bot.name
+        let digit = position <= 9 ? Character(String(position)) : nil
+        let hint = digit.map { "   ⌘\($0)" } ?? ""
         Button(action: select) {
             VStack(spacing: 3) {
                 HermesAvatar(bot: bot, size: 36)
@@ -104,8 +107,9 @@ private struct BotTab: View {
             .frame(width: width, height: 62)
             .contentShape(Rectangle())
         }
+        .keyboardShortcut(digit.map { KeyboardShortcut(KeyEquivalent($0), modifiers: .command) })
         .onHover { hovering = $0 }
-        .help(Text(verbatim: "\(bot.name) · \(handle)"))
+        .help(Text(verbatim: "\(bot.name) · \(handle)\(hint)"))
         .accessibilityAddTraits(selected ? .isSelected : [])
         .accessibilityValue(accessibilityStatus)
     }

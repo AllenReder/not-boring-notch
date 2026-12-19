@@ -75,6 +75,46 @@ struct HermesChatDemo {
         window.alphaValue = 0
         window.orderFrontRegardless()
         try await wait(host) { findEditor(host) != nil }
+        // Exercise the actual key-equivalent path with the composer focused.
+        func pressDigit(_ digit: String, code: UInt16, flags: NSEvent.ModifierFlags = .command) {
+            let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags,
+                timestamp: 0, windowNumber: window.windowNumber, context: nil, characters: digit,
+                charactersIgnoringModifiers: digit, isARepeat: false, keyCode: code)!
+            _ = window.performKeyEquivalent(with: event)
+        }
+        window.makeFirstResponder(findEditor(host))
+        let order = store.bots.map(\.id)
+        precondition(order.count >= 3 && order.count < 9 && order[1] == "atlas")
+        pressDigit("9", code: 25)
+        precondition(store.selectedID == "atlas", "Missing Bot must not switch")
+        pressDigit("!", code: 18, flags: [.command, .shift])
+        precondition(store.selectedID == "atlas", "Shift-Command-1 must not switch")
+        pressDigit("1", code: 18, flags: [.command, .control])
+        precondition(store.selectedID == "atlas", "Control-Command-1 must not switch")
+        pressDigit("1", code: 18)
+        try await wait(host) { store.selectedID == order[0] }
+        precondition(store.selectedID == order[0], "Command-1 should open the first Bot")
+        pressDigit("3", code: 20)
+        try await wait(host) { store.selectedID == order[2] }
+        precondition(store.selectedID == order[2])
+        // Reorder the roster to move Atlas into the ninth slot, off the initial screen.
+        let atlas = originalContacts.first { $0.id == "atlas" }!
+        let others = originalContacts.filter { $0.id != "atlas" }
+        let extra = (order.count...10).map { Contact(id: "extra-\($0)", name: "Extra \($0)") }
+        store.model.contacts = others + extra.prefix(9 - order.count) + [atlas] + extra.suffix(2)
+        host.layoutSubtreeIfNeeded()
+        precondition(store.bots[8].id == "atlas")
+        pressDigit("9", code: 25)
+        try await wait(host) { store.thread === chat }
+        precondition(store.thread === chat, "Command-9 follows the displayed order")
+        store.model.contacts = originalContacts
+        host.layoutSubtreeIfNeeded()
+        pressDigit("1", code: 18)
+        try await wait(host) { store.selectedID == order[0] }
+        precondition(store.selectedID == order[0])
+        pressDigit("2", code: 19)
+        try await wait(host) { store.thread === chat && findEditor(host)?.string == "草稿\n继续" }
+        precondition(store.thread === chat && chat.sends == 0)
         guard let editor = findEditor(host) else { fatalError("Composer did not mount") }
         precondition(editor.string == "草稿\n继续")
         // Atlas has a deliberately failed outbox item. New text must not silently queue behind it.
@@ -129,6 +169,8 @@ struct HermesChatDemo {
         window.orderOut(nil)
         window.contentView = nil
         store.setVisible(false)
+        pressDigit("1", code: 18)
+        precondition(store.selectedID == "atlas", "Closing Chat must remove its shortcuts")
         store.setVisible(true)
         precondition(store.thread === chat && chat.state.isRunning && chat.state.items.count > count)
         store.setVisible(false)
@@ -139,7 +181,7 @@ struct HermesChatDemo {
         }
         store.setVisible(true)
         precondition(store.thread === chat && !chat.state.isRunning && chat.state.items.count >= count + 2)
-        print("Passed: \(count) history rows, switching, pending approval, reopening, drafts, IME, newline, sending and background reply")
+        print("Passed: \(count) history rows, Command-1/2/3/9 switching, pending approval, reopening, drafts, IME, newline, sending and background reply")
     }
 
     @MainActor
