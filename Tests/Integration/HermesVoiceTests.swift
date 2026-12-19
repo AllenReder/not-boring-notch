@@ -1,6 +1,6 @@
 // Offline integration check using the Debug HermesKit.o built by Xcode.
 // swiftc -DDEBUG -target "$(uname -m)-apple-macos26.0" -I "$products" "$products/HermesKit.o" \
-//   NotBoringNotch/components/Hermes/{HermesChatPolicy,HermesChatStore,HermesVoiceRecorder}.swift \
+//   NotBoringNotch/components/Hermes/{HermesChatPolicy,HermesChatStore,HermesBotOrder,HermesVoiceRecorder}.swift \
 //   Tests/Integration/HermesVoiceTests.swift -o "$work/voice"
 // NOTCH_HERMES_DEMO=1 "$work/voice"
 import AVFoundation

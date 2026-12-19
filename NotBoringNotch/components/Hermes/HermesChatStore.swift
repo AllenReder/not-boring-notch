@@ -15,29 +15,44 @@ final class HermesChatStore {
     private var visible = false
     private var started = false
     private(set) var answerProblems: [String: String] = [:]
-    private var recipients: [String: String]
+    private var recipients: [String: String] = [:]
+    private var orders: [String: HermesBotOrder] = [:]
+    private let preferences: UserDefaults?
+    private static let orderKey = "hermes.botOrderByGateway"
     private static let recipientKey = "hermes.lastBotByGateway"
 
+    /// A deliberate selection (including a Launcher draft) wins over the default on open.
+    private struct Focus {
+        let gateway: String
+        let id: String
+        let temporarilyShown: Bool
+    }
+    private var focus: Focus?
+
     #if DEBUG
-    init(model: HermesKit.AppModel) {
-        self.model = model
-        demo = true
-        recipients = [:]
+    convenience init(model: HermesKit.AppModel, preferences: UserDefaults? = nil) {
+        self.init(model: model, demo: true, preferences: preferences)
     }
     #endif
 
-    private init() {
+    private convenience init() {
         #if DEBUG
         if ProcessInfo.processInfo.environment["NOTCH_HERMES_DEMO"] == "1" {
-            demo = true
-            model = .demo(longConversations: true)
-            recipients = [:]
+            self.init(model: .demo(longConversations: true))
             return
         }
         #endif
-        demo = false
-        model = HermesKit.AppModel()
-        recipients = UserDefaults.standard.dictionary(forKey: Self.recipientKey) as? [String: String] ?? [:]
+        self.init(model: HermesKit.AppModel(), demo: false, preferences: .standard)
+    }
+
+    private init(model: HermesKit.AppModel, demo: Bool, preferences: UserDefaults?) {
+        self.model = model
+        self.demo = demo
+        self.preferences = preferences
+        recipients = preferences?.dictionary(forKey: Self.recipientKey) as? [String: String] ?? [:]
+        if let data = preferences?.data(forKey: Self.orderKey) {
+            orders = (try? JSONDecoder().decode([String: HermesBotOrder].self, from: data)) ?? [:]
+        }
     }
 
     func start() {
@@ -56,9 +71,41 @@ final class HermesChatStore {
         return address.baseURL.absoluteString
     }
 
-    var bots: [HermesKit.Contact] {
+    var botOrder: HermesBotOrder {
+        guard let gatewayID, let current = orders[gatewayID] else { return .init() }
+        return current.followingRenames(model.currentID(for:))
+    }
+
+    func setBotOrder(_ order: HermesBotOrder, for gateway: String) {
+        guard gateway == gatewayID else { return }
+        orders[gateway] = order == .init() ? nil : order
+        if let preferences, let data = try? JSONEncoder().encode(orders) {
+            preferences.set(data, forKey: Self.orderKey)
+        }
+        if visible { refreshChat() }
+    }
+
+    /// Settings and notifications include Bots hidden from the local shortcuts.
+    var allBots: [HermesKit.Contact] {
         guard gatewayID != nil else { return [] }
-        return model.sidebarContacts.filter { $0.kind == .agent }
+        let contacts = model.sidebarContacts.filter { $0.kind == .agent }
+        let order = botOrder
+        guard order != .init() else { return contacts }
+        let byID = Dictionary(contacts.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        return order.arranged(contacts.map(\.id)).compactMap { byID[$0] }
+    }
+
+    var launcherBots: [HermesKit.Contact] {
+        let hidden = botOrder.hidden
+        return allBots.filter { !hidden.contains($0.id) }
+    }
+
+    var bots: [HermesKit.Contact] {
+        // An explicit notification may open a hidden Bot. Append its tab so the
+        // regular shortcuts stay put until the user switches away or closes Chat.
+        let hidden = botOrder.hidden
+        let extra = focus?.gateway == gatewayID && focus?.temporarilyShown == true ? focus?.id : nil
+        return allBots.filter { !hidden.contains($0.id) || $0.id == extra }
     }
 
     func bot(for id: String, on gateway: String) -> HermesKit.Contact? {
@@ -93,14 +140,28 @@ final class HermesChatStore {
 
     var selectedID: String? {
         guard let gatewayID else { return nil }
-        return HermesChatPolicy.selection(in: bots.map(\.id), preferred: recipients[gatewayID])
+        let ids = bots.map(\.id)
+        if let focus, focus.gateway == gatewayID, ids.contains(focus.id) { return focus.id }
+        if let fixed = botOrder.defaultID, ids.contains(fixed) { return fixed }
+        return HermesChatPolicy.selection(in: ids, preferred: recipients[gatewayID].map(model.currentID(for:)))
     }
 
     func select(_ id: String, prefill: String = "") {
         guard let gatewayID, bots.contains(where: { $0.id == id }) else { return }
-        remember(id, gatewayID: gatewayID)
+        focus = Focus(gateway: gatewayID, id: id, temporarilyShown: botOrder.hidden.contains(id))
+        if !botOrder.hidden.contains(id) { remember(id, gatewayID: gatewayID) }
         if !prefill.isEmpty { appendDraft(prefill, to: id) }
         refreshChat()
+    }
+
+    func selectFromNotification(_ id: String) {
+        guard let gatewayID, bot(for: id, on: gatewayID) != nil else { return }
+        if botOrder.hidden.contains(id) {
+            focus = Focus(gateway: gatewayID, id: id, temporarilyShown: true)
+            refreshChat()
+        } else {
+            select(id)
+        }
     }
 
     func cycle(backwards: Bool) {
@@ -112,11 +173,12 @@ final class HermesChatStore {
     private func remember(_ id: String, gatewayID: String) {
         guard recipients[gatewayID] != id else { return }
         recipients[gatewayID] = id
-        if !demo { UserDefaults.standard.set(recipients, forKey: Self.recipientKey) }
+        preferences?.set(recipients, forKey: Self.recipientKey)
     }
 
     func setVisible(_ visible: Bool) {
         self.visible = visible
+        if !visible { focus = nil }
         refreshChat()
         if !visible { model.drafts.save() }
     }
@@ -124,6 +186,7 @@ final class HermesChatStore {
     /// Also called as the cached roster arrives, and when the gateway comes back online.
     func refreshChat() {
         if displayedGateway != gatewayID {
+            if focus?.gateway != gatewayID { focus = nil }
             displayedThread = nil
             displayedGateway = gatewayID
             answerProblems.removeAll()
@@ -133,7 +196,12 @@ final class HermesChatStore {
             displayedThread = nil
             return
         }
-        remember(contact.id, gatewayID: gatewayID)
+        if !botOrder.hidden.contains(contact.id) {
+            if focus?.id != contact.id || focus?.temporarilyShown == true {
+                focus = Focus(gateway: gatewayID, id: contact.id, temporarilyShown: false)
+            }
+            remember(contact.id, gatewayID: gatewayID)
+        }
         let chat = model.thread(for: contact)
         if displayedThread !== chat || model.visibleContactID != contact.id {
             displayedThread = chat
@@ -158,7 +226,7 @@ final class HermesChatStore {
         guard thread === chat, let gatewayID, model.link.isOnline, chat.canSend, let task = submit() else { return }
         Task {
             guard case .failed(let reason) = await task.value, self.gatewayID == gatewayID,
-                  let contact = bots.first(where: { $0.id == chat.contactID }),
+                  let contact = allBots.first(where: { $0.id == chat.contactID }),
                   model.thread(for: contact) === chat else { return }
             answerProblems[chat.contactID] = reason
         }

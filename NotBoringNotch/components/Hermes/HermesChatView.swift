@@ -26,6 +26,9 @@ struct HermesChatView: View {
                     Spacer()
                     if case .connecting = store.model.link {
                         ProgressView("Connecting…")
+                    } else if !store.allBots.isEmpty && store.bots.isEmpty {
+                        Text("All bots are hidden on this Mac.").foregroundStyle(.secondary)
+                        Button("Open Hermes Settings") { showSettings() }
                     } else {
                         Text("No bots available").foregroundStyle(.secondary)
                         Button("Reconnect") { store.model.reconnect() }
@@ -62,6 +65,7 @@ struct HermesChatView: View {
         HermesPendingView(chat: chat)
         HermesComposer(chat: chat, name: bot.name, onClose: onClose,
                        cornerRadius: HermesChatLayout.composerRadius(outerRadius: outerRadius))
+            .layoutPriority(1)
             .onChange(of: chat.prefill, initial: true) {
                 guard let text = chat.prefill, store.thread === chat else { return }
                 store.appendDraft(text, to: chat.contactID)

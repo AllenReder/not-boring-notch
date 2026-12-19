@@ -175,6 +175,14 @@ final class NotchChannel: ObservableObject {
     var token: String { Defaults[.notchChannelToken] }
     var isEnabled: Bool { Defaults[.notchChannelEnabled] }
 
+    /// Stopping the external listener hides its Inbox history without losing it.
+    var visibleInbox: NotificationInbox { isEnabled ? inbox : inbox.hermesOnly }
+
+    var hasHermesActivity: Bool {
+        agents.sessions.values.contains { $0.agent == .hermes }
+            || inbox.items.contains { $0.open?.isHermes == true }
+    }
+
     var endpoint: String { Self.baseURL(port: port) + "/v2/notifications" }
 
     private static func baseURL(port: Int) -> String {
@@ -197,15 +205,19 @@ final class NotchChannel: ObservableObject {
 
         guard Defaults[.notchChannelEnabled] else {
             server.stop()
-            dismissTask?.cancel()
-            clocked = nil
-            seenBannerID = nil
+            // Hermes reaches the notch in-process and does not use this listener.
+            if banners.visible?.open?.isHermes != true {
+                resetClock()
+                seenBannerID = nil
+            }
             approvals.cancelAll()
             agentSweepTask?.cancel()
             agentSweepTask = nil
             withAnimation(.smooth(duration: 0.35)) {
-                banners.removeAll()
-                agents = AgentStore()
+                banners.update { $0.open?.isHermes == true ? $0 : nil }
+                var remaining = AgentStore()
+                remaining.replaceHermesSessions(agents.sessions.values.filter { $0.agent == .hermes })
+                agents = remaining
             }
             status = .off
             removeDiscoveryFiles()
@@ -438,21 +450,29 @@ final class NotchChannel: ObservableObject {
         withAnimation(.smooth(duration: 0.35)) { agents = updated }
     }
 
-    /// Also check the banner queue. A pinned banner can outlive its row in a full Inbox.
+    /// Also check the banner queue. A pinned request can outlive its row in a full Inbox.
     func clearHermesAlerts(botID: String? = nil, requestID: String? = nil) {
-        let shown = inbox.items + banners.waiting + [banners.visible].compactMap { $0 }
-        let ids = Set(shown.compactMap { notification -> String? in
-            guard case let .hermes(_, bot) = notification.open else { return nil }
-            if let botID, botID != bot { return nil }
-            if let requestID, notification.id != HermesActivity.waitID(requestID) { return nil }
-            return notification.id
-        })
-        guard !ids.isEmpty else { return }
-        if let visible = banners.visible, ids.contains(visible.id) { resetClock() }
-        for id in ids {
-            banners.remove(id: id)
-            inbox.remove(id: id)
+        updateNotifications { notification in
+            guard case let .hermes(_, bot) = notification.open else { return notification }
+            if let botID, botID != bot { return notification }
+            if let requestID, notification.id != HermesActivity.waitID(requestID) { return notification }
+            return nil
         }
+    }
+
+    /// Update all copies together so changing preview settings also protects queued banners.
+    /// Hermes notifications are never persisted by the channel.
+    func updateNotifications(_ transform: (ChannelNotification) -> ChannelNotification?) {
+        var queue = banners
+        queue.update(transform)
+        if queue.visible != banners.visible {
+            resetClock()
+            if queue.visible?.id != seenBannerID { seenBannerID = nil }
+        }
+        if queue.visible != banners.visible || queue.waiting != banners.waiting { banners = queue }
+        var rows = inbox
+        rows.update(transform)
+        if rows != inbox { inbox = rows }
     }
 
     /// A direct click on the banner goes straight to Chat. Hovering still opens the Inbox.
@@ -469,7 +489,7 @@ final class NotchChannel: ObservableObject {
     /// that arrives while the notch is hidden keeps its whole duration for when it appears. Drawing
     /// it again does not restart the clock; a sender replacing its content under the same id does.
     func startShowing(_ notification: ChannelNotification) {
-        guard banners.visible?.id == notification.id, clocked != notification else { return }
+        guard banners.visible == notification, clocked != notification else { return }
         clocked = notification
 
         if notification.sound == .standard {
@@ -545,8 +565,9 @@ final class NotchChannel: ObservableObject {
     // MARK: - The Inbox
 
     func markInboxRead() {
-        guard inbox.unreadCount > 0 else { return }
-        inbox.markAllRead()
+        let unread = visibleInbox.unread
+        guard !unread.isEmpty else { return }
+        inbox.markRead(unread)
         saveInbox()
     }
 
@@ -580,6 +601,7 @@ final class NotchChannel: ObservableObject {
     }
 
     func clearInbox() {
+        guard isEnabled else { return clearHermesAlerts() }
         resetClock()
         withAnimation(.smooth(duration: 0.35)) {
             banners.removeAll()

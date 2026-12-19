@@ -45,9 +45,9 @@ struct ChannelNotification: Codable, Equatable, Hashable, Identifiable {
     let title: String
     let subtitle: String?
     /// Markdown. Inline syntax is rendered; anything else is shown as written.
-    let body: String?
+    var body: String?
     /// Seconds the banner stays in the closed notch.
-    let duration: TimeInterval
+    var duration: TimeInterval
     let banner: ChannelBannerPersistence
     let sound: ChannelSound
     /// What clicking the notification does — iOS's default action.

@@ -23,7 +23,7 @@ struct InboxView: View {
     /// the tab does not jump in height as the first few arrive.
     private static let minimumHeight: CGFloat = 110
 
-    private var isEmpty: Bool { channel.inbox.isEmpty && channel.agents.isEmpty }
+    private var isEmpty: Bool { channel.visibleInbox.isEmpty && channel.agents.isEmpty }
 
     var body: some View {
         Group {
@@ -64,7 +64,7 @@ struct InboxView: View {
         HStack {
             sectionHeader("Notifications")
             Spacer()
-            if !channel.inbox.isEmpty {
+            if !channel.visibleInbox.isEmpty {
                 Button("Clear All") { channel.clearInbox() }
                     .buttonStyle(.plain)
                     .font(.system(size: 11, weight: .medium))
@@ -102,14 +102,14 @@ struct InboxView: View {
                     }
 
                     notificationsHeader
-                    if channel.inbox.isEmpty {
+                    if channel.visibleInbox.isEmpty {
                         Text("No notifications")
                             .font(.system(size: 11.5))
                             .foregroundStyle(.gray)
                             .padding(.horizontal, 10)
                             .padding(.bottom, 8)
                     }
-                    ForEach(channel.inbox.items) { notification in
+                    ForEach(channel.visibleInbox.items) { notification in
                         InboxRow(
                             notification: notification,
                             isFocused: notification.id == channel.focusedID,

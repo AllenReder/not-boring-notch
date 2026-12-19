@@ -28,6 +28,18 @@ struct NotificationInbox: Codable, Equatable {
         return copy
     }
 
+    /// Preserve row order and read state when a local visibility preference changes.
+    mutating func update(_ transform: (ChannelNotification) -> ChannelNotification?) {
+        items = items.compactMap(transform)
+        unread.formIntersection(items.map(\.id))
+    }
+
+    var hermesOnly: Self {
+        var visible = self
+        visible.update { $0.open?.isHermes == true ? $0 : nil }
+        return visible
+    }
+
     /// Files a notification. One that reuses an id replaces its predecessor and moves to the top,
     /// unread again: it is news, even if it is news about the same thing.
     mutating func deliver(_ notification: ChannelNotification, read: Bool = false) {
@@ -53,6 +65,10 @@ struct NotificationInbox: Codable, Equatable {
     mutating func removeAll() {
         items = []
         unread = []
+    }
+
+    mutating func markRead(_ ids: Set<String>) {
+        unread.subtract(ids)
     }
 
     mutating func markAllRead() {

@@ -43,7 +43,7 @@ struct LauncherView: View {
 
     private var results: Results {
         if query.hasPrefix("@") {
-            let bots = HermesChatStore.shared.bots.map {
+            let bots = HermesChatStore.shared.launcherBots.map {
                 HermesLauncher.Bot(id: $0.id, name: $0.name, profile: $0.details?.profile ?? $0.id)
             }
             if let search = HermesLauncher(query: query, bots: bots) { return .bots(search) }
@@ -270,7 +270,7 @@ struct LauncherView: View {
 
     private func compose(to bot: HermesLauncher.Bot, draft: String) {
         let store = HermesChatStore.shared
-        guard !coordinator.screenLocked, store.bots.contains(where: { $0.id == bot.id }) else { return }
+        guard !coordinator.screenLocked, store.launcherBots.contains(where: { $0.id == bot.id }) else { return }
         store.select(bot.id, prefill: draft)
         coordinator.currentView = .chat
     }

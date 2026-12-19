@@ -14,8 +14,10 @@ struct HermesLauncherTests {
         for query in ["", "Safari", "mail@example.com"] {
             precondition(HermesLauncher(query: query, bots: bots) == nil)
         }
-        precondition(search("@").matches.count == 4)
-        precondition(search("@hermes").matches.map(\.profile) == ["default", "research"])
+        precondition(search("@").matches == bots)
+        precondition(search("@hermes").matches.map(\.profile) == ["research", "default"])
+        // A specific match still ranks before an earlier Bot with a partial match.
+        precondition(HermesLauncher(query: "@research", bots: bots.reversed())?.matches.map(\.id) == ["three", "one"])
         precondition(search("@RESEARCH hello").matches.map(\.id) == ["three", "one"])
         precondition(search("@翻  早上好\n你好").draft == "早上好\n你好")
         precondition(search("@翻").matches.first?.id == "four")

@@ -63,8 +63,8 @@ struct HermesChatDemo {
         precondition(store.model.drafts["forge"].isEmpty)
         // Simulate the open notch's 19 pt top corners and 42 pt header with stack spacing.
         let inset = HermesChatLayout.edgeInset
-        let size = NSSize(width: HermesChatLayout.maximum.width - 2 * (19 + inset),
-                          height: HermesChatLayout.maximum.height - 42 - inset)
+        let size = NSSize(width: HermesChatLayout.defaultSize.width - 2 * (19 + inset),
+                          height: HermesChatLayout.defaultSize.height - 42 - inset)
         let window = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.borderless],
                               backing: .buffered, defer: false)
         var closed = false
@@ -97,6 +97,22 @@ struct HermesChatDemo {
         pressDigit("3", code: 20)
         try await wait(host) { store.selectedID == order[2] }
         precondition(store.selectedID == order[2])
+        // The same key changes recipient as rows move or disappear in local settings.
+        var local = HermesBotOrder()
+        local.move(order[1], to: order[0], in: order)
+        store.setBotOrder(local, for: gateway)
+        host.layoutSubtreeIfNeeded()
+        pressDigit("1", code: 18)
+        try await wait(host) { store.thread === chat }
+        precondition(store.thread === chat, "Command-1 follows the local order")
+        local.toggleHidden(order[1], in: order)
+        local.togglePin(order[2])
+        store.setBotOrder(local, for: gateway)
+        host.layoutSubtreeIfNeeded()
+        pressDigit("2", code: 19)
+        try await wait(host) { store.selectedID == order[0] }
+        precondition(store.selectedID == order[0], "Shortcuts skip hidden bots and count pinned bots first")
+        store.setBotOrder(.init(), for: gateway)
         // Reorder the roster to move Atlas into the ninth slot, off the initial screen.
         let atlas = originalContacts.first { $0.id == "atlas" }!
         let others = originalContacts.filter { $0.id != "atlas" }

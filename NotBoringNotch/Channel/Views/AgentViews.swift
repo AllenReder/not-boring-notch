@@ -223,7 +223,7 @@ private struct HermesReplyAvatars: View {
     }
 
     var body: some View {
-        let contacts = HermesChatStore.shared.bots
+        let contacts = HermesChatStore.shared.allBots
         HStack(spacing: -Self.overlap) {
             ForEach(ids, id: \.self) { id in
                 if let bot = contacts.first(where: { $0.id == id }) {

@@ -29,6 +29,15 @@ let maxOpenNotchSize: CGSize = NotchViews.allCases
     }
 let windowSize: CGSize = .init(
     width: maxOpenNotchSize.width, height: maxOpenNotchSize.height + shadowPadding)
+
+/// Keep the transparent hosting panel on its own screen, including when moving
+/// from a large display to one shorter than the largest selectable chat height.
+func notchWindowFrame(on screen: CGRect) -> CGRect {
+    let width = min(windowSize.width, screen.width)
+    let height = min(windowSize.height, screen.height)
+    return CGRect(x: screen.midX - width / 2, y: screen.maxY - height, width: width, height: height)
+}
+
 let cornerRadiusInsets: (opened: (top: CGFloat, bottom: CGFloat), closed: (top: CGFloat, bottom: CGFloat)) = (opened: (top: 19, bottom: 24), closed: (top: 6, bottom: 14))
 
 extension NotchViews {

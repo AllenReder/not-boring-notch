@@ -18,15 +18,13 @@ struct HermesLauncher {
         let handle = body.prefix { !$0.isWhitespace }
         draft = String(body.dropFirst(handle.count).drop(while: { $0.isWhitespace }))
         let key = handle.lowercased()
-        // Keep the order stable while new messages change the recency of contacts.
+        // Swift's stable sort preserves the user's tab order within each match rank.
         matches = bots.compactMap { bot -> (Int, Bot)? in
             let names = [bot.profile.lowercased(), bot.name.lowercased()]
             if key.isEmpty || names.contains(key) { return (0, bot) }
             if names.contains(where: { $0.hasPrefix(key) }) { return (1, bot) }
             if names.contains(where: { $0.contains(key) }) { return (2, bot) }
             return nil
-        }.sorted {
-            ($0.0, $0.1.name, $0.1.profile, $0.1.id) < ($1.0, $1.1.name, $1.1.profile, $1.1.id)
-        }.map(\.1)
+        }.sorted { $0.0 < $1.0 }.map(\.1)
     }
 }

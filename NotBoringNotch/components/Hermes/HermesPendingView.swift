@@ -61,7 +61,7 @@ struct HermesPendingView: View {
                     .padding(.trailing, 6)
                     .disabled(!chat.canSend || !store.model.link.isOnline)
                 }
-                .frame(height: 135)
+                .frame(maxHeight: 135)
             } label: {
                 Button { expanded.toggle() } label: {
                     Label("Waiting for you (\(count))", systemImage: "hand.raised.fill")

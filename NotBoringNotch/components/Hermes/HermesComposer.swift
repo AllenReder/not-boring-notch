@@ -10,7 +10,10 @@ struct HermesComposer: View {
     let onClose: () -> Void
     let cornerRadius: CGFloat
     private let store = HermesChatStore.shared
-    private let blue = Color(red: 55/255, green: 123/255, blue: 244/255)
+    private var accent: Color {
+        let color = HermesAppearance.shared.color
+        return color == .blue ? Color(red: 55/255, green: 123/255, blue: 244/255) : color.fill
+    }
     private var files: HermesVoiceDraft { .forChat(chat) }
     @State private var recorder = HermesVoiceRecorder()
     @State private var player: AVAudioPlayer?
@@ -90,10 +93,12 @@ struct HermesComposer: View {
             icon("plus", "Attach images", action: chooseImages)
                 .background(.white.opacity(0.09), in: Circle())
                 .disabled(files.busy)
-            HermesEditor(text: draft, submit: { submit() }, cycle: store.cycle, onClose: onClose, paste: paste)
+            HermesEditor(text: draft, font: .systemFont(ofSize: HermesAppearance.shared.textSize),
+                         submit: { submit() }, cycle: store.cycle, onClose: onClose, paste: paste)
                 .overlay(alignment: .topLeading) {
                     if draft.wrappedValue.isEmpty {
                         Text("Message \(name)")
+                            .font(.system(size: HermesAppearance.shared.textSize))
                             .foregroundStyle(.secondary)
                             .padding(.top, 4)
                             .allowsHitTesting(false)
@@ -116,7 +121,7 @@ struct HermesComposer: View {
                     .disabled(!chat.canSend)
             } else {
                 icon("arrow.up", "Send") { submit() }
-                    .background(canSend ? blue : .white.opacity(0.11), in: Circle())
+                    .background(canSend ? accent : .white.opacity(0.11), in: Circle())
                     .disabled(!canSend)
             }
         }
@@ -166,7 +171,7 @@ struct HermesComposer: View {
                         } else if VoiceNote.isVoiceNote(item.name) {
                             icon(player == nil ? "play.fill" : "stop.fill",
                                  player == nil ? "Play recording" : "Stop playback") { preview(item) }
-                                .foregroundStyle(blue)
+                                .foregroundStyle(accent)
                             Image(systemName: "waveform")
                             Text(HermesVoiceRecorder.clock(files.duration))
                                 .monospacedDigit()
@@ -251,11 +256,11 @@ struct HermesComposer: View {
 
 private struct HermesEditor: NSViewRepresentable {
     @Binding var text: String
+    let font: NSFont
     let submit: () -> Void
     let cycle: (Bool) -> Void
     let onClose: () -> Void
     let paste: (NSPasteboard) -> Bool
-    private let font = NSFont.systemFont(ofSize: 14)
 
     func makeNSView(context: Context) -> NSScrollView {
         let scroll = NSScrollView()
@@ -283,6 +288,7 @@ private struct HermesEditor: NSViewRepresentable {
 
     func updateNSView(_ scroll: NSScrollView, context: Context) {
         guard let editor = scroll.documentView as? Editor else { return }
+        if !editor.hasMarkedText(), editor.font != font { editor.font = font }
         editor.submit = submit
         editor.cycle = cycle
         editor.onClose = onClose
@@ -304,7 +310,10 @@ private struct HermesEditor: NSViewRepresentable {
             options: [.usesLineFragmentOrigin, .usesFontLeading],
             attributes: [.font: font]
         )
-        return CGSize(width: width, height: min(80, max(25, ceil(bounds.height) + 8)))
+        // Keep four lines visible even at the largest chat font, then scroll.
+        let lineHeight = ceil(font.ascender - font.descender + font.leading)
+        let limit = max(80, lineHeight * 4 + 8)
+        return CGSize(width: width, height: min(limit, max(25, ceil(bounds.height) + 8)))
     }
 
     private final class Editor: NSTextView {

@@ -1,7 +1,10 @@
 import Foundation
 
 enum HermesChatLayout {
-    static let maximum = CGSize(width: 760, height: 680)
+    static let defaultSize = CGSize(width: 760, height: 680)
+    static let widthRange: ClosedRange<CGFloat> = 640...960
+    static let heightRange: ClosedRange<CGFloat> = 500...840
+    static let maximum = CGSize(width: widthRange.upperBound, height: heightRange.upperBound)
 
     // The outer panel supplies all three insets around the bottom of the composer.
     static let edgeInset: CGFloat = 8
@@ -11,16 +14,20 @@ enum HermesChatLayout {
     }
 
     /// Keep the notch anchored to the top and leave room for the desktop below it.
-    static func size(on screen: CGSize?) -> CGSize {
-        guard let screen, screen.width > 0, screen.height > 0 else { return maximum }
-        return CGSize(width: min(maximum.width, floor(screen.width * 0.94)),
-                      height: min(maximum.height, floor(screen.height * 0.8)))
+    static func size(on screen: CGSize?, preferred: CGSize = defaultSize) -> CGSize {
+        let width = min(maximum.width, max(widthRange.lowerBound, preferred.width))
+        let height = min(maximum.height, max(heightRange.lowerBound, preferred.height))
+        guard let screen, screen.width > 0, screen.height > 0 else { return CGSize(width: width, height: height) }
+        return CGSize(width: min(width, floor(screen.width * 0.94)),
+                      height: min(height, floor(screen.height * 0.8)))
     }
 
-    /// Bound the distance between avatar centers. A short list stays together
-    /// and a long list scrolls before labels and tap targets get too narrow.
+    /// Fit whole tabs before scrolling. A short list stays together and a long
+    /// list scrolls before labels and tap targets get too narrow.
     static func botSlotWidth(count: Int, available: CGFloat) -> CGFloat {
-        min(86, max(66, floor(available / CGFloat(max(1, count)))))
+        let minimum: CGFloat = 66
+        let visible = max(1, min(CGFloat(count), floor(available / minimum)))
+        return min(86, max(minimum, floor(available / visible)))
     }
 
     static func separates(_ date: Date, from previous: Date?, calendar: Calendar = .current) -> Bool {

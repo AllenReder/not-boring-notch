@@ -9,6 +9,7 @@ struct HermesBubble<Content: View>: View {
     @ViewBuilder let content: Content
 
     var body: some View {
+        let appearance = HermesAppearance.shared
         let shape = UnevenRoundedRectangle(
             topLeadingRadius: !outgoing && joined ? 6 : 19, bottomLeadingRadius: outgoing ? 19 : 6,
             bottomTrailingRadius: outgoing ? 6 : 19, topTrailingRadius: outgoing && joined ? 6 : 19)
@@ -16,21 +17,22 @@ struct HermesBubble<Content: View>: View {
             if outgoing {
                 Spacer(minLength: 86)
             } else if let bot {
-                HermesAvatar(bot: bot, size: 30)
+                HermesAvatar(bot: bot, size: appearance.avatarSize)
             } else {
                 // Preserve the incoming text column when Hermes can't identify the sender.
-                Color.clear.frame(width: 30, height: 1)
+                Color.clear.frame(width: appearance.avatarSize, height: 1)
             }
             content
-                .font(.system(size: 14))
+                .font(.system(size: appearance.textSize))
                 .lineSpacing(2)
                 .foregroundStyle(.white)
                 .padding(.horizontal, 14)
                 .padding(.vertical, 10)
-                .background(outgoing ? Color(red: 0.16, green: 0.42, blue: 0.89)
+                .background(outgoing ? appearance.color.fill
                                       : Color(red: 0.13, green: 0.135, blue: 0.155), in: shape)
                 .overlay(shape.strokeBorder(.white.opacity(0.055)))
-                .frame(maxWidth: 528, alignment: outgoing ? .trailing : .leading)
+                .frame(maxWidth: 528 * appearance.width / HermesChatLayout.defaultSize.width,
+                       alignment: outgoing ? .trailing : .leading)
             if !outgoing { Spacer(minLength: 42) }
         }
         .frame(maxWidth: .infinity, alignment: outgoing ? .trailing : .leading)
@@ -73,7 +75,7 @@ struct HermesMessage: View {
                     .font(.system(size: 13)).padding(.horizontal, 7).padding(.vertical, 3)
                     .background(.regularMaterial, in: Capsule())
                     .frame(maxWidth: .infinity, alignment: isMine ? .trailing : .leading)
-                    .padding(.leading, 48).padding(.trailing, 10).padding(.top, -4)
+                    .padding(.leading, HermesAppearance.shared.avatarSize + 18).padding(.trailing, 10).padding(.top, -4)
             }
         }
     }
@@ -104,13 +106,15 @@ struct HermesMessage: View {
                     Label(steps.count > 1 ? "\(last.name) · \(steps.count)" : last.name, systemImage: "wrench.and.screwdriver")
                 }
                 .font(.caption).foregroundStyle(.secondary)
-                .padding(.leading, 39).padding(.top, 10)
+                .padding(.leading, HermesAppearance.shared.avatarSize + 9).padding(.top, 10)
             }
         case .notice(let text), .viewNotice(let text, _):
             notice(text)
         case .output(let text):
             HermesBubble(bot: bot, outgoing: false) {
-                Text(verbatim: text).font(.system(.callout, design: .monospaced)).textSelection(.enabled)
+                Text(verbatim: text)
+                    .font(.system(size: HermesAppearance.shared.textSize - 1, design: .monospaced))
+                    .textSelection(.enabled)
             }
         case .background(let title, let text), .result(let title, let text),
              .routine(let title, let text):

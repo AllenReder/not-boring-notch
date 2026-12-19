@@ -1,5 +1,4 @@
 import Combine
-import Defaults
 import Foundation
 import HermesKit
 import Observation
@@ -7,7 +6,7 @@ import Observation
 /// The chat connection already receives gateway events, including requests settled on other
 /// devices. Translate its live state and alert callbacks directly, without a second listener.
 @MainActor
-final class HermesActivityBridge {
+final class HermesActivityBridge: ObservableObject {
     static let shared = HermesActivityBridge()
 
     private let store = HermesChatStore.shared
@@ -18,7 +17,18 @@ final class HermesActivityBridge {
     private var subscriptions = Set<AnyCancellable>()
     private var allowed = false
 
-    private init() {}
+    @Published var preferences: HermesNotificationPreferences {
+        didSet {
+            guard preferences != oldValue else { return }
+            preferences.save(to: store.demo ? nil : .standard)
+            channel.updateNotifications(preferences.applying)
+            refresh()
+        }
+    }
+
+    private init() {
+        preferences = .load(from: HermesChatStore.shared.demo ? nil : .standard)
+    }
 
     func start() {
         guard subscriptions.isEmpty else { return }
@@ -27,10 +37,9 @@ final class HermesActivityBridge {
         store.model.alertsCleared = { [weak self] in self?.channel.clearHermesAlerts(botID: $0) }
 
         coordinator.$screenLocked
-            .combineLatest(Defaults.publisher(.notchChannelEnabled))
-            .sink { [weak self] locked, change in
+            .sink { [weak self] locked in
                 guard let self else { return }
-                self.allowed = !locked && change.newValue
+                self.allowed = !locked
                 if !self.allowed { self.channel.clearHermesAlerts() }
                 self.refresh()
             }
@@ -41,8 +50,8 @@ final class HermesActivityBridge {
     @discardableResult
     func open(gatewayID: String, botID: String) -> Bool {
         guard allowed, !coordinator.screenLocked, store.gatewayID == gatewayID,
-              store.bots.contains(where: { $0.id == botID }) else { return false }
-        store.select(botID)
+              store.allBots.contains(where: { $0.id == botID }) else { return false }
+        store.selectFromNotification(botID)
         coordinator.currentView = .chat
         return true
     }
@@ -63,7 +72,7 @@ final class HermesActivityBridge {
             channel.clearHermesAlerts()
         }
         // Observe the roster even while muted so re-enabling always has a current snapshot.
-        let bots = store.bots
+        let bots = store.allBots
         let online = store.model.linkStatus.isOnline
         guard allowed, let current, online else {
             channel.replaceHermesSessions([])
@@ -71,6 +80,7 @@ final class HermesActivityBridge {
         }
         let now = Date()
         let active = bots.compactMap { contact -> AgentSession? in
+            guard preferences.showsActivity(for: contact.id, on: current) else { return nil }
             let phase: AgentPhase
             switch contact.activity {
             case .idle: return nil
@@ -114,7 +124,8 @@ final class HermesActivityBridge {
         case .routineResult:
             return // The result lives in the routines inbox, not in this Bot Chat.
         }
-        guard history.shouldDeliver(event, for: bot, visible: store.model.visibleContactID) else { return }
-        channel.deliver(notice)
+        guard history.shouldDeliver(event, for: bot, visible: store.model.visibleContactID),
+              let filtered = preferences.applying(to: notice) else { return }
+        channel.deliver(filtered)
     }
 }

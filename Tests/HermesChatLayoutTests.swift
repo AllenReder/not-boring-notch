@@ -6,9 +6,18 @@ import Foundation
 struct HermesChatLayoutTests {
     static func main() {
         precondition(HermesChatLayout.size(on: nil) == .init(width: 760, height: 680))
-        precondition(HermesChatLayout.size(on: .init(width: 1512, height: 982)) == HermesChatLayout.maximum)
+        precondition(HermesChatLayout.size(on: .init(width: 1512, height: 982)) == HermesChatLayout.defaultSize)
         precondition(HermesChatLayout.size(on: .init(width: 1280, height: 720)).height == 576)
         precondition(HermesChatLayout.size(on: .init(width: 700, height: 900)).width == 658)
+        let full = HermesChatLayout.maximum
+        precondition(HermesChatLayout.size(on: nil, preferred: .zero) == .init(width: 640, height: 500))
+        precondition(HermesChatLayout.size(on: nil, preferred: .init(width: 2000, height: 2000)) == full)
+        let laptop = CGSize(width: 1512, height: 982)
+        precondition(HermesChatLayout.size(on: laptop, preferred: full) == .init(width: 960, height: 785))
+        let small = CGSize(width: 800, height: 600)
+        precondition(HermesChatLayout.size(on: small, preferred: full) == .init(width: 752, height: 480))
+        precondition(HermesChatLayout.size(on: small, preferred: .init(width: 640, height: 540))
+                     == .init(width: 640, height: 480))
         // Concentric corners in both radius settings.
         precondition(HermesChatLayout.composerRadius(outerRadius: 24) == 16)
         precondition(HermesChatLayout.composerRadius(outerRadius: 14) == 6)
@@ -21,7 +30,8 @@ struct HermesChatLayoutTests {
         precondition(HermesChatLayout.botSlotWidth(count: 3, available: width) == 86)
         precondition(HermesChatLayout.botSlotWidth(count: 8, available: width) == 76)
         precondition(HermesChatLayout.botSlotWidth(count: 9, available: width) == 67)
-        precondition(HermesChatLayout.botSlotWidth(count: 12, available: width) == 66)
+        precondition(HermesChatLayout.botSlotWidth(count: 12, available: width) == 67)
+        precondition(HermesChatLayout.botSlotWidth(count: 10, available: 502) == 71)
         precondition(HermesChatLayout.botSlotWidth(count: 8, available: 400) == 66)
 
         var calendar = Calendar(identifier: .gregorian)

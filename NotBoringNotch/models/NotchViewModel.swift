@@ -44,7 +44,8 @@ class NotchViewModel: NSObject, ObservableObject {
     var notchSize: CGSize {
         guard notchState == .open else { return closedNotchSize }
         if coordinator.currentView == .chat {
-            return HermesChatLayout.size(on: getScreenFrame(screenUUID)?.size)
+            return HermesChatLayout.size(on: getScreenFrame(screenUUID)?.size,
+                                         preferred: HermesAppearance.shared.preferredSize)
         }
         let declared = coordinator.currentView.expandedSize
         // A tab that knows how tall what it is showing is asks for that instead of the whole

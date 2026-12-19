@@ -193,12 +193,12 @@ class NotchViewCoordinator: ObservableObject {
                 }
             }
 
-        // And if the Notch Channel is turned off while the Inbox is open.
+        // In-process Hermes activity can still own the Inbox with the HTTP listener off.
         notchChannelCancellable = Defaults.publisher(.notchChannelEnabled)
             .sink { [weak self] change in
                 guard !change.newValue else { return }
                 Task { @MainActor in
-                    guard let self, self.currentView == .inbox else { return }
+                    guard let self, self.currentView == .inbox, !NotchChannel.shared.hasHermesActivity else { return }
                     self.currentView = .home
                 }
             }

@@ -227,7 +227,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func createNotBoringNotchWindow(for screen: NSScreen, with viewModel: NotchViewModel) -> NSWindow {
-        let rect = NSRect(x: 0, y: 0, width: windowSize.width, height: windowSize.height)
+        let rect = notchWindowFrame(on: screen.frame)
         let styleMask: NSWindow.StyleMask = [.borderless, .nonactivatingPanel, .utilityWindow, .hudWindow]
         
         let window = NotBoringNotchSkyLightWindow(contentRect: rect, styleMask: styleMask, backing: .buffered, defer: false)
@@ -266,12 +266,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             window.alphaValue = 0
         }
 
-        let screenFrame = screen.frame
-        window.setFrameOrigin(
-            NSPoint(
-                x: screenFrame.origin.x + (screenFrame.width / 2) - window.frame.width / 2,
-                y: screenFrame.origin.y + screenFrame.height - window.frame.height
-            ))
+        window.setFrame(notchWindowFrame(on: screen.frame), display: true)
         window.alphaValue = 1
         (window as? NotBoringNotchSkyLightWindow)?.refreshPointer()
     }

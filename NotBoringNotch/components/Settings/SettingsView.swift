@@ -14,7 +14,6 @@ import SwiftUI
 import SwiftUIIntrospect
 
 extension Notification.Name {
-    static let showHermesSettings = Notification.Name("showHermesSettings")
     static let showCameraSettings = Notification.Name("showCameraSettings")
 }
 
@@ -78,9 +77,8 @@ struct SettingsView: View {
         Page(id: "Launcher", title: "Launcher", icon: "magnifyingglass", terms: [
             "Applications", "Keyboard shortcuts",
         ]),
-        Page(id: "Hermes", title: "Hermes", icon: "bubble.left.and.text.bubble.right", terms: [
-            "Chat", "Gateway", "Keyboard shortcuts",
-        ]),
+        Page(id: "Hermes", title: "Hermes", icon: "bubble.left.and.text.bubble.right",
+             terms: HermesSettingsPage.allCases.flatMap { [$0.rawValue] + $0.terms }),
         Page(id: "Performance", title: "Performance", icon: "speedometer", terms: [
             "Stats", "CPU", "GPU", "Memory", "Network", "Disk", "Temperature",
         ]),
@@ -150,7 +148,7 @@ struct SettingsView: View {
                     case "Launcher":
                         LauncherSettings()
                     case "Hermes":
-                        HermesSettingsView()
+                        HermesSettingsView(query: query)
                     case "Performance":
                         PerformanceSettings()
                     case "Extensions":

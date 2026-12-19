@@ -7,6 +7,6 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 taskpolicy -c utility swiftc -DDEBUG -target "$(uname -m)-apple-macos26.0" \
     -I "$products" "$products/HermesKit.o" Vendor/HermesKit/Tests/HermesKitTests/Fakes.swift \
-    NotBoringNotch/components/Hermes/HermesChat{Store,Policy}.swift \
+    NotBoringNotch/components/Hermes/Hermes{ChatStore,ChatPolicy,BotOrder}.swift \
     scripts/testing/HermesConversationTests.swift -o "$work/smoke"
 "$work/smoke"

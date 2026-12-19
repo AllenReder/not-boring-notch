@@ -104,6 +104,15 @@ struct BannerQueue {
         }
     }
 
+    /// Filter or redact in place without re-enqueuing or changing the priority of survivors.
+    mutating func update(_ transform: (ChannelNotification) -> ChannelNotification?) {
+        waiting = waiting.compactMap(transform)
+        if let current = visible {
+            visible = transform(current)
+            if visible == nil { advance() }
+        }
+    }
+
     mutating func removeAll() {
         visible = nil
         waiting = []
