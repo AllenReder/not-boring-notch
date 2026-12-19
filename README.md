@@ -39,12 +39,21 @@ https://github.com/user-attachments/assets/2630950a-4fdb-4c20-b429-cdabddbc9d02
 - 🚀 **App Launcher**: Summon an app search with `⌥Space`, type a few letters, press Return to open. Five-way name matching, readings of non-Latin names, system recents, and a settings pane of its own.
 - 📊 **Stats Tab**: Optional live cards for CPU, GPU, memory, temperature, network, and disk, each with a sparkline of recent history. Sampled only while the tab is visible, inside the App Sandbox.
 - 🔔 **Notch Channel**: Let command-line scripts, automated hooks, and AI agents send notifications to the notch over a local HTTP port (`127.0.0.1:45999`). A banner slides out of the closed notch, then the notification waits in an Inbox tab until you clear it or click it to jump back to where it came from. Interruption levels, in-place updates by id, withdrawal, and up to three action buttons. See [docs/notch-channel.md](docs/notch-channel.md).
-- 🎵 **Media Powerhouse**: Deep integration with Apple Music, Spotify, and YouTube Music. Features real-time lyrics, high-frame-rate spectrogram visualizers, and album art ambient color tinting.
-- 📆 **Calendar & Reminders**: Full monthly calendar view, upcoming events, and checkable system Reminders built directly into the notch.
+- 🎵 **Music** — Switch between connected audio outputs, swipe across the player to change tracks, and follow lyrics that scroll with playback. Album art supplies the player tint.
+- 📆 **Calendar & Reminders** — Browse dates by day or week, choose the first day of the week and check off reminders in the notch.
 - 📚 **File Shelf**: Drop files into the notch to stage them, quick-look previews, and drag them out anywhere or share via AirDrop.
 - 🎚️ **System HUDs**: Sleek Dynamic Island replacements for volume, brightness, backlight, and battery charging animations.
 
 ---
+
+### Display and playback settings
+
+Open the app again to bring up Settings. Use the sidebar search to find a setting in English or the app's current language.
+
+- In **General**, enable **Follow active display** to move the notch and Agent alerts with the active screen. Turn off **Show on all displays** first. On macOS 27 or later, **Make room for menu bar items** uses Accessibility permission to find overlapping menu items.
+- In **General → Gesture control**, enable horizontal gestures to change tracks with a two-finger swipe over the player. In **Media**, drag **Audio output** onto a control slot if you already customized the layout.
+- With Apple Music selected as the source, optional artwork lookup sends the artist and album or track title to Apple's search service only when local artwork is missing. It is off by default.
+- In **Appearance**, select a camera and choose whether to mirror the preview. The battery popover shows estimated time on battery or the connected adapter's rated wattage when available.
 
 ### 🤖 Your Agents on the Notch
 
