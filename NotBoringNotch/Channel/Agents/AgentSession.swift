@@ -172,6 +172,10 @@ struct AgentSummary: Equatable {
     var leadKind: AgentKind?
     /// Up to three Bot portraits for the right wing, in Inbox priority order.
     var hermesBotIDs: [String] = []
+    var hermesWaiting = 0
+
+    /// Hermes is already represented by the portraits on the right.
+    var leftMarkKinds: [AgentKind] { kinds.filter { $0 != .hermes } }
 
     var isEmpty: Bool { working + waiting == 0 }
 }

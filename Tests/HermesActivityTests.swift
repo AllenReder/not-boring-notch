@@ -20,6 +20,7 @@ struct HermesActivityTests {
         let pending = other.session(.waiting(.approval(tool: nil)), previous: nil, now: now)
         store.replaceHermesSessions([running, pending])
         precondition(store.summary.working == 2 && store.summary.waiting == 1)
+        precondition(store.summary.leftMarkKinds == [.codex] && store.summary.hermesWaiting == 1)
         precondition(store.summary.hermesBotIDs == ["research", "default"],
                      "Only Bot portraits appear, with waiting chats first")
         precondition(store.ordered.first?.jumpTarget == other.destination)
@@ -38,6 +39,7 @@ struct HermesActivityTests {
         onlyBots.replaceHermesSessions([running])
         precondition(!onlyBots.needsSweep)
         precondition(onlyBots.summary.hermesBotIDs == ["default"])
+        precondition(onlyBots.summary.leftMarkKinds.isEmpty && onlyBots.summary.hermesWaiting == 0)
         let extras = ["a", "b", "c", "d"].map { id in
             HermesActivity(gatewayID: "work", botID: id, name: id)
                 .session(.working(tool: nil), previous: nil, now: later)

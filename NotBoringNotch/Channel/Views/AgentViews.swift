@@ -10,7 +10,7 @@
 //  - minimal: the right wing alone, beside the music — the mark of the kind with the most
 //    sessions, breathing, with how many are at work on its corner when there is more than one.
 //
-//  Active Hermes chats show their actual Bot portraits in place of the right-hand counts.
+//  Hermes chats appear only as Bot portraits on the right, replacing the counts.
 //  The geometry follows the banner's: both wings the same width, so the content stays centred on
 //  the camera housing.
 //
@@ -238,7 +238,7 @@ struct AgentCompactView: View {
 
     static func wingWidth(for summary: AgentSummary) -> CGFloat {
         // padding(8) + marks + padding(8)
-        let leftNeeded = 16 + AgentMarkStack.width(for: summary.kinds.count)
+        let leftNeeded = 16 + AgentMarkStack.width(for: summary.leftMarkKinds.count)
         if !summary.hermesBotIDs.isEmpty {
             return max(leftNeeded, 16 + HermesReplyAvatars.width(for: summary.hermesBotIDs.count))
         }
@@ -254,9 +254,15 @@ struct AgentCompactView: View {
 
     var body: some View {
         HStack(spacing: 0) {
-            AgentMarkStack(kinds: summary.kinds, isBreathing: summary.working > 0, isWaiting: summary.isWaiting)
-                .padding(.leading, 8)
-                .frame(width: wingWidth, alignment: .leading)
+            // Keep the camera gap centered even when Hermes is the only active agent.
+            Color.clear.frame(width: wingWidth)
+                .overlay(alignment: .leading) {
+                    if !summary.leftMarkKinds.isEmpty {
+                        AgentMarkStack(kinds: summary.leftMarkKinds, isBreathing: summary.working > 0,
+                                       isWaiting: summary.waiting > summary.hermesWaiting)
+                            .padding(.leading, 8)
+                    }
+                }
 
             // The flat base of the physical camera housing.
             Rectangle()
@@ -268,6 +274,9 @@ struct AgentCompactView: View {
                     count.padding(.trailing, 10)
                 } else {
                     HermesReplyAvatars(ids: summary.hermesBotIDs, size: HermesReplyAvatars.compactSize)
+                        .overlay(alignment: .bottomTrailing) {
+                            if summary.hermesWaiting > 0 { AgentBadgeDot(color: agentAttentionColor) }
+                        }
                         .padding(.trailing, 8)
                 }
             }

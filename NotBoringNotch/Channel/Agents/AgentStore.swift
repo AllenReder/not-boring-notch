@@ -170,7 +170,9 @@ struct AgentStore: Equatable {
             switch session.phase {
             case .idle: continue
             case .working: summary.working += 1
-            case .waiting: summary.waiting += 1
+            case .waiting:
+                summary.waiting += 1
+                if session.agent == .hermes { summary.hermesWaiting += 1 }
             }
             perKind[session.agent, default: 0] += 1
         }
