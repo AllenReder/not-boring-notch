@@ -49,6 +49,9 @@ struct HermesMarkdownCode: View {
         .background(Color(red: 0.069, green: 0.075, blue: 0.098))
         .clipShape(shape)
         .overlay(shape.strokeBorder(.white.opacity(0.085)).allowsHitTesting(false))
+        // Syntax colors and scroll controls share this opaque dark surface,
+        // even when the enclosing bubble uses a light appearance.
+        .environment(\.colorScheme, .dark)
     }
 }
 

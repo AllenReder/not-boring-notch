@@ -143,7 +143,7 @@ struct HermesIndicatorFrame: View {
         for index in -1...1 {
             let lift = pow(max(0, sin(time * 4.8 - Double(index) * 0.95)), 2)
             let dot = circle(8 * Double(index), 2 - 5 * lift, 2.35 + 0.35 * lift)
-            context.fill(dot, with: .color(.white.opacity(0.5 + lift * 0.5)))
+            context.fill(dot, with: .color(.primary.opacity(0.5 + lift * 0.5)))
         }
     }
 }

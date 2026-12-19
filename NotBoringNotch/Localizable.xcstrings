@@ -584,6 +584,17 @@
         }
       }
     },
+    "Agent bubble color" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Agent 气泡颜色"
+          }
+        }
+      }
+    },
     "Reset appearance" : {
       "extractionState" : "manual",
       "localizations" : {

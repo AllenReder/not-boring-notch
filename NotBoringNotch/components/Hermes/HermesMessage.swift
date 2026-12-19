@@ -2,6 +2,11 @@ import AppKit
 import HermesKit
 import SwiftUI
 
+extension EnvironmentValues {
+    /// Only the content of an incoming bubble can opt into dark text.
+    @Entry var hermesDarkInk = false
+}
+
 /// The tail lies inside the measured bounds so a send animation and its destination
 /// have the same silhouette. Reserve its width even in the middle of a group.
 struct HermesBubbleShape: Shape {
@@ -74,6 +79,7 @@ struct HermesBubble<Content: View>: View {
 
     var body: some View {
         let appearance = HermesAppearance.shared
+        let darkInk = !outgoing && appearance.agentNeedsDarkText
         let shape = HermesBubbleShape(outgoing: outgoing, joined: joined, joinsNext: joinsNext)
         HStack(alignment: .bottom, spacing: 4) {
             if outgoing {
@@ -88,14 +94,15 @@ struct HermesBubble<Content: View>: View {
             stampedContent
                 .font(.system(size: appearance.textSize))
                 .lineSpacing(2)
-                .foregroundStyle(.white)
+                .foregroundStyle(darkInk ? Color.black : .white)
+                .environment(\.hermesDarkInk, darkInk)
+                .environment(\.colorScheme, darkInk ? .light : .dark)
                 .padding(.horizontal, 12)
                 .padding(outgoing ? .trailing : .leading, HermesBubbleShape.tail)
                 .padding(.vertical, 6)
                 .frame(minWidth: 46, minHeight: 35)
                 .hermesFlightTarget(id: outgoing ? itemID : nil, shape: shape,
-                                    color: outgoing ? appearance.color.fill
-                                        : Color(red: 39/255, green: 55/255, blue: 70/255))
+                                    color: outgoing ? appearance.color.fill : appearance.agentFill)
                 .frame(maxWidth: 528 * appearance.width / HermesChatLayout.defaultSize.width,
                        alignment: outgoing ? .trailing : .leading)
             if !outgoing { Spacer(minLength: 42) }
@@ -244,8 +251,10 @@ struct HermesMessage: View {
                             itemID: item.id, date: item.date) {
             VStack(alignment: .leading, spacing: 5) {
                 if !joined, let heading, !heading.isEmpty {
+                    let accent = author.map { HermesAvatar.tint(for: $0) } ?? Color.secondary
                     Text(verbatim: heading).font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(author.map { HermesAvatar.tint(for: $0) } ?? Color.secondary)
+                        .foregroundStyle(HermesAppearance.shared.agentNeedsDarkText
+                            ? accent.mix(with: .black, by: 0.72) : accent.mix(with: .white, by: 0.28))
                 }
                 HermesMediaContent(text: text, item: item, chat: chat) { words in
                     HermesMarkdown(source: words, outgoing: isMine)

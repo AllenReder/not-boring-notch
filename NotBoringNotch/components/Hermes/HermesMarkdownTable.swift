@@ -5,9 +5,11 @@ struct HermesMarkdownTable: View {
     let rows: [[AttributedString]]
     let alignments: [PresentationIntent.TableColumn.Alignment]
     let textSize: CGFloat
+    @Environment(\.hermesDarkInk) private var darkInk
 
     private var fontSize: CGFloat { max(12, textSize - 1) }
-    private let rule = Color.white.opacity(0.08)
+    private var ink: Color { darkInk ? .black : .white }
+    private var rule: Color { ink.opacity(darkInk ? 0.12 : 0.08) }
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: 10)
@@ -27,12 +29,12 @@ struct HermesMarkdownTable: View {
         }
         .frame(maxWidth: widths.reduce(0, +))
         .fixedSize(horizontal: false, vertical: true)
-        .background(Color(red: 0.105, green: 0.11, blue: 0.129))
+        .background(darkInk ? Color(red: 0.97, green: 0.98, blue: 1) : Color(red: 0.105, green: 0.11, blue: 0.129))
         .clipShape(shape)
-        .overlay(shape.strokeBorder(.white.opacity(0.13)).allowsHitTesting(false))
+        .overlay(shape.strokeBorder(ink.opacity(0.13)).allowsHitTesting(false))
         .font(.system(size: fontSize))
         .monospacedDigit()
-        .tint(Color(red: 0.44, green: 0.79, blue: 1))
+        .tint(darkInk ? Color(red: 0.01, green: 0.15, blue: 0.34) : Color(red: 0.44, green: 0.79, blue: 1))
         .textSelection(.enabled)
     }
 
@@ -79,7 +81,7 @@ struct HermesMarkdownTable: View {
                 .fontWeight(index == 0 ? .semibold : nil)
                 .accessibilityAddTraits(index == 0 ? .isHeader : [])
                 .background(index == 0 ? Color(red: 0.58, green: 0.73, blue: 0.98).opacity(0.15)
-                                : Color.white.opacity(index.isMultiple(of: 2) ? 0.035 : 0), in: Rectangle())
+                                : ink.opacity(index.isMultiple(of: 2) ? 0.035 : 0), in: Rectangle())
                 .overlay(alignment: .top) {
                     if index > 0 { rule.frame(height: 1) }
                 }

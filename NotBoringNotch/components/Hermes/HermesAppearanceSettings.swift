@@ -1,3 +1,4 @@
+import AppKit
 import HermesKit
 import SwiftUI
 
@@ -10,6 +11,22 @@ private extension HermesAppearance.Indicator {
         case .orbit: "Orbits"
         case .dots: "Bouncing dots"
         case .system: "System spinner and text"
+        }
+    }
+}
+
+extension HermesAppearance {
+    var agentFill: Color {
+        get {
+            let rgb = agentRGB
+            return Color(.sRGB, red: rgb.red, green: rgb.green, blue: rgb.blue)
+        }
+        set {
+            guard let rgb = NSColor(newValue).usingColorSpace(.sRGB) else { return }
+            func byte(_ channel: CGFloat) -> Int {
+                Int((min(1, max(0, channel)) * 255).rounded())
+            }
+            agentColor = byte(rgb.redComponent) << 16 | byte(rgb.greenComponent) << 8 | byte(rgb.blueComponent)
         }
     }
 }
@@ -67,6 +84,19 @@ struct HermesAppearanceSettings: View {
                         .accessibilityLabel(Text(color.label))
                         .accessibilityAddTraits(color == appearance.color ? .isSelected : [])
                     }
+                }
+            }
+            LabeledContent("Agent bubble color") {
+                HStack(spacing: 10) {
+                    Text(verbatim: String(format: "#%06X", appearance.agentColor))
+                        .font(.system(.callout, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                    ColorPicker("Agent bubble color", selection: $appearance.agentFill, supportsOpacity: false)
+                        .labelsHidden()
+                    Button("Reset") { appearance.agentColor = HermesAppearance.standardAgentColor }
+                        .controlSize(.small)
+                        .disabled(appearance.agentColor == HermesAppearance.standardAgentColor)
                 }
             }
             LabeledContent("Working indicator") {

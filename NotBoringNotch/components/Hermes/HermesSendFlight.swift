@@ -153,7 +153,7 @@ struct HermesMessageTime: View {
     var body: some View {
         Text(date, format: .dateTime.hour().minute())
             .font(.system(size: 10.5).monospacedDigit())
-            .foregroundStyle(.white.opacity(outgoing ? 0.8 : 0.64))
+            .foregroundStyle(Color.primary.opacity(outgoing ? 0.8 : 0.72))
             .fixedSize()
             .offset(x: stamp.offset)
             .opacity(stamp.opacity)

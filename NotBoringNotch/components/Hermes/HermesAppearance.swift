@@ -21,6 +21,7 @@ final class HermesAppearance {
     static let avatarRange: ClosedRange<CGFloat> = 22...42
     static let standardText: CGFloat = 14
     static let standardAvatar: CGFloat = 30
+    static let standardAgentColor = 0x273746
 
     private enum Key {
         static let width = "hermes.appearance.width"
@@ -28,6 +29,7 @@ final class HermesAppearance {
         static let text = "hermes.appearance.text"
         static let avatar = "hermes.appearance.avatar"
         static let color = "hermes.appearance.color"
+        static let agentColor = "hermes.appearance.agentColor"
         static let indicator = "hermes.appearance.indicator"
     }
 
@@ -37,6 +39,8 @@ final class HermesAppearance {
     var textSize: CGFloat { didSet { defaults?.set(Double(textSize), forKey: Key.text) } }
     var avatarSize: CGFloat { didSet { defaults?.set(Double(avatarSize), forKey: Key.avatar) } }
     var color: BubbleColor { didSet { defaults?.set(color.rawValue, forKey: Key.color) } }
+    /// Opaque sRGB, stored as 0xRRGGBB. Zero is a valid custom color.
+    var agentColor: Int { didSet { defaults?.set(agentColor, forKey: Key.agentColor) } }
     var indicator: Indicator { didSet { defaults?.set(indicator.rawValue, forKey: Key.indicator) } }
 
     init(defaults: UserDefaults?) {
@@ -51,14 +55,37 @@ final class HermesAppearance {
         textSize = read(Key.text, in: Self.textRange, fallback: Self.standardText)
         avatarSize = read(Key.avatar, in: Self.avatarRange, fallback: Self.standardAvatar)
         color = (defaults?.string(forKey: Key.color)).flatMap(BubbleColor.init(rawValue:)) ?? .blue
+        if let rgb = defaults?.object(forKey: Key.agentColor) as? Int, (0...0xFFFFFF).contains(rgb) {
+            agentColor = rgb
+        } else {
+            agentColor = Self.standardAgentColor
+        }
         indicator = defaults?.string(forKey: Key.indicator).flatMap(Indicator.init(rawValue:)) ?? .orb
     }
 
     var preferredSize: CGSize { CGSize(width: width, height: height) }
 
+    var agentRGB: (red: Double, green: Double, blue: Double) {
+        (Double(agentColor >> 16) / 255, Double((agentColor >> 8) & 255) / 255, Double(agentColor & 255) / 255)
+    }
+
+    var agentLuminance: Double {
+        func linear(_ channel: Double) -> Double {
+            channel <= 0.04045 ? channel / 12.92 : pow((channel + 0.055) / 1.055, 2.4)
+        }
+        let rgb = agentRGB
+        return 0.2126 * linear(rgb.red) + 0.7152 * linear(rgb.green) + 0.0722 * linear(rgb.blue)
+    }
+
+    var agentNeedsDarkText: Bool {
+        let luminance = agentLuminance + 0.05
+        return luminance / 0.05 > 1.05 / luminance
+    }
+
     var isDefault: Bool {
         width == HermesChatLayout.defaultSize.width && height == HermesChatLayout.defaultSize.height &&
-            textSize == Self.standardText && avatarSize == Self.standardAvatar && color == .blue && indicator == .orb
+            textSize == Self.standardText && avatarSize == Self.standardAvatar && color == .blue &&
+            agentColor == Self.standardAgentColor && indicator == .orb
     }
 
     func reset() {
@@ -67,6 +94,7 @@ final class HermesAppearance {
         textSize = Self.standardText
         avatarSize = Self.standardAvatar
         color = .blue
+        agentColor = Self.standardAgentColor
         indicator = .orb
     }
 }

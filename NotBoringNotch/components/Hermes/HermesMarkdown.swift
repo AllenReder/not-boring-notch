@@ -14,8 +14,13 @@ struct HermesMarkdownBody: View {
     private typealias Block = HermesMarkdownBlock
     let blocks: [HermesMarkdownBlock]
     var outgoing = false
+    @Environment(\.hermesDarkInk) private var darkInk
     private var size: CGFloat { HermesAppearance.shared.textSize }
-    private var accent: Color { outgoing ? .white : Color(red: 0.47, green: 0.75, blue: 1) }
+    private var ink: Color { darkInk ? .black : .white }
+    private var accent: Color {
+        if outgoing { return .white }
+        return darkInk ? Color(red: 0.01, green: 0.15, blue: 0.34) : Color(red: 0.47, green: 0.75, blue: 1)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -29,7 +34,7 @@ struct HermesMarkdownBody: View {
         }
         .font(.system(size: size))
         .lineSpacing(max(2, size * 0.19))
-        .foregroundStyle(.white.opacity(0.96))
+        .foregroundStyle(ink.opacity(darkInk ? 1 : 0.96))
         .tint(accent)
         .multilineTextAlignment(.leading)
         .textSelection(.enabled)
@@ -72,7 +77,7 @@ struct HermesMarkdownBody: View {
                 let bottom: CGFloat = end ? 8 : 0
                 UnevenRoundedRectangle(topLeadingRadius: 0, bottomLeadingRadius: 0,
                                        bottomTrailingRadius: bottom, topTrailingRadius: top)
-                    .fill(accent.opacity(0.075))
+                    .fill(darkInk ? Color(red: 0.8, green: 0.88, blue: 1).opacity(0.3) : accent.opacity(0.075))
                     .overlay(alignment: .leading) {
                         Rectangle().fill(accent.opacity(0.84)).frame(width: 3)
                     }
@@ -88,9 +93,10 @@ struct HermesMarkdownBody: View {
         case .number(let number):
             Text(verbatim: "\(number).").monospacedDigit()
         case .task(let completed):
+            let checked = darkInk ? Color(red: 0, green: 0.21, blue: 0.15) : (outgoing ? .white : .mint)
             Image(systemName: completed ? "checkmark.circle.fill" : "circle")
                 .font(.system(size: size - 1, weight: .medium))
-                .foregroundStyle(completed ? (outgoing ? Color.white : .mint) : Color.white.opacity(0.5))
+                .foregroundStyle(completed ? checked : ink.opacity(darkInk ? 0.72 : 0.5))
                 .accessibilityLabel(completed ? Text("Completed") : Text("Incomplete"))
         }
     }
@@ -110,10 +116,10 @@ struct HermesMarkdownBody: View {
             let headingSize = (size * scale).rounded()
             Text(styled(heading, headingSize: headingSize))
                 .font(.system(size: headingSize, weight: level < 3 ? .bold : .semibold))
-                .foregroundStyle(.white)
+                .foregroundStyle(ink)
                 .accessibilityAddTraits(.isHeader)
         case .divider:
-            Rectangle().fill(.white.opacity(0.17)).frame(height: 1).padding(.vertical, 3)
+            Rectangle().fill(ink.opacity(0.17)).frame(height: 1).padding(.vertical, 3)
         case .code(let code, let language):
             HermesMarkdownCode(source: code, language: language, textSize: size)
         case .table(let rows, let columns):
@@ -128,9 +134,11 @@ struct HermesMarkdownBody: View {
                 let fontSize = max(11, (headingSize ?? size) - 1)
                 result[run.range].font = .system(size: fontSize, weight: headingSize == nil ? .medium : .semibold,
                                                 design: .monospaced)
-                result[run.range].foregroundColor = outgoing ? Color.white : Color(red: 0.78, green: 0.82, blue: 1)
+                let code = darkInk ? Color(red: 0.13, green: 0.06, blue: 0.33) : Color(red: 0.78, green: 0.82, blue: 1)
+                result[run.range].foregroundColor = outgoing ? .white : code
                 if headingSize == nil {
-                    result[run.range].backgroundColor = outgoing ? Color.black.opacity(0.16) : Color.indigo.opacity(0.16)
+                    let chip = darkInk ? Color(red: 0.83, green: 0.85, blue: 1).opacity(0.45) : Color.indigo.opacity(0.16)
+                    result[run.range].backgroundColor = outgoing ? Color.black.opacity(0.16) : chip
                 }
             }
             if run.link != nil {
