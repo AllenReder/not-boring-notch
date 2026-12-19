@@ -170,6 +170,8 @@ struct AgentSummary: Equatable {
     /// The kind with the most sessions working or waiting, the first in `kinds` on a tie, so it
     /// does not change hands each time another session is heard from.
     var leadKind: AgentKind?
+    /// Up to three Bot portraits for the right wing, in Inbox priority order.
+    var hermesBotIDs: [String] = []
 
     var isEmpty: Bool { working + waiting == 0 }
 }

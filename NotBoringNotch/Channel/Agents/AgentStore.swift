@@ -174,6 +174,11 @@ struct AgentStore: Equatable {
             }
             perKind[session.agent, default: 0] += 1
         }
+        if perKind[.hermes] != nil {
+            summary.hermesBotIDs = ordered.lazy
+                .filter { $0.agent == .hermes && $0.phase != .idle }
+                .prefix(3).map(\.sessionID)
+        }
         summary.kinds = AgentKind.allCases.filter { perKind[$0] != nil }
         // `max(by:)` keeps the first of equals.
         summary.leadKind = summary.kinds.max { perKind[$0]! < perKind[$1]! }

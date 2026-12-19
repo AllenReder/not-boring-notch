@@ -10,6 +10,7 @@
 //  - minimal: the right wing alone, beside the music — the mark of the kind with the most
 //    sessions, breathing, with how many are at work on its corner when there is more than one.
 //
+//  Active Hermes chats show their actual Bot portraits in place of the right-hand counts.
 //  The geometry follows the banner's: both wings the same width, so the content stays centred on
 //  the camera housing.
 //
@@ -201,6 +202,32 @@ struct AgentMarkStack: View {
     }
 }
 
+/// Resolve the active sessions, independently of which Bot the user last selected.
+private struct HermesReplyAvatars: View {
+    let ids: [String]
+    let size: CGFloat
+    static let overlap: CGFloat = 6
+    static let compactSize: CGFloat = 20
+
+    static func width(for count: Int) -> CGFloat {
+        compactSize + CGFloat(max(0, count - 1)) * (compactSize - overlap)
+    }
+
+    var body: some View {
+        let contacts = HermesChatStore.shared.bots
+        HStack(spacing: -Self.overlap) {
+            ForEach(ids, id: \.self) { id in
+                if let bot = contacts.first(where: { $0.id == id }) {
+                    HermesAvatar(bot: bot, size: size)
+                        .background(Circle().fill(.black).padding(-1))
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel(Text(verbatim: bot.name))
+                }
+            }
+        }
+    }
+}
+
 struct AgentCompactView: View {
     @EnvironmentObject var vm: NotchViewModel
     let summary: AgentSummary
@@ -212,6 +239,9 @@ struct AgentCompactView: View {
     static func wingWidth(for summary: AgentSummary) -> CGFloat {
         // padding(8) + marks + padding(8)
         let leftNeeded = 16 + AgentMarkStack.width(for: summary.kinds.count)
+        if !summary.hermesBotIDs.isEmpty {
+            return max(leftNeeded, 16 + HermesReplyAvatars.width(for: summary.hermesBotIDs.count))
+        }
         let labels = [summary.waitingLabel, summary.workingLabel].compactMap { $0 }
         let text = labels.map { ScrollableBannerText.measureWidth($0, weight: .semibold) }.reduce(0, +)
         let rule = labels.count == 2 ? 1 + 2 * countSpacing : 0
@@ -233,9 +263,15 @@ struct AgentCompactView: View {
                 .fill(.black)
                 .frame(width: vm.closedNotchGap)
 
-            count
-                .padding(.trailing, 10)
-                .frame(width: wingWidth, alignment: .trailing)
+            Group {
+                if summary.hermesBotIDs.isEmpty {
+                    count.padding(.trailing, 10)
+                } else {
+                    HermesReplyAvatars(ids: summary.hermesBotIDs, size: HermesReplyAvatars.compactSize)
+                        .padding(.trailing, 8)
+                }
+            }
+            .frame(width: wingWidth, alignment: .trailing)
         }
         .fixedSize(horizontal: true, vertical: false)
         .frame(height: vm.effectiveClosedNotchHeight, alignment: .center)
@@ -270,7 +306,10 @@ struct AgentMinimalView: View {
     private var count: Int { summary.working + summary.waiting }
 
     var body: some View {
-        if let kind = summary.leadKind {
+        if let id = summary.hermesBotIDs.first {
+            HermesReplyAvatars(ids: [id], size: 18)
+                .agentMarkMatch(.hermes)
+        } else if let kind = summary.leadKind {
             AgentMark(kind: kind)
                 .frame(width: AgentMarkStack.markSize, height: AgentMarkStack.markSize)
                 .modifier(AgentBreathing(isActive: summary.working > 0))
