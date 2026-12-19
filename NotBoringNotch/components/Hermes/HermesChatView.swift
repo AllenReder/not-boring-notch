@@ -249,6 +249,7 @@ private struct HermesHistory: View {
     @State private var history = HermesHistoryWindow()
     @State private var following = true
     @State private var position = ScrollPosition(edge: .bottom)
+    @State private var pageAnchor: TranscriptItem.ID?
     @State private var scrolling = false
     @State private var bottomAtGestureStart: CGFloat?
 
@@ -265,6 +266,7 @@ private struct HermesHistory: View {
                     Button {
                         let anchor = items[start].id
                         following = false
+                        pageAnchor = anchor
                         history.loadEarlier(count: items.count)
                         position.scrollTo(id: anchor, anchor: .top)
                     } label: {
@@ -284,6 +286,12 @@ private struct HermesHistory: View {
                         let next = index + 1 < items.count ? items[index + 1] : nil
                         HermesMessage(item: item, previous: index > start ? items[index - 1] : nil,
                                       next: next, chat: chat, bot: bot)
+                            .background {
+                                if pageAnchor == item.id {
+                                    PageAnchor(id: item.id, pending: $pageAnchor)
+                                        .allowsHitTesting(false)
+                                }
+                            }
                             .offset(y: item.id == flight.active?.itemID ? 0 : flight.historyOffset)
                             .onGeometryChange(for: CGFloat.self) { proxy in
                                 index >= lastPair ? proxy.frame(in: .named(FlightSpace.chat)).maxY : 0
@@ -345,6 +353,7 @@ private struct HermesHistory: View {
         .onScrollPhaseChange { _, phase, context in
             switch phase {
             case .tracking, .interacting, .decelerating:
+                pageAnchor = nil
                 if !scrolling {
                     bottomAtGestureStart = Self.atEnd(context.geometry) ? context.geometry.visibleRect.maxY : nil
                 }
@@ -374,7 +383,10 @@ private struct HermesHistory: View {
         .onChange(of: following) { _, latest in
             if !latest { history.pin(count: items.count) }
         }
-        .onChange(of: chat.storedSessionID) { history.reset() }
+        .onChange(of: chat.storedSessionID) {
+            pageAnchor = nil
+            history.reset()
+        }
         .onChange(of: items.isEmpty) { _, empty in
             guard empty else { return }
             history.reset()
@@ -402,8 +414,32 @@ private struct HermesHistory: View {
     }
 
     private func jumpToLatest() {
+        pageAnchor = nil
         following = true
         position.scrollTo(edge: .bottom)
+    }
+}
+
+/// SwiftUI can bring the requested ID into view at the bottom when rows are
+/// prepended. Measure the actual row after AppKit commits the new document.
+private struct PageAnchor: NSViewRepresentable {
+    let id: TranscriptItem.ID
+    @Binding var pending: TranscriptItem.ID?
+
+    func makeNSView(context: Context) -> NSView { NSView() }
+
+    func updateNSView(_ view: NSView, context: Context) {
+        DispatchQueue.main.async { [weak view] in
+            guard pending == id, let view, view.window != nil, !view.bounds.isEmpty,
+                  let scroll = view.enclosingScrollView, let document = scroll.documentView else { return }
+            let top = document.convert(view.bounds, from: view).minY
+            let clip = scroll.contentView
+            guard abs(top - scroll.documentVisibleRect.minY) > 1 else { return }
+            var bounds = clip.bounds
+            bounds.origin.y = top
+            clip.scroll(to: clip.constrainBoundsRect(bounds).origin)
+            scroll.reflectScrolledClipView(clip)
+        }
     }
 }
 

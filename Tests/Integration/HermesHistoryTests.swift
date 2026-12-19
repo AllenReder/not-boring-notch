@@ -28,8 +28,11 @@ enum HermesHistoryTests {
             chat.sideQuestions = questions
         }
         let messages = (1...55).map { number in
-            HistoryMessage(role: number.isMultiple(of: 2) ? "assistant" : "user",
-                           text: "Message \(number) 第\(number)条消息")
+            // The second prepend also removes the paging button and adds rows
+            // of different heights, so a fixed row-height estimate cannot pass.
+            let extra = number <= 15 ? String(repeating: "\nMore text", count: number % 3) : ""
+            return HistoryMessage(role: number.isMultiple(of: 2) ? "assistant" : "user",
+                                  text: "Message \(number) 第\(number)条消息" + extra)
         }
         chat.sideQuestions = []
         chat.state = ThreadState(history: messages, running: false)
