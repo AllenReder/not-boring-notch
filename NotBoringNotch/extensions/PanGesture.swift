@@ -34,7 +34,7 @@ extension View {
     }
 }
 
-private struct ScrollMonitor: NSViewRepresentable {
+struct ScrollMonitor: NSViewRepresentable {
     let direction: PanDirection
     let threshold: CGFloat
     let action: (CGFloat, NSEvent.Phase) -> Void
@@ -88,6 +88,10 @@ private struct ScrollMonitor: NSViewRepresentable {
             removeMonitor()
             monitor = NSEvent.addLocalMonitorForEvents(matching: [.scrollWheel]) { [weak self, weak view] event in
                 guard let self = self, event.window === view?.window else { return event }
+                if self.direction.isHorizontal {
+                    guard let view, event.momentumPhase.isEmpty,
+                          view.bounds.contains(view.convert(event.locationInWindow, from: nil)) else { return event }
+                }
                 self.handleScroll(event)
                 return event
             }

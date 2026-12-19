@@ -14,12 +14,24 @@ import SwiftUI
 
 struct MusicPlayerView: View {
     @EnvironmentObject var vm: NotchViewModel
+    @Default(.enableGestures) private var enableGestures
+    @Default(.swipeTracks) private var swipeTracks
     let albumArtNamespace: Namespace.ID
 
     var body: some View {
         HStack {
             AlbumArtView(vm: vm, albumArtNamespace: albumArtNamespace).padding(.all, 5)
-            MusicControlsView().drawingGroup().compositingGroup()
+            MusicControlsView().compositingGroup()
+        }
+        .background {
+            if enableGestures && swipeTracks && vm.notchState == .open {
+                ScrollMonitor(direction: .left, threshold: 55) { _, phase in
+                    if phase == .began { MusicManager.shared.nextTrack() }
+                }
+                ScrollMonitor(direction: .right, threshold: 55) { _, phase in
+                    if phase == .began { MusicManager.shared.previousTrack() }
+                }
+            }
         }
     }
 }
@@ -27,6 +39,7 @@ struct MusicPlayerView: View {
 struct AlbumArtView: View {
     @ObservedObject var musicManager = MusicManager.shared
     @ObservedObject var vm: NotchViewModel
+    @Default(.showSourceIcon) private var showSourceIcon
     let albumArtNamespace: Namespace.ID
 
     var body: some View {
@@ -97,7 +110,7 @@ struct AlbumArtView: View {
 
     @ViewBuilder
     private var appIconOverlay: some View {
-        if vm.notchState == .open && !musicManager.usingAppIconForArtwork {
+        if showSourceIcon && vm.notchState == .open && !musicManager.usingAppIconForArtwork {
             AppIcon(for: musicManager.bundleIdentifier ?? "com.apple.Music")
                 .resizable()
                 .aspectRatio(contentMode: .fill)
@@ -111,8 +124,8 @@ struct AlbumArtView: View {
 
 struct MusicControlsView: View {
     @ObservedObject var musicManager = MusicManager.shared
-        @EnvironmentObject var vm: NotchViewModel
-        @ObservedObject var webcamManager = WebcamManager.shared
+    @EnvironmentObject var vm: NotchViewModel
+    @ObservedObject var webcamManager = WebcamManager.shared
     @State private var sliderValue: Double = 0
     @State private var dragging: Bool = false
     @State private var lastSeek: Date = .distantPast
@@ -154,12 +167,13 @@ struct MusicControlsView: View {
             )
             .fontWeight(.medium)
             if Defaults[.enableLyrics] {
-                TimelineView(.animation(minimumInterval: 0.25)) { timeline in
+                TimelineView(.animation(minimumInterval: 1.0 / 15, paused: !musicManager.isPlaying || musicManager.syncedLyrics.isEmpty)) { timeline in
                     let currentElapsed: Double = musicManager.estimatedPlaybackPosition(at: timeline.date)
+                    let synced = musicManager.lyricLine(at: currentElapsed)
                     let line: String = {
                         if musicManager.isFetchingLyrics { return "Loading lyrics…" }
                         if !musicManager.syncedLyrics.isEmpty {
-                            return musicManager.lyricLine(at: currentElapsed)
+                            return synced?.text ?? ""
                         }
                         let trimmed = musicManager.currentLyrics.trimmingCharacters(in: .whitespacesAndNewlines)
                         return trimmed.isEmpty ? "No lyrics found" : trimmed.replacingOccurrences(of: "\n", with: " ")
@@ -168,13 +182,23 @@ struct MusicControlsView: View {
                         let v = scalar.value
                         return v >= 0x0600 && v <= 0x06FF
                     }
-                    MarqueeText(
-                        .constant(line),
-                        font: .subheadline,
-                        nsFont: .subheadline,
-                        textColor: musicManager.isFetchingLyrics ? .gray.opacity(0.7) : .gray,
-                        frameWidth: width
-                    )
+                    Group {
+                        if let synced {
+                            Text(verbatim: line)
+                                .foregroundStyle(.gray)
+                                .fixedSize(horizontal: true, vertical: false)
+                                .visualEffect { content, geometry in
+                                    let travel = max(0, geometry.size.width - width)
+                                    return content.offset(x: (isPersian ? 1 : -1) * travel * synced.progress)
+                                }
+                                .frame(width: width, alignment: isPersian ? .trailing : .leading)
+                                .clipped()
+                        } else {
+                            MarqueeText(.constant(line), font: .subheadline, nsFont: .subheadline,
+                                        textColor: musicManager.isFetchingLyrics ? .gray.opacity(0.7) : .gray,
+                                        frameWidth: width)
+                        }
+                    }
                     .font(isPersian ? .custom("Vazirmatn-Regular", size: NSFont.preferredFont(forTextStyle: .subheadline).pointSize) : .subheadline)
                     .lineLimit(1)
                     .opacity(musicManager.isPlaying ? 1 : 0)
@@ -257,6 +281,11 @@ struct MusicControlsView: View {
             HoverButton(icon: repeatIcon, iconColor: repeatIconColor, scale: .medium) {
                 MusicManager.shared.toggleRepeat()
             }
+        case .output:
+            HoverButton(icon: "airplayaudio", scale: .medium) {
+                AudioRouteManager.shared.showMenu(at: NSEvent.mouseLocation)
+            }
+            .help("Audio output")
         case .volume:
             VolumeControlView()
         case .favorite:
