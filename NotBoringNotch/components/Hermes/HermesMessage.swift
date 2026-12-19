@@ -241,6 +241,9 @@ struct HermesMessage: View {
             }
             row
         }
+        #if HERMES_INTEGRATION_TESTS
+        .background(HermesHistoryMarker(id: item.id).allowsHitTesting(false))
+        #endif
     }
 
     private var reactions: String { item.reactions.map(\.emoji).joined(separator: " ") }

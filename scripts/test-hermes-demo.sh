@@ -7,7 +7,7 @@ products="$derived/Build/Products/Debug"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 chat=NotBoringNotch/components/Hermes
-taskpolicy -c utility swiftc -DDEBUG -target "$(uname -m)-apple-macos26.0" \
+taskpolicy -c utility swiftc -DDEBUG -DHERMES_INTEGRATION_TESTS -target "$(uname -m)-apple-macos26.0" \
     -I "$products" "$products/HermesKit.o" \
     "$chat"/{HermesChatStore,HermesChatPolicy,HermesBotOrder,HermesChatLayout,HermesPendingView,HermesChatView,HermesMessage,HermesSendFlight}.swift \
     "$chat"/{HermesComposer,HermesSlashCommands,HermesVoiceRecorder,HermesBotBar,HermesWorkingIndicator}.swift "$chat"/HermesAppearance*.swift "$chat"/HermesMarkdown*.swift "$chat"/HermesAvatar*.swift "$chat"/HermesMedia*.swift \
