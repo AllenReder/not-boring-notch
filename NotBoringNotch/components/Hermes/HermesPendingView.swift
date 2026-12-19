@@ -6,28 +6,49 @@ struct HermesPendingView: View {
     let chat: ChatThread
     private let store = HermesChatStore.shared
     @State private var expanded = false
+    @State private var discard: QueuedMessage?
 
     private var count: Int { chat.approvals.count + chat.questions.count }
 
     var body: some View {
         if let message = chat.outbox.first {
+            let files = HermesVoiceDraft.forChat(chat)
+            let canEdit = files.canAttach && files.attachments.isEmpty && store.model.drafts[chat.contactID].isEmpty
             HStack(spacing: 10) {
                 VStack(alignment: .leading, spacing: 3) {
-                    if let reason = message.failure {
+                    if chat.needsReview(message) {
+                        Text("Delivery uncertain. Check the chat history.").foregroundStyle(.orange)
+                    } else if let reason = message.failure {
                         Text("Not sent · \(reason)").foregroundStyle(.orange).help(reason)
                     } else {
                         Text("Outbox (\(chat.outbox.count))").foregroundStyle(.secondary)
                     }
-                    Text(verbatim: message.text).help(message.text)
+                    HStack(spacing: 4) {
+                        if !message.files.isEmpty { Image(systemName: "paperclip") }
+                        Text(verbatim: message.text.isEmpty ? (message.files.first?.path as NSString?)?.lastPathComponent ?? "" : message.text)
+                            .help(message.text)
+                    }
                 }
                 .lineLimit(1)
                 Spacer(minLength: 0)
-                if chat.canChange(message) {
-                    Button("Edit") { chat.editUnsent(message) }
+                if chat.canChange(message), message.canEdit {
+                    Button("Edit") { files.edit(message, in: chat, store: store) }
+                        .disabled(!canEdit)
+                        .help(canEdit ? Text("Edit") : Text("Clear the message box before restoring this draft."))
                 }
                 if chat.canRetry(message) {
                     Button("Retry") { chat.retry(message) }
                         .disabled(!chat.canSend || !store.model.link.isOnline)
+                }
+                if chat.canChange(message) {
+                    Button("Discard…") { discard = message }
+                        .confirmationDialog("Discard this local copy?", isPresented: Binding(
+                            get: { discard != nil }, set: { if !$0 { discard = nil } }
+                        ), presenting: discard) { item in
+                            Button("Discard", role: .destructive) {
+                                if chat.outbox.contains(item) { chat.deleteUnsent(item) }
+                            }
+                        }
                 }
             }
             .font(.caption)

@@ -13,6 +13,7 @@ final class HermesChatStore {
     private var displayedGateway: String?
     var thread: ChatThread? { gatewayID == displayedGateway ? displayedThread : nil }
     private var visible = false
+    private var focused = false
     private var started = false
     private(set) var answerProblems: [String: String] = [:]
     private var recipients: [String: String] = [:]
@@ -49,6 +50,7 @@ final class HermesChatStore {
         self.model = model
         self.demo = demo
         self.preferences = preferences
+        model.threadRenamed = { old, new in HermesVoiceDraft.move(from: old, to: new) }
         recipients = preferences?.dictionary(forKey: Self.recipientKey) as? [String: String] ?? [:]
         if let data = preferences?.data(forKey: Self.orderKey) {
             orders = (try? JSONDecoder().decode([String: HermesBotOrder].self, from: data)) ?? [:]
@@ -194,14 +196,22 @@ final class HermesChatStore {
         preferences?.set(recipients, forKey: Self.recipientKey)
     }
 
-    func setVisible(_ visible: Bool) {
-        if self.visible != visible {
-            self.visible = visible
-            model.setPanelOpen(visible)
-        }
+    func setVisible(_ visible: Bool, focused: Bool = true) {
+        self.visible = visible
         if !visible { focus = nil }
-        refreshChat()
+        if self.focused != (visible && focused) {
+            setFocused(visible && focused)
+        } else {
+            refreshChat()
+        }
         if !visible { model.drafts.save() }
+    }
+
+    func setFocused(_ focused: Bool) {
+        guard self.focused != focused, visible || !focused else { return }
+        self.focused = focused
+        model.setPanelOpen(focused)
+        refreshChat()
     }
 
     /// Also called as the cached roster arrives, and when the gateway comes back online.
@@ -224,8 +234,11 @@ final class HermesChatStore {
             remember(contact.id, gatewayID: gatewayID)
         }
         let chat = model.thread(for: contact)
-        if displayedThread !== chat || model.visibleContactID != contact.id {
-            displayedThread = chat
+        let changed = displayedThread !== chat
+        displayedThread = chat
+        if !focused {
+            if model.visibleContactID != nil { model.visibleContactID = nil }
+        } else if changed || model.visibleContactID != contact.id {
             model.visibleContactID = contact.id
             _ = chat.opened()
         }
@@ -250,7 +263,7 @@ final class HermesChatStore {
             guard let contact = bot(for: chat.contactID, on: gatewayID),
                   model.thread(for: contact) === chat else { return }
             switch outcome {
-            case .done: break
+            case .done: answerProblems[chat.contactID] = nil
             case .settled:
                 answerProblems[chat.contactID] = String(localized: "This request was already handled or expired. Your answer was not applied.")
             case .failed(let reason): answerProblems[chat.contactID] = reason
@@ -265,9 +278,9 @@ final class HermesChatStore {
     }
 
     /// A user-confirmed upload may span a tab change or a closed notch.
-    func canFinishUpload(_ chat: ChatThread, gateway: String, chatID: String?) -> Bool {
+    func canFinishUpload(_ chat: ChatThread, gateway: String, target: ChatThread.AttachmentTarget) -> Bool {
         guard let recipient = bot(for: chat.contactID, on: gateway),
-              recipient.chatID == chatID, model.thread(for: recipient) === chat else { return false }
+              chat.attachmentTarget == target, model.thread(for: recipient) === chat else { return false }
         return readyToSend(chat, hasAttachments: true)
     }
 
@@ -286,6 +299,11 @@ final class HermesChatStore {
         chat.send(model.drafts[chat.contactID])
         // A synchronous refusal (e.g. while the channel reconnects) leaves the draft intact.
         // A later rejection goes to this chat's editable outbox, separate from new typing.
-        if chat.sends != before { model.drafts[chat.contactID] = "" }
+        if chat.sends != before {
+            model.drafts[chat.contactID] = ""
+            // The outbox is written synchronously. Do not leave a second copy
+            // in the draft file until the next debounced keyboard save.
+            model.drafts.save()
+        }
     }
 }

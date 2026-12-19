@@ -508,7 +508,6 @@ struct ContentView: View {
                             if !coordinator.screenLocked {
                                 HermesChatView(outerRadius: bottomCornerRadius, onClose: vm.close)
                                     .modifier(KeyboardNotchTab(tab: .chat))
-                                    .onAppear { coordinator.showChat(on: vm) }
                                     .onDisappear { coordinator.hideChat(on: vm) }
                             }
                         case .performance:

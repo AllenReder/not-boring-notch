@@ -112,8 +112,67 @@ final class HermesVoiceDraft {
     static func forChat(_ chat: ChatThread) -> HermesVoiceDraft {
         if let draft = drafts.object(forKey: chat) { return draft }
         let draft = HermesVoiceDraft()
+        draft.owner = chat
         drafts.setObject(draft, forKey: chat)
         return draft
+    }
+
+    /// Only the gateway's verified rename path may transfer a draft. A new Bot
+    /// with the old name must get a fresh composer.
+    static func move(from old: ChatThread, to new: ChatThread) {
+        guard let draft = drafts.object(forKey: old), drafts.object(forKey: new) == nil else { return }
+        drafts.removeObject(forKey: old)
+        drafts.setObject(draft, forKey: new)
+        draft.owner = new
+    }
+
+    @ObservationIgnored private weak var owner: ChatThread?
+
+    /// Before the gateway has file references, a changed caption must never
+    /// silently adopt the previous upload. Keep the whole attempt together.
+    struct Unuploaded {
+        let caption: String
+        let files: [Attachment]
+        let thumbnails: [Attachment.ID: NSImage]
+        let duration: TimeInterval
+    }
+    private(set) var unuploaded: Unuploaded?
+    var canAttach: Bool { !busy && unuploaded == nil }
+
+    func restoreUnuploaded(in chat: ChatThread, store: HermesChatStore) {
+        guard let saved = unuploaded, owner === chat, store.thread === chat, !busy, attachments.isEmpty,
+              store.model.drafts[chat.contactID].isEmpty else { return }
+        store.model.drafts[chat.contactID] = saved.caption
+        attachments = saved.files
+        thumbnails = saved.thumbnails
+        duration = saved.duration
+        unuploaded = nil
+        problem = nil
+    }
+
+    func discardUnuploaded() { unuploaded = nil }
+
+    /// Editing a file-bearing entry always restores its caption and files as
+    /// one unit. Never pair those files with text typed after the original send.
+    func edit(_ item: QueuedMessage, in chat: ChatThread, store: HermesChatStore) {
+        guard store.thread === chat, owner === chat, canAttach, attachments.isEmpty,
+              store.model.drafts[chat.contactID].isEmpty, item.canEdit, chat.canChange(item),
+              chat.outbox.contains(item) else { return }
+        chat.editUnsent(item)
+        guard let text = chat.prefill else { return }
+        chat.prefill = nil
+        attachments = chat.returnedAttachments
+        chat.returnedAttachments = []
+        for file in attachments where file.kind == .image {
+            thumbnails[file.id] = NSImage(data: file.data)
+        }
+        if let voiceNote {
+            duration = (try? AVAudioPlayer(data: voiceNote.data).duration) ?? 0
+            store.model.drafts[chat.contactID] = VoiceNote.split(text).text
+        } else {
+            store.model.drafts[chat.contactID] = text
+        }
+        problem = nil
     }
 
     private(set) var attachments: [Attachment] = []
@@ -135,13 +194,13 @@ final class HermesVoiceDraft {
     }
 
     func addVoiceNote(data: Data, duration: TimeInterval) {
-        guard !busy, voiceNote == nil else { return }
+        guard canAttach, voiceNote == nil else { return }
         self.duration = duration
         attachments.append(Attachment(name: VoiceNote.fileName, data: data))
     }
 
     func importImages(_ urls: [URL]) async {
-        guard !sending else { return }
+        guard !sending, unuploaded == nil else { return }
         pendingReads += 1
         defer { pendingReads -= 1 }
         for url in urls {
@@ -158,7 +217,7 @@ final class HermesVoiceDraft {
     }
 
     func appendImage(data: Data, name: String) async {
-        guard !sending else { return }
+        guard !sending, unuploaded == nil else { return }
         pendingReads += 1
         defer { pendingReads -= 1 }
         problem = nil
@@ -185,8 +244,8 @@ final class HermesVoiceDraft {
     @discardableResult
     func send(chat: ChatThread, audioOnly: Bool = false,
               store: HermesChatStore) -> Task<Void, Never>? {
-        guard !busy, !attachments.isEmpty, store.canSend(chat, hasAttachments: true),
-              let gateway = store.gatewayID,
+        guard canAttach, owner === chat, !attachments.isEmpty, store.canSend(chat, hasAttachments: true),
+              let gateway = store.gatewayID, let target = chat.attachmentTarget,
               let recipient = store.bot(for: chat.contactID, on: gateway) else { return nil }
         sending = true
         problem = nil
@@ -197,9 +256,22 @@ final class HermesVoiceDraft {
         let files = attachments
         let voice = voiceNote
         return Task {
-            defer { sending = false }
+            var transferred = false
+            defer {
+                sending = false
+                // No handoff means no uploaded message in the outbox yet.
+                // Only detach the failed attempt if a different draft replaced it.
+                if !transferred, let owner, store.gatewayID == gateway,
+                   drafts[owner.contactID] != draft {
+                    unuploaded = Unuploaded(caption: draft, files: files, thumbnails: thumbnails, duration: duration)
+                    attachments = []
+                    thumbnails = [:]
+                    transcriptionFailed = false
+                    problem = nil
+                }
+            }
             let unavailable = String(localized: "Could not send the attachments. Try again.")
-            guard store.canFinishUpload(chat, gateway: gateway, chatID: recipient.chatID) else {
+            guard store.canFinishUpload(chat, gateway: gateway, target: target) else {
                 problem = unavailable
                 return
             }
@@ -218,16 +290,22 @@ final class HermesVoiceDraft {
                     return
                 }
             }
-            guard store.canFinishUpload(chat, gateway: gateway, chatID: recipient.chatID),
-                  await chat.send(text, attachments: files) else {
+            guard store.canFinishUpload(chat, gateway: gateway, target: target) else {
                 problem = unavailable
                 return
             }
-            attachments.removeAll()
-            thumbnails.removeAll()
-            if store.gatewayID == gateway, drafts.edits(of: chat.contactID) == edits {
-                drafts[chat.contactID] = ""
+            let accepted = await chat.send(text, attachments: files, target: target) {
+                // The SDK has taken ownership of this exact submission. Its outbox
+                // is responsible for a lost receipt or a refusal from this point.
+                transferred = true
+                attachments.removeAll()
+                thumbnails.removeAll()
+                if store.gatewayID == gateway, owner === chat, drafts.edits(of: chat.contactID) == edits {
+                    drafts[chat.contactID] = ""
+                }
+                drafts.save()
             }
+            if !accepted && !transferred { problem = unavailable }
         }
     }
 }

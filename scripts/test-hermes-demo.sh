@@ -19,6 +19,6 @@ taskpolicy -c utility swiftc -DDEBUG -target "$(uname -m)-apple-macos26.0" \
     Tests/Integration/HermesVoiceTests.swift -o "$work/voice"
 "$work/voice"
 taskpolicy -c utility swiftc -DDEBUG -target "$(uname -m)-apple-macos26.0" \
-    -I "$products" "$products/HermesKit.o" "$chat"/{HermesChatPolicy,HermesChatStore,HermesBotOrder}.swift \
+    -I "$products" "$products/HermesKit.o" "$chat"/{HermesChatPolicy,HermesChatStore,HermesBotOrder,HermesVoiceRecorder}.swift \
     Tests/Integration/HermesBotOrderStoreTests.swift -o "$work/order"
 "$work/order"

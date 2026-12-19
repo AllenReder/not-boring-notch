@@ -16,6 +16,7 @@ struct HermesComposer: View {
     }
     private var files: HermesVoiceDraft { .forChat(chat) }
     @State private var recorder = HermesVoiceRecorder()
+    @State private var discardEarlier = false
     @State private var player: AVAudioPlayer?
     @State private var picker: NSOpenPanel?
     private static var choosingPhotos = false
@@ -43,6 +44,23 @@ struct HermesComposer: View {
                 }
                 .foregroundStyle(.orange)
                 .font(.caption)
+            }
+            if let saved = files.unuploaded {
+                HStack(spacing: 7) {
+                    Label("Upload paused", systemImage: "paperclip").foregroundStyle(.orange)
+                    Text(verbatim: saved.caption.isEmpty ? saved.files[0].name : saved.caption)
+                        .lineLimit(1).help(saved.caption)
+                    Spacer(minLength: 0)
+                    Button("Restore draft") { files.restoreUnuploaded(in: chat, store: store) }
+                        .disabled(!store.model.drafts[chat.contactID].isEmpty)
+                        .help("Clear the message box before restoring this draft.")
+                    Button("Discard…") { discardEarlier = true }
+                        .confirmationDialog("Discard the previous draft and its attachments?", isPresented: $discardEarlier) {
+                            Button("Discard", role: .destructive) { files.discardUnuploaded() }
+                        }
+                }
+                .font(.caption)
+                .controlSize(.small)
             }
             if files.transcriptionFailed {
                 HStack {
@@ -92,7 +110,7 @@ struct HermesComposer: View {
         return HStack(alignment: .bottom, spacing: 8) {
             icon("plus", "Attach images", action: chooseImages)
                 .background(.white.opacity(0.09), in: Circle())
-                .disabled(files.busy)
+                .disabled(!files.canAttach)
             HermesEditor(text: draft, font: .systemFont(ofSize: HermesAppearance.shared.textSize),
                          submit: { submit() }, cycle: store.cycle, onClose: onClose, paste: paste)
                 .overlay(alignment: .topLeading) {
@@ -112,7 +130,7 @@ struct HermesComposer: View {
                     HermesVoiceClip.pauseCurrent()
                     recorder.start(into: files)
                 }
-                .disabled(files.busy)
+                .disabled(!files.canAttach)
             }
             if files.busy || chat.isUploading {
                 ProgressView().controlSize(.small).frame(width: 30, height: 30)
@@ -238,7 +256,7 @@ struct HermesComposer: View {
     }
 
     private func paste(_ board: NSPasteboard) -> Bool {
-        guard !files.busy, store.thread === chat else { return false }
+        guard files.canAttach, store.thread === chat else { return false }
         if let urls = board.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL],
            !urls.isEmpty, urls.allSatisfy({ UTType(filenameExtension: $0.pathExtension)?.conforms(to: .image) == true }) {
             Task { await files.importImages(urls) }

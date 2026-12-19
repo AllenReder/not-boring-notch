@@ -23,7 +23,10 @@ struct HermesSubmissionTests {
         defer { defaults.removePersistentDomain(forName: suite) }
         let directory = URL.temporaryDirectory.appending(path: suite)
         defer { try? FileManager.default.removeItem(at: directory) }
-        try await HermesMediaIsolationTests.run(in: directory)
+        try await HermesGatewaySwitchTests.run(in: directory.appending(path: "switch"))
+        try await HermesAnswerTests.run(in: directory.appending(path: "answers"))
+        try await HermesTextRecoveryTests.run(in: directory.appending(path: "text"))
+        try await HermesMediaIsolationTests.run(in: directory.appending(path: "media"))
         let model = AppModel(
             tokenStore: MemoryTokenStore(), http: ScriptedHTTP { _ in (404, "{}") },
             defaults: defaults, cache: OfflineCache(directory: directory), makeSocket: { _ in socket })
@@ -50,9 +53,9 @@ struct HermesSubmissionTests {
                                        result == nil ? "error" : "result": result ?? refusal]
             socket.deliver(String(decoding: try JSONEncoder().encode(response), as: UTF8.self))
         }
-        func resume(history: [JSONValue] = []) async throws {
+        func resume(history: [JSONValue] = [], session: String = "fixture") async throws {
             _ = try await next("session.resume")
-            try reply(["session_id": "fixture", "running": false, "pending": [],
+            try reply(["session_id": .string(session), "running": false, "pending": [],
                        "subscription_id": "sub", "execution_generation": 1, "revision": 1,
                        "display_messages": .array(history)])
             try await wait { chat.canSend }
@@ -125,12 +128,42 @@ struct HermesSubmissionTests {
         try reply(["attached": true, "path": "/fixture/photo.png", "mime": "image/png"])
         let image = try await next("prompt.submit")
         precondition(image["attachments"] == [["path": "/fixture/photo.png", "mime": "image/png"]])
+        let photoID = image["submission_id"]!.stringValue!
+        model.drafts["scout"] = "unrelated"
         try reply()
         await upload.value
-        precondition(draft.problem != nil && draft.attachments == [photo] && draft.thumbnails[photo.id] != nil)
-        precondition(model.drafts["scout"] == "image caption" && !chat.state.isRunning && chat.lastSent == nil)
-
+        guard let failed = chat.outbox.first else { fatalError("Lost refused photo") }
+        precondition(failed.text == "image caption" && failed.files.first?.path == "/fixture/photo.png")
+        precondition(failed.id == photoID && draft.attachments.isEmpty && !chat.state.isRunning && chat.lastSent == nil)
+        draft.edit(failed, in: chat, store: store)
+        precondition(chat.outbox == [failed] && model.drafts["scout"] == "unrelated" && draft.attachments.isEmpty)
+        chat.retry(failed)
+        let retriedPhoto = try await next("prompt.submit")
+        precondition(retriedPhoto["submission_id"] == image["submission_id"])
+        precondition(retriedPhoto["text"] == image["text"] && retriedPhoto["attachments"] == image["attachments"])
+        try reply()
+        try await wait { chat.outbox.first?.outbox == .failed }
+        model.drafts["scout"] = ""
+        draft.edit(chat.outbox[0], in: chat, store: store)
+        precondition(draft.attachments == [photo] && draft.thumbnails[photo.id] != nil && chat.outbox.isEmpty)
+        precondition(model.drafts["scout"] == "image caption")
         draft.remove(photo)
+
+        // An upload refused before there is even a submission ID must keep both drafts.
+        await draft.appendImage(data: photo.data, name: photo.name)
+        let interrupted = draft.send(chat: chat, store: store)!
+        _ = try await next("image.attach_bytes")
+        model.drafts["scout"] = "new text"
+        try reply()
+        await interrupted.value
+        precondition(draft.unuploaded?.caption == "image caption" && draft.attachments.isEmpty)
+        draft.restoreUnuploaded(in: chat, store: store)
+        precondition(model.drafts["scout"] == "new text" && draft.attachments.isEmpty)
+        model.drafts["scout"] = ""
+        draft.restoreUnuploaded(in: chat, store: store)
+        precondition(draft.attachments.count == 1 && model.drafts["scout"] == "image caption")
+        draft.remove(draft.attachments[0])
+
         model.drafts["scout"] = "just text"
         store.send(chat)
         let submission = try await next("prompt.submit")
@@ -163,7 +196,106 @@ struct HermesSubmissionTests {
         try await resume(history: [["role": "user", "text": .string(item.text),
                                     "display_metadata": ["submission_id": .string(item.id)]]])
         precondition(chat.outbox.map(\.id) == ["other"])
-        precondition(socket.sentMethods.filter { $0 == "prompt.submit" }.count == 3)
+        precondition(socket.sentMethods.filter { $0 == "prompt.submit" }.count == 4)
+        chat.deleteUnsent(chat.outbox[0])
+
+        // Drop the connection between uploading and hearing the receipt. Reattaching to
+        // matching history clears the recovery entry without uploading or submitting twice.
+        model.drafts["scout"] = "seen by the gateway"
+        await draft.appendImage(data: photo.data, name: photo.name)
+        let interruptedReply = draft.send(chat: chat, store: store)!
+        _ = try await next("image.attach_bytes")
+        try reply(["attached": true, "path": "/fixture/seen.png", "mime": "image/png"])
+        let alreadySent = try await next("prompt.submit")
+        precondition(model.drafts["scout"].isEmpty && draft.attachments.isEmpty)
+        chat.detach()
+        try reply()
+        await interruptedReply.value
+        precondition(chat.outbox.first?.id == alreadySent["submission_id"]?.stringValue)
+        store.refreshChat()
+        try await resume(history: [["role": "user", "text": "seen by the gateway",
+                                    "display_metadata": ["submission_id": alreadySent["submission_id"]!]]])
+        precondition(chat.outbox.isEmpty && draft.attachments.isEmpty && socket.sent.count == seen)
+
+        chat.apply(GatewayEvent(type: "session.info", sessionID: "fixture", seq: nil, payload: [
+            "running": true, "queue_held": true, "pending": [
+                ["input_id": "earlier", "admission_id": "adm-earlier", "text": "held", "status": "queued", "controls": ["replace"]]
+            ]]))
+        precondition(chat.queueHeldByStop)
+        model.drafts["scout"] = "held caption"
+        await draft.appendImage(data: photo.data, name: photo.name)
+        let held = draft.send(chat: chat, store: store)!
+        _ = try await next("image.attach_bytes")
+        try reply(["attached": true, "path": "/fixture/held.png", "mime": "image/png"])
+        let heldRequest = try await next("prompt.submit")
+        try reply()
+        await held.value
+        precondition(chat.outbox.first?.outbox == .failed && chat.outbox.first?.text == "held caption")
+        precondition(chat.outbox.first?.id == heldRequest["submission_id"]?.stringValue)
+        precondition(chat.outbox.first?.files.first?.path == "/fixture/held.png")
+        chat.deleteUnsent(chat.outbox[0])
+
+        // Filling in a previously unknown roster chatID must not cancel a send.
+        let delayed = ScriptedHTTP { _ in
+            try await Task.sleep(for: .milliseconds(200))
+            return (200, #"{"transcript":"recording"}"#)
+        }
+        model.auth = HermesMediaIsolationTests.auth(delayed)
+        model.contacts = [Contact(id: "scout", name: "Scout")]
+        draft.addVoiceNote(data: Data("a".utf8), duration: 1)
+        let voice = draft.send(chat: chat, store: store)!
+        try await wait { delayed.requests.count == 1 }
+        model.contacts = [Contact(id: "scout", name: "Scout", chatID: "fixture")]
+        let file = try await next("file.attach")
+        precondition(file["session_id"] == "fixture")
+        try reply(["ref_text": "@file:`attachments/Voice note.m4a`"])
+        _ = try await next("prompt.submit")
+        try reply(["status": "started"])
+        await voice.value
+        precondition(draft.attachments.isEmpty && chat.outbox.isEmpty)
+        chat.detach()
+        store.refreshChat()
+        try await resume()
+
+        // An actual new session on the same thread must not receive the old note,
+        // even when the profile list hasn't caught up yet.
+        draft.addVoiceNote(data: Data("b".utf8), duration: 1)
+        let stale = draft.send(chat: chat, store: store)!
+        try await wait { delayed.requests.count == 2 }
+        chat.detach()
+        store.refreshChat()
+        try await resume(session: "different")
+        await stale.value
+        precondition(draft.voiceNote != nil && draft.problem != nil && socket.sent.count == seen)
+
+        // The connection may change after an upload started but before admission.
+        // No prompt or second file may be submitted on the replacement session.
+        draft.remove(draft.voiceNote!)
+        model.drafts["scout"] = "transferring"
+        await draft.appendImage(data: photo.data, name: photo.name)
+        await draft.appendImage(data: photo.data, name: "second.png")
+        let transferring = draft.send(chat: chat, store: store)!
+        let originalUpload = try await next("image.attach_bytes")
+        precondition(originalUpload["session_id"] == "different")
+        let oldRequest = socket.sent[seen - 1]["id"]!
+        chat.detach()
+        store.refreshChat()
+        try await resume(session: "replacement")
+        let lateFile: JSONValue = ["jsonrpc": "2.0", "id": oldRequest,
+            "result": ["attached": true, "path": "/fixture/late.png", "mime": "image/png"]]
+        socket.deliver(String(decoding: try JSONEncoder().encode(lateFile), as: UTF8.self))
+        await transferring.value
+        precondition(socket.sent.count == seen && draft.attachments.count == 2 && draft.problem != nil)
+        model.moveAgent(from: "scout", to: "guide")
+        let moved = HermesVoiceDraft.forChat(model.threads["guide"]!)
+        precondition(moved === draft && moved.attachments.count == 2 && moved.thumbnails.count == 2)
+        precondition(model.drafts["guide"] == "transferring")
+        model.listNewBot(Contact(id: "scout", name: "Replacement"))
+        let fresh = model.thread(for: Contact(id: "scout", name: "Replacement"))
+        precondition(HermesVoiceDraft.forChat(fresh).attachments.isEmpty)
+        _ = try await next("session.detach")
+        try reply([:])
+        print("Passed: attachment handoff, separate drafts, receipt reconciliation, held upload and session binding")
         print("Passed: image rollback, text rejection, independent drafts, retry identity and history reconciliation")
     }
 }

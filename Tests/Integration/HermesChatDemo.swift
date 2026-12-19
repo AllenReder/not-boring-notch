@@ -228,12 +228,22 @@ struct HermesChatDemo {
         try await wait(host) { panels(host).first?.documentView?.bounds.height ?? 0 > 1_000 }
         guard let long = panels(host).first else { fatalError("Missing history") }
         func distance() -> CGFloat { long.documentView!.bounds.height - long.documentVisibleRect.maxY }
+        // A locked macOS session delivers wheel phases but suppresses movement
+        // even for a plain NSScrollView. Drive that same clip view during the
+        // gesture in this case and keep the normal wheel path when unlocked.
+        let locked = (CGSessionCopyCurrentDictionary() as? [String: Any])?["CGSSessionScreenIsLocked"] as? Bool == true
         func wheel(_ amount: Int32) async throws {
             for phase in [1, 2, 4] {
                 let input = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1,
                                     wheel1: phase == 2 ? amount : 0, wheel2: 0, wheel3: 0)!
                 input.setIntegerValueField(.scrollWheelEventScrollPhase, value: Int64(phase))
                 long.scrollWheel(with: NSEvent(cgEvent: input)!)
+                if locked && phase == 2 {
+                    let clip = long.contentView
+                    let bounds = clip.bounds.offsetBy(dx: 0, dy: -CGFloat(amount))
+                    clip.scroll(to: clip.constrainBoundsRect(bounds).origin)
+                    long.reflectScrolledClipView(clip)
+                }
                 try await Task.sleep(for: .milliseconds(55))
             }
         }

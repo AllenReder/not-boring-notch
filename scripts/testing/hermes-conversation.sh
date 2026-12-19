@@ -7,11 +7,11 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 taskpolicy -c utility swiftc -DDEBUG -target "$(uname -m)-apple-macos26.0" \
     -I "$products" "$products/HermesKit.o" Vendor/HermesKit/Tests/HermesKitTests/Fakes.swift \
-    NotBoringNotch/components/Hermes/Hermes{ChatStore,ChatPolicy,BotOrder}.swift \
+    NotBoringNotch/components/Hermes/Hermes{ChatStore,ChatPolicy,BotOrder,VoiceRecorder}.swift \
     scripts/testing/HermesConversationTests.swift -o "$work/smoke"
-"$work/smoke"
+TMPDIR="$work/" "$work/smoke"
 taskpolicy -c utility swiftc -DDEBUG -target "$(uname -m)-apple-macos26.0" \
     -I "$products" "$products/HermesKit.o" Vendor/HermesKit/Tests/HermesKitTests/Fakes.swift \
     NotBoringNotch/components/Hermes/Hermes{ChatStore,ChatPolicy,BotOrder,VoiceRecorder}.swift \
-    scripts/testing/Hermes{Submission,MediaIsolation}Tests.swift -o "$work/submission"
-"$work/submission"
+    scripts/testing/Hermes{Submission,MediaIsolation,GatewaySwitch,Answer,TextRecovery}Tests.swift -o "$work/submission"
+TMPDIR="$work/" "$work/submission"

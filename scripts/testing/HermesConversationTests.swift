@@ -116,6 +116,12 @@ struct HermesConversationTests {
         let b = second.thread!
         try await wait { a.canSend && b.canSend }
         try await wait { gateway.firstClientSessions == ["local-test-chat"] }
+        first.setFocused(false)
+        try await wait { gateway.firstClientSessions == [] }
+        precondition(first.thread === a && first.model.visibleContactID == nil && !first.model.isFocused)
+        first.setFocused(true)
+        try await wait { gateway.firstClientSessions == ["local-test-chat"] }
+        precondition(first.thread === a && first.model.visibleContactID == "scout")
         first.appendDraft("hello", to: "scout")
         first.model.link = .offline("Simulated disconnect")
         first.send(a)

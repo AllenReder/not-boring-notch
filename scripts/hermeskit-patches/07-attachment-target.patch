@@ -1,0 +1,134 @@
+--- a/Sources/HermesKit/Chat/ChatThread.swift
++++ b/Sources/HermesKit/Chat/ChatThread.swift
+@@ -921,11 +921,25 @@
+         }
+     }
+
+-    /// Uploads `attachments` to the chat, then sends them with `text`. Returns whether the message
+-    /// went out. On a failed upload nothing is sent, a notice says which file and why, and the
+-    /// caller keeps the draft. While a reply runs, the message and its files wait in the queue: a
+-    /// running turn takes only text.
+-    public func send(_ text: String, attachments: [Attachment]) async -> Bool {
++    /// Contacts may be refreshed independently of the actual RPC session.
++    /// A captured target becomes invalid on detach, even if the roster hasn't changed.
++    public struct AttachmentTarget: Equatable, Sendable {
++        fileprivate let session: String
++        fileprivate let link: ObjectIdentifier?
++        fileprivate let attachment: Int
++    }
++
++    public var attachmentTarget: AttachmentTarget? {
++        guard let sessionID, canSend else { return nil }
++        return AttachmentTarget(session: sessionID, link: channel().map(ObjectIdentifier.init), attachment: openToken)
++    }
++
++    /// The composer owns the files until handoff. After handoff, the same
++    /// submission ID and uploaded references are retained through any retries.
++    public func send(
++        _ text: String, attachments: [Attachment], target: AttachmentTarget? = nil,
++        onSubmission: @MainActor () -> Void = {}
++    ) async -> Bool {
+         readBeforeLoad = nil
+         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+         guard !attachments.isEmpty else {
+@@ -933,12 +947,14 @@
+             send(text)
+             return true
+         }
++        guard let destination = attachmentTarget, target == nil || target == destination else { return false }
+         let queueing = state.isRunning
+         guard queueing ? takesAttachments : canSendAttachments else { return false }
+         #if DEBUG
+             // No gateway to upload to: the files show by name, and queued ones wait as on one.
+             if isDemo {
+                 noteSent()
++                onSubmission()
+                 guard queueing else {
+                     sendDemo(text, attachments: attachments)
+                     return true
+@@ -955,51 +971,57 @@
+         isUploading = true
+         defer { isUploading = false }
+         var sent: [AttachmentRef] = []
++        func detachImages() async {
++            for ref in sent where ref.kind == .image {
++                _ = try? await channel.call(
++                    "image.detach", params: ["session_id": .string(sessionID), "path": .string(ref.path)])
++            }
++        }
+         for attachment in attachments {
+             do {
++                guard destination == attachmentTarget else { throw GatewayError.disconnected }
+                 sent.append(try await Self.upload(attachment, sessionID: sessionID, channel: channel))
+             } catch {
+-                // Images already queued would ride along with the next message: take them back.
+-                for ref in sent where ref.kind == .image {
+-                    _ = try? await channel.call(
+-                        "image.detach", params: ["session_id": .string(sessionID), "path": .string(ref.path)])
++                await detachImages()
++                if destination == attachmentTarget {
++                    state.addNotice(String(localized: "Couldn't attach \(attachment.name): \(AppModel.describe(error))"))
+                 }
+-                state.addNotice(String(localized: "Couldn't attach \(attachment.name): \(AppModel.describe(error))"))
+                 return false
+             }
++        }
++        // An upload may have spanned a reconnect, a new turn or an approval.
++        guard destination == attachmentTarget, !state.isRunning || (queueing && canQueue),
++              approvals.isEmpty, questions.isEmpty, secrets.isEmpty, vaultPrompts.isEmpty,
++              connection == nil, lostTurns.isEmpty, outbox.isEmpty else {
++            await detachImages()
++            return false
+         }
+         for (ref, attachment) in zip(sent, attachments) where ref.kind == .image {
+             sentImages[ref.path] = attachment.data
+         }
+         noteSent()
+-        // Still running once the files are up: they wait with the message. Ended meanwhile: they
+-        // go now, as between turns, unless your Stop holds the queue: then they go after it.
+-        if queueing, canQueue {
+-            enqueue(text, files: sent, originals: attachments)
+-            return true
+-        }
+-        if queueHeldByStop {
+-            gatewayHoldsQueue = false
+-            enqueue(text, files: sent, originals: attachments)
+-            return true
+-        }
+-        let message = QueuedMessage(id: UUID().uuidString, text: text, files: sent)
++        let message = QueuedMessage(id: UUID().uuidString, text: text, files: sent, originals: attachments)
++        if (queueing && canQueue) || queueHeldByStop {
++            return await admitTracked(message, onSubmission: onSubmission)
++        }
++        let turn = turnsEnded
++        let canonical = queuesOnGateway
++        trackSubmission(message, needsReview: !canonical)
++        onSubmission()
+         state.sendLocally(message.shown)
+         let echo = state.items.last?.id
+         let load = transcriptLoad
+-        // Canonical submit takes exactly the named images, detaching them even on refusal.
+-        // The legacy dashboard stages them on the server and needs explicit cleanup.
++        var extra = canonical ? message.submitParams : [:]
++        extra["submission_id"] = .string(message.id)
+         let accepted = await submit(Self.message(text, with: sent), sessionID: sessionID, channel: channel,
+-                                    extra: queuesOnGateway ? message.submitParams : [:])
++                                    extra: extra)
++        finishSubmission(id: message.id, accepted: accepted)
+         if !accepted {
+-            if load == transcriptLoad { state.withdrawLocalEcho(echo) }
+-            for ref in sent where ref.kind == .image {
+-                sentImages[ref.path] = nil
+-                if !queuesOnGateway {
+-                    _ = try? await channel.call(
+-                        "image.detach", params: ["session_id": .string(sessionID), "path": .string(ref.path)])
+-                }
+-            }
++            if destination == attachmentTarget, load == transcriptLoad, turn == turnsEnded {
++                state.withdrawLocalEcho(echo)
++                for ref in sent where ref.kind == .image { sentImages[ref.path] = nil }
++            }
++            if !canonical { await detachImages() }
+         }
+         return accepted
+     }

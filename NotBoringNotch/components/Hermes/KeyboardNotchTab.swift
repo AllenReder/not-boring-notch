@@ -14,13 +14,25 @@ struct KeyboardNotchTab: ViewModifier {
     func body(content: Content) -> some View {
         content
             .onExitCommand { vm.close() }
+            .onAppear {
+                if tab == .chat { coordinator.showChat(on: vm, focused: window?.isKeyWindow == true) }
+            }
             .background(WindowReader { attached in
                 guard coordinator.currentView == tab, vm.notchState == .open else { return }
                 window = attached
                 NSApp.activate()
                 attached.makeKey()
+                if tab == .chat { coordinator.showChat(on: vm, focused: attached.isKeyWindow) }
                 onFocus()
             })
+            .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) {
+                guard tab == .chat, let active = $0.object as? NSWindow, active === window else { return }
+                coordinator.showChat(on: vm, focused: true)
+            }
+            .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+                guard tab == .chat, window?.isKeyWindow == true else { return }
+                coordinator.chatFocusChanged(on: vm, focused: true)
+            }
             .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) {
                 guard let resigning = $0.object as? NSWindow, resigning === window else { return }
                 closeIfUnfocused()
@@ -36,6 +48,8 @@ struct KeyboardNotchTab: ViewModifier {
     }
 
     private func closeIfUnfocused() {
+        // A hovered panel, sheet or picker can keep Chat mounted without the keyboard.
+        if tab == .chat { coordinator.chatFocusChanged(on: vm, focused: false) }
         guard vm.notchState == .open, coordinator.currentView == tab, !vm.isMouseHovering(),
               NSApp.modalWindow == nil, window?.attachedSheet == nil,
               tab != .chat || !HermesComposer.presentingPanel else { return }
