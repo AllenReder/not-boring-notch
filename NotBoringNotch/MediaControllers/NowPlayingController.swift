@@ -62,8 +62,6 @@ final class NowPlayingController: ObservableObject, MediaControllerProtocol {
     private let MRMediaRemoteSetShuffleModeFunction: @convention(c) (Int) -> Void
     private let MRMediaRemoteSetRepeatModeFunction: @convention(c) (Int) -> Void
 
-    private var process: Process?
-    private var pipeHandler: JSONLinesPipeHandler?
     private var streamTask: Task<Void, Never>?
 
     // MARK: - Initialization
@@ -93,26 +91,29 @@ final class NowPlayingController: ObservableObject, MediaControllerProtocol {
         MRMediaRemoteSetRepeatModeFunction = unsafeBitCast(
             MRMediaRemoteSetRepeatModePointer, to: (@convention(c) (Int) -> Void).self)
 
-        Task { await setupNowPlayingObserver() }
+        // The observation task must not retain the controller while waiting for a song.
+        streamTask = Task { [weak self] in
+            var delay = 1
+            while !Task.isCancelled {
+                let started = ContinuousClock.now
+                await Self.observe { [weak self] update in
+                    guard !Task.isCancelled else { return }
+                    await self?.handleAdapterUpdate(update)
+                }
+                guard !Task.isCancelled else { return }
+                if started.duration(to: .now) > .seconds(30) { delay = 1 }
+                if delay >= 4 {
+                    // A dead stream should not leave a track playing indefinitely in the notch.
+                    await self?.pauseDisconnectedStream()
+                }
+                try? await Task.sleep(for: .seconds(delay))
+                delay = min(delay * 2, 30)
+            }
+        }
     }
 
     deinit {
         streamTask?.cancel()
-        
-        if let pipeHandler = self.pipeHandler {
-            Task { await pipeHandler.close()
-            }
-        }
-        
-        if let process = self.process {
-            if process.isRunning {
-                process.terminate()
-                process.waitUntilExit()
-            }
-        }
-
-        self.process = nil
-        self.pipeHandler = nil
     }
 
     // MARK: - Protocol Implementation
@@ -192,13 +193,13 @@ final class NowPlayingController: ObservableObject, MediaControllerProtocol {
         kill "$adapter" 2>/dev/null
         """
 
-    private func setupNowPlayingObserver() async {
+    private static func observe(_ receive: (NowPlayingUpdate) async -> Void) async {
         let process = Process()
         guard
             let scriptURL = Bundle.main.url(forResource: "mediaremote-adapter", withExtension: "pl"),
             let frameworkPath = Bundle.main.privateFrameworksPath?.appending("/MediaRemoteAdapter.framework")
         else {
-            assertionFailure("Could not find mediaremote-adapter.pl script or framework path")
+            NSLog("Now Playing adapter resources are missing")
             return
         }
         
@@ -207,33 +208,56 @@ final class NowPlayingController: ObservableObject, MediaControllerProtocol {
         // Never written to: it closes when the notch exits, however it exits.
         process.standardInput = Pipe()
 
-        let pipeHandler = JSONLinesPipeHandler()
-        process.standardOutput = await pipeHandler.getPipe()
-
-        self.process = process
-        self.pipeHandler = pipeHandler
-
+        let pipe = Pipe()
+        process.standardOutput = pipe
+        let input = pipe.fileHandleForReading
+        defer {
+            input.readabilityHandler = nil
+            try? input.close()
+            if process.isRunning { process.terminate() }
+        }
         do {
             try process.run()
-            streamTask = Task { [weak self] in
-                await self?.processJSONStream()
-            }
         } catch {
-            assertionFailure("Failed to launch mediaremote-adapter.pl: \(error)")
+            NSLog("Could not start Now Playing adapter: \(error)")
+            return
         }
-    }
-
-    // MARK: - Async Stream Processing
-    private func processJSONStream() async {
-        guard let pipeHandler = self.pipeHandler else { return }
-        
-        await pipeHandler.readJSONLines(as: NowPlayingUpdate.self) { [weak self] update in
-            await self?.handleAdapterUpdate(update)
+        // Cancellation ends AsyncStream even when the player is silent. EOF also ends it
+        // if the adapter exited but its parent shell is still waiting on our leash.
+        let chunks = AsyncStream<Data> { continuation in
+            input.readabilityHandler = { handle in
+                let data = handle.availableData
+                if data.isEmpty {
+                    handle.readabilityHandler = nil
+                    continuation.finish()
+                } else {
+                    continuation.yield(data)
+                }
+            }
+        }
+        var lines = MediaLineBuffer()
+        let decoder = JSONDecoder()
+        var failures = 0
+        for await chunk in chunks {
+            guard !Task.isCancelled, let batch = lines.append(chunk) else { return }
+            for line in batch {
+                if let update = try? decoder.decode(NowPlayingUpdate.self, from: line) {
+                    failures = 0
+                    await receive(update)
+                } else {
+                    failures += 1
+                    if failures >= 3 { return }
+                }
+            }
         }
     }
 
     // MARK: - Update Methods
-    private func handleAdapterUpdate(_ update: NowPlayingUpdate) async {
+    @MainActor private func pauseDisconnectedStream() {
+        if playbackState.isPlaying { playbackState.isPlaying = false }
+    }
+
+    @MainActor private func handleAdapterUpdate(_ update: NowPlayingUpdate) {
         let payload = update.payload
         let diff = update.diff ?? false
 
@@ -358,82 +382,4 @@ struct NowPlayingPayload: Codable {
     let parentApplicationBundleIdentifier: String?
     let bundleIdentifier: String?
     let volume: Double?
-}
-
-actor JSONLinesPipeHandler {
-    private let pipe: Pipe
-    private let fileHandle: FileHandle
-    private var buffer = ""
-    
-    init() {
-        self.pipe = Pipe()
-        self.fileHandle = pipe.fileHandleForReading
-    }
-    
-    func getPipe() -> Pipe {
-        return pipe
-    }
-    
-    func readJSONLines<T: Decodable>(as type: T.Type, onLine: @escaping (T) async -> Void) async {
-        do {
-            try await self.processLines(as: type) { decodedObject in
-                await onLine(decodedObject)
-            }
-        } catch {
-            print("Error processing JSON stream: \(error)")
-        }
-    }
-    
-    private func processLines<T: Decodable>(as type: T.Type, onLine: @escaping (T) async -> Void) async throws {
-        while true {
-            let data = try await readData()
-            guard !data.isEmpty else { break }
-            
-            if let chunk = String(data: data, encoding: .utf8) {
-                buffer.append(chunk)
-                
-                while let range = buffer.range(of: "\n") {
-                    let line = String(buffer[..<range.lowerBound])
-                    buffer = String(buffer[range.upperBound...])
-                    
-                    if !line.isEmpty {
-                        await processJSONLine(line, as: type, onLine: onLine)
-                    }
-                }
-            }
-        }
-    }
-    
-    private func processJSONLine<T: Decodable>(_ line: String, as type: T.Type, onLine: @escaping (T) async -> Void) async {
-        guard let data = line.data(using: .utf8) else {
-            return
-        }
-        do {
-            let decodedObject = try JSONDecoder().decode(T.self, from: data)
-            await onLine(decodedObject)
-        } catch {
-            // Ignore lines that can't be decoded
-        }
-    }
-    
-    private func readData() async throws -> Data {
-        return try await withCheckedThrowingContinuation { continuation in
-            
-            fileHandle.readabilityHandler = { handle in
-                let data = handle.availableData
-                handle.readabilityHandler = nil
-                continuation.resume(returning: data)
-            }
-        }
-    }
-    
-    func close() async {
-        do {
-            fileHandle.readabilityHandler = nil
-            try fileHandle.close()
-            try pipe.fileHandleForWriting.close()
-        } catch {
-            print("Error closing pipe handler: \(error)")
-        }
-    }
 }

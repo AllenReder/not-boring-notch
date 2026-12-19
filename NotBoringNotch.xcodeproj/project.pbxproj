@@ -34,6 +34,7 @@
 		1132E5162E777C140068732D /* YouTubeMusicAuthentication.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1132E5152E777C140068732D /* YouTubeMusicAuthentication.swift */; };
 		1153BD8F2D986B1F00979FB0 /* MediaControllerProtocol.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1153BD8D2D986B1F00979FB0 /* MediaControllerProtocol.swift */; };
 		1153BD912D986DB300979FB0 /* PlaybackState.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1153BD902D986DB300979FB0 /* PlaybackState.swift */; };
+		3AC4E1FB2ED7CCA8F68D8531 /* MediaLineBuffer.swift in Sources */ = {isa = PBXBuildFile; fileRef = EAA88AE4CA16B4BCD809DF07 /* MediaLineBuffer.swift */; };
 		5EE3A0022FA1000000000002 /* TintPipeline.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5EE3A0012FA1000000000001 /* TintPipeline.swift */; };
 		5EE3A0042FA1000000000004 /* TintLegibility.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5EE3A0032FA1000000000003 /* TintLegibility.swift */; };
 		5EE3A0062FA1000000000006 /* EstimatedPosition.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5EE3A0052FA1000000000005 /* EstimatedPosition.swift */; };
@@ -215,6 +216,7 @@
 		1132E5152E777C140068732D /* YouTubeMusicAuthentication.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = YouTubeMusicAuthentication.swift; sourceTree = "<group>"; };
 		1153BD8D2D986B1F00979FB0 /* MediaControllerProtocol.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MediaControllerProtocol.swift; sourceTree = "<group>"; };
 		1153BD902D986DB300979FB0 /* PlaybackState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlaybackState.swift; sourceTree = "<group>"; };
+		EAA88AE4CA16B4BCD809DF07 /* MediaLineBuffer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MediaLineBuffer.swift; sourceTree = "<group>"; };
 		5EE3A0012FA1000000000001 /* TintPipeline.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TintPipeline.swift; sourceTree = "<group>"; };
 		5EE3A0032FA1000000000003 /* TintLegibility.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TintLegibility.swift; sourceTree = "<group>"; };
 		5EE3A0052FA1000000000005 /* EstimatedPosition.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EstimatedPosition.swift; sourceTree = "<group>"; };
@@ -682,6 +684,7 @@
 				14D570C82C5F38890011E668 /* NotchViewModel.swift */,
 				14D570CA2C5F4B2C0011E668 /* BatteryStatusViewModel.swift */,
 				1153BD902D986DB300979FB0 /* PlaybackState.swift */,
+				EAA88AE4CA16B4BCD809DF07 /* MediaLineBuffer.swift */,
 				5EE3A0012FA1000000000001 /* TintPipeline.swift */,
 				5EE3A0032FA1000000000003 /* TintLegibility.swift */,
 				5EE3A0052FA1000000000005 /* EstimatedPosition.swift */,
@@ -1028,6 +1031,7 @@
 				B172AAC02C95DA0B001623F1 /* InlineHUD.swift in Sources */,
 				B1B112912C6A572100093D8F /* EditPanelView.swift in Sources */,
 				1153BD912D986DB300979FB0 /* PlaybackState.swift in Sources */,
+				3AC4E1FB2ED7CCA8F68D8531 /* MediaLineBuffer.swift in Sources */,
 				5EE3A0022FA1000000000002 /* TintPipeline.swift in Sources */,
 				5EE3A0042FA1000000000004 /* TintLegibility.swift in Sources */,
 				5EE3A0062FA1000000000006 /* EstimatedPosition.swift in Sources */,
