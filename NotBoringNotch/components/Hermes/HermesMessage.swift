@@ -122,19 +122,20 @@ struct HermesBubble<Content: View>: View {
     private var surface: some View {
         let appearance = HermesAppearance.shared
         let darkInk = !outgoing && appearance.agentNeedsDarkText
+        let fill = outgoing ? appearance.color.fill : appearance.agentFill
         let shape = HermesBubbleShape(outgoing: outgoing, joined: joined, joinsNext: joinsNext)
         return VStack(alignment: .leading, spacing: 0) { content }
             .font(.system(size: appearance.textSize))
             .lineSpacing(2)
             .foregroundStyle(darkInk ? Color.black : .white)
             .environment(\.hermesDarkInk, darkInk)
+            .environment(\.hermesBubbleFill, fill)
             .environment(\.colorScheme, darkInk ? .light : .dark)
             .padding(.horizontal, 12)
             .padding(outgoing ? .trailing : .leading, HermesBubbleShape.tail)
             .padding(.vertical, 10)
             .frame(minWidth: 46, minHeight: 35)
-            .hermesFlightTarget(id: outgoing ? itemID : nil, shape: shape,
-                                color: outgoing ? appearance.color.fill : appearance.agentFill)
+            .hermesFlightTarget(id: outgoing ? itemID : nil, shape: shape, color: fill)
     }
 }
 

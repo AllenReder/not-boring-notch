@@ -213,8 +213,11 @@ struct HermesVoiceTests {
                               styleMask: .borderless, backing: .buffered, defer: false)
         window.alphaValue = 0
         defer { window.orderOut(nil) }
-        func mount() {
-            window.contentView = NSHostingView(rootView: HermesMediaVoice(key: key, transcript: nil)
+        var playerHeight: CGFloat = 0
+        func mount(transcript: String? = nil) {
+            playerHeight = 0
+            window.contentView = NSHostingView(rootView: HermesMediaVoice(key: key, transcript: transcript)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { playerHeight = $0 }
                 .frame(width: 270, height: 52))
             window.orderFrontRegardless()
         }
@@ -233,6 +236,7 @@ struct HermesVoiceTests {
             press()
         }
         precondition(HermesVoiceClip.active(for: key)?.playing == true)
+        precondition(playerHeight == 34, "The duration must not move the player off center")
         let before = HermesVoiceClip.active(for: key)!.elapsed
         window.contentView = nil
         store.setVisible(false)
@@ -245,11 +249,12 @@ struct HermesVoiceTests {
         precondition(!replacement.file.isCurrent && HermesVoiceClip.active(for: replacement) == nil,
                      "Same Bot, path and row in a different stored chat must not reuse this clip")
         store.setVisible(true)
-        mount()
+        mount(transcript: "Voice transcript")
         try await Task.sleep(for: .milliseconds(140))
         press()
         try await Task.sleep(for: .milliseconds(100))
         precondition(!clip.playing && clip.elapsed > 0, "Reopened button must pause the same player")
+        precondition(playerHeight == 34, "The transcript button must not add a second row")
         clip.seek(to: clip.duration - 0.4)
         press()
         try await Task.sleep(for: .milliseconds(100))

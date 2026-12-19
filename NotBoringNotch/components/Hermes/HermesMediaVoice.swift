@@ -2,8 +2,16 @@ import AVFoundation
 import HermesKit
 import SwiftUI
 
+extension EnvironmentValues {
+    @Entry var hermesBubbleFill: Color = .clear
+}
+
 struct HermesMediaVoice: View {
-    private static let waveformHeight: CGFloat = 23
+    private static let width: CGFloat = 270
+    private static let buttonSize: CGFloat = 34
+    private static let controlSpacing: CGFloat = 10
+
+    @Environment(\.hermesBubbleFill) private var bubbleFill
 
     let key: HermesVoiceClip.Key
     let transcript: String?
@@ -29,8 +37,8 @@ struct HermesMediaVoice: View {
     }
 
     private var controls: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 10) {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: Self.controlSpacing) {
                 Button(action: togglePlayback) {
                     ZStack {
                         Circle().fill(Color.primary.opacity(0.16))
@@ -44,7 +52,7 @@ struct HermesMediaVoice: View {
                         }
                     }
                     .font(.system(size: 13, weight: .semibold))
-                    .frame(width: 34, height: 34)
+                    .frame(width: Self.buttonSize, height: Self.buttonSize)
                 }
                 .buttonStyle(.plain)
                 .disabled(clip == nil && !failed)
@@ -53,39 +61,49 @@ struct HermesMediaVoice: View {
                 TimelineView(.animation(minimumInterval: 0.08, paused: !playing)) { _ in
                     details(elapsed: clip?.elapsed ?? 0)
                 }
-                // The duration and transcript button sit below the waveform.
-                .alignmentGuide(VerticalAlignment.center) { _ in Self.waveformHeight / 2 }
             }
             if let transcript, showingTranscript {
                 Text(verbatim: transcript).textSelection(.enabled)
             }
         }
-        .frame(width: 270, alignment: .leading)
+        .frame(width: Self.width, alignment: .leading)
     }
 
     private func details(elapsed: TimeInterval) -> some View {
-        VStack(spacing: 3) {
-            waveform(elapsed: elapsed)
-            HStack(spacing: 6) {
-                if failed {
-                    Text("Audio unavailable")
-                } else if let clip {
-                    Text(Self.clock(playing || elapsed > 0 ? elapsed : clip.duration))
-                        .monospacedDigit()
-                } else {
-                    Text("Voice message")
-                }
-                Spacer()
-                if transcript != nil {
-                    Button { showingTranscript.toggle() } label: {
-                        Text(showingTranscript ? "Hide transcript" : "Show transcript")
+        waveform(elapsed: elapsed)
+            .frame(height: Self.buttonSize)
+            // Labels use the bubble's lower inset, never the height of the player.
+            .overlay(alignment: .bottom) {
+                HStack(spacing: 6) {
+                    if transcript != nil {
+                        Button { showingTranscript.toggle() } label: {
+                            badge(Text(showingTranscript ? "Hide transcript" : "Show transcript"))
+                        }
+                        .buttonStyle(.plain)
                     }
-                    .buttonStyle(.plain)
+                    Spacer(minLength: 0)
+                    badge(durationLabel(elapsed: elapsed))
+                        .allowsHitTesting(false)
                 }
+                .padding(.horizontal, -5)
+                .offset(y: 5)
             }
-            .font(.system(size: 11, weight: .medium))
-            .foregroundStyle(.secondary)
-        }
+    }
+
+    private func durationLabel(elapsed: TimeInterval) -> Text {
+        if failed { return Text("Audio unavailable") }
+        guard let clip else { return Text("Voice message") }
+        return Text(verbatim: Self.clock(playing || elapsed > 0 ? elapsed : clip.duration))
+    }
+
+    private func badge(_ label: Text) -> some View {
+        label
+            .font(.system(size: 11, weight: .medium).monospacedDigit())
+            .foregroundStyle(.primary.opacity(0.76))
+            .lineLimit(1)
+            .padding(.horizontal, 5)
+            .padding(.vertical, 1)
+            .background(bubbleFill, in: Capsule())
     }
 
     private var playLabel: Text {
@@ -108,12 +126,12 @@ struct HermesMediaVoice: View {
                 context.fill(Path(roundedRect: bar, cornerRadius: 2), with: .color(.primary.opacity(passed ? 1 : 0.55)))
             }
         }
-        .frame(height: Self.waveformHeight)
+        .frame(height: 23)
         .contentShape(Rectangle())
         .gesture(DragGesture(minimumDistance: 0).onChanged { event in
             guard let clip else { return }
-            // Width of the voice strip minus the play button and its spacing.
-            clip.seek(to: clip.duration * event.location.x / (270 - 34 - 10))
+            let width = Self.width - Self.buttonSize - Self.controlSpacing
+            clip.seek(to: clip.duration * event.location.x / width)
         })
         .accessibilityElement()
         .accessibilityLabel("Playback position")
