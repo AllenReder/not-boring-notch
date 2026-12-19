@@ -62,6 +62,13 @@ struct HermesAppearanceSettings: View {
             preview
             slider("Chat width", $appearance.width, range: HermesChatLayout.widthRange, step: 20)
             slider("Chat height", $appearance.height, range: HermesChatLayout.heightRange, step: 20)
+            Toggle(isOn: $appearance.hideBotBar) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Hide top avatar bar")
+                    Text("You can still switch bots with ⌘1–9 or Tab when the avatar bar is hidden.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
             slider("Message text size", $appearance.textSize, range: HermesAppearance.textRange, step: 1)
             slider("Message avatar size", $appearance.avatarSize, range: HermesAppearance.avatarRange, step: 2)
             LabeledContent("Sent bubble color") {

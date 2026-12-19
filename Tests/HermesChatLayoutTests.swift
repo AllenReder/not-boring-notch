@@ -25,7 +25,7 @@ struct HermesChatLayoutTests {
         precondition(HermesChatLayout.pickerSize(expanded: .init(width: 600, height: 440),
                                                  header: 24, bottomClearance: 10) == .init(width: 600, height: 50))
 
-        // A 692 pt chat reserves 42 pt on either side for connection status and Settings.
+        // A 692 pt chat uses symmetric 42 pt insets to keep the avatars centered during reconnects.
         let width: CGFloat = 608
         precondition(HermesChatLayout.botSlotWidth(count: 0, available: 0).isFinite)
         precondition(HermesChatLayout.botSlotWidth(count: 1, available: width) == 86)

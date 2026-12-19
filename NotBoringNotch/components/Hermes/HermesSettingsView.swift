@@ -21,8 +21,8 @@ enum HermesSettingsPage: String, CaseIterable {
         case .bots: ["Bot order", "Default bot", "Pin", "Hide bot", "Hidden bots", "Agents"]
         case .notifications: ["Show active bots on the notch", "Replies and completed tasks", "Approvals and questions",
                               "Show reply previews", "Muted bots", "Reply banner duration"]
-        case .appearance: ["Chat appearance", "Chat width", "Chat height", "Message text size", "Message avatar size",
-                           "Sent bubble color", "Agent bubble color", "Working indicator"]
+        case .appearance: ["Chat appearance", "Chat width", "Chat height", "Hide top avatar bar", "Message text size",
+                           "Message avatar size", "Sent bubble color", "Agent bubble color", "Working indicator"]
         }
     }
 
@@ -147,7 +147,11 @@ struct HermesSettingsView: View {
         } header: {
             Text("Keyboard shortcuts")
         } footer: {
-            Text("In Chat, ⌘1 through ⌘9 select the first nine bots from left to right. Hover over a bot to see its shortcut.")
+            if HermesAppearance.shared.hideBotBar {
+                Text("You can still switch bots with ⌘1–9 or Tab when the avatar bar is hidden.")
+            } else {
+                Text("In Chat, ⌘1 through ⌘9 select the first nine bots from left to right. Hover over a bot to see its shortcut.")
+            }
         }
     }
 

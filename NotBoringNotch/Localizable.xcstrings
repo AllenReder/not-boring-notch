@@ -859,6 +859,28 @@
         }
       }
     },
+    "Hide top avatar bar" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "隐藏顶部头像栏"
+          }
+        }
+      }
+    },
+    "You can still switch bots with ⌘1–9 or Tab when the avatar bar is hidden." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "隐藏头像栏后，仍可按 ⌘1–9 或 Tab 切换 Bot。"
+          }
+        }
+      }
+    },
     "Message text size" : {
       "extractionState" : "manual",
       "localizations" : {

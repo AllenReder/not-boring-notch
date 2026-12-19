@@ -18,8 +18,18 @@ struct HermesChatView: View {
                 Button("Open Hermes Settings") { showSettings() }
                     .controlSize(.large).buttonStyle(.borderedProminent)
             } else {
-                HermesBotBar(onSettings: showSettings)
-                Divider().opacity(0.7)
+                if !HermesAppearance.shared.hideBotBar {
+                    HermesBotBar()
+                    Divider().opacity(0.7)
+                } else if store.thread != nil {
+                    switch store.model.link {
+                    case .online: EmptyView()
+                    case .connecting: ProgressView("Connecting…").controlSize(.small)
+                    case .offline(let reason):
+                        Button("Reconnect", systemImage: "wifi.slash") { store.model.reconnect() }
+                            .help(reason).controlSize(.small)
+                    }
+                }
                 if let chat = store.thread, let bot = store.bots.first(where: { $0.id == chat.contactID }) {
                     HermesConversation(chat: chat, bot: bot, onClose: onClose)
                         .id(ObjectIdentifier(chat))
@@ -40,6 +50,9 @@ struct HermesChatView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .padding(.top, 4)
+        .background {
+            if store.gatewayID != nil { HermesBotShortcuts() }
+        }
         .environment(\.colorScheme, .dark)
         .onChange(of: store.thread.map(ObjectIdentifier.init)) { preview.dismiss() }
         .onChange(of: store.thread?.storedSessionID) { preview.dismiss() }

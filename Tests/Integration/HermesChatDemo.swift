@@ -73,11 +73,14 @@ struct HermesChatDemo {
         var closed = false
         let picker = HermesAttachmentPicker()
         let preview = HermesImagePreview()
-        let host = NSHostingView(rootView: HermesChatView(onClose: { closed = true })
-            .environment(picker)
-            .environment(preview)
-            .frame(width: size.width, height: size.height)
-            .foregroundStyle(.white).background(.black))
+        func chatHost(_ size: NSSize) -> NSView {
+            NSHostingView(rootView: HermesChatView(onClose: { closed = true })
+                .environment(picker)
+                .environment(preview)
+                .frame(width: size.width, height: size.height)
+                .foregroundStyle(.white).background(.black))
+        }
+        let host = chatHost(size)
         window.contentView = host
         window.appearance = NSAppearance(named: .darkAqua)
         window.alphaValue = 0
@@ -93,6 +96,41 @@ struct HermesChatDemo {
         window.makeFirstResponder(findEditor(host))
         let order = store.bots.map(\.id)
         precondition(order.count >= 3 && order.count < 9 && order[1] == "atlas")
+        func transcriptHeight(_ view: NSView) -> CGFloat {
+            if let scroll = view as? NSScrollView, scroll.bounds.width >= host.bounds.width - 1 {
+                return scroll.bounds.height
+            }
+            return view.subviews.map(transcriptHeight).max() ?? 0
+        }
+        func tab(_ flags: NSEvent.ModifierFlags = []) {
+            findEditor(host)?.keyDown(with: NSEvent.keyEvent(with: .keyDown, location: .zero,
+                modifierFlags: flags, timestamp: 0, windowNumber: window.windowNumber, context: nil,
+                characters: "\t", charactersIgnoringModifiers: "\t", isARepeat: false, keyCode: 48)!)
+        }
+        let appearance = HermesAppearance.shared
+        let originalEditor = findEditor(host)
+        let originalHeight = transcriptHeight(host)
+        precondition(!appearance.hideBotBar && originalHeight > 0)
+        appearance.hideBotBar = true
+        try await wait(host) { transcriptHeight(host) >= originalHeight + 80 }
+        precondition(transcriptHeight(host) >= originalHeight + 80 && findEditor(host) === originalEditor,
+                     "Hiding the avatar bar returns the whole header to history without remounting the editor")
+        pressDigit("1", code: 18)
+        try await wait(host) { store.selectedID == order[0] && findEditor(host) !== originalEditor }
+        precondition(store.selectedID == order[0])
+        tab()
+        try await wait(host) { store.thread === chat && findEditor(host)?.string == "草稿\n继续" }
+        precondition(store.thread === chat && findEditor(host)?.string == "草稿\n继续")
+        tab(.shift)
+        try await wait(host) { store.selectedID == order[0] }
+        precondition(store.selectedID == order[0])
+        pressDigit("2", code: 19)
+        try await wait(host) { store.thread === chat && findEditor(host)?.string == "草稿\n继续" }
+        precondition(store.thread === chat && chat.sends == 0)
+        appearance.hideBotBar = false
+        try await wait(host) { abs(transcriptHeight(host) - originalHeight) < 1 }
+        precondition(abs(transcriptHeight(host) - originalHeight) < 1)
+        print("Passed: avatar bar visibility, full height recovery, draft identity, Command digits and Tab cycling")
         pressDigit("9", code: 25)
         precondition(store.selectedID == "atlas", "Missing Bot must not switch")
         pressDigit("!", code: 18, flags: [.command, .shift])
@@ -151,30 +189,6 @@ struct HermesChatDemo {
         files.edit(failed, in: chat, store: store)
         try await wait(host) { editor.string == failed.text }
         precondition(store.canSend(chat) && editor.string == failed.text)
-        if let path = ProcessInfo.processInfo.environment["NOTCH_DEMO_SCREENSHOT"] {
-            // Keep the render independent of real contacts and files, including the audio.
-            let history = chat.state
-            let questions = chat.sideQuestions
-            chat.sideQuestions = []
-            let draft = store.model.drafts["atlas"]
-            store.model.drafts["atlas"] = ""
-            let now = Date().timeIntervalSince1970
-            chat.state = ThreadState(history: [
-                HistoryMessage(role: "user", text: "搜索结果页改好了吗？发张截图给我看看。", timestamp: now - 150),
-                HistoryMessage(role: "assistant", text: "改好了。筛选栏会自动换行，最后一条结果也不会被页脚挡住了。\nMEDIA:\(DemoPictures.desktopPath)", timestamp: now - 142),
-                HistoryMessage(role: "user", text: "再用语音说下今天的巡检结果吧。", timestamp: now - 82),
-                HistoryMessage(role: "assistant", text: "三台服务器都运行正常，需要留意一下数据库的磁盘空间。\nMEDIA:\(DemoMedia.voiceMemoPath)", timestamp: now - 75),
-            ], running: false)
-            try await Task.sleep(for: .seconds(2))
-            host.layoutSubtreeIfNeeded()
-            guard let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds) else { fatalError("No bitmap") }
-            host.cacheDisplay(in: host.bounds, to: rep)
-            try rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path))
-            chat.state = history
-            chat.sideQuestions = questions
-            store.model.drafts["atlas"] = draft
-            try await wait(host) { editor.string == draft }
-        }
         try await checkGlass(in: window, host: host, editor: editor, chat: chat)
         try await checkSlashCommands(in: window, host: host, editor: editor, chat: chat, store: store)
         precondition(!closed, "Escape dismisses the menu before the notch")
@@ -219,6 +233,34 @@ struct HermesChatDemo {
         store.setVisible(true)
         precondition(store.thread === chat && !chat.state.isRunning && chat.state.items.count >= count + 2)
         try await checkLiveReplies(in: window, host: host, chat: chat)
+        if let path = ProcessInfo.processInfo.environment["NOTCH_DEMO_SCREENSHOT"] {
+            // Use a fresh view for the short documentation fixture. Its lazy row
+            // estimates must never be shared with the long transcript under test.
+            let size = NSSize(width: size.width, height: 688)
+            let sample = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: .borderless,
+                                  backing: .buffered, defer: false)
+            sample.alphaValue = 0
+            sample.ignoresMouseEvents = true
+            sample.appearance = NSAppearance(named: .darkAqua)
+            chat.sideQuestions = []
+            store.model.drafts[chat.contactID] = ""
+            let now = Date().timeIntervalSince1970
+            chat.state = ThreadState(history: [
+                HistoryMessage(role: "user", text: "搜索结果页改好了吗？发张截图给我看看。", timestamp: now - 150),
+                HistoryMessage(role: "assistant", text: "改好了。筛选栏会自动换行，最后一条结果也不会被页脚挡住了。\nMEDIA:\(DemoPictures.desktopPath)", timestamp: now - 142),
+                HistoryMessage(role: "user", text: "再用语音说下今天的巡检结果吧。", timestamp: now - 82),
+                HistoryMessage(role: "assistant", text: "三台服务器都运行正常，需要留意一下数据库的磁盘空间。\nMEDIA:\(DemoMedia.voiceMemoPath)", timestamp: now - 75),
+            ], running: false)
+            let host = chatHost(size)
+            sample.contentView = host
+            sample.orderFrontRegardless()
+            defer { sample.orderOut(nil) }
+            try await Task.sleep(for: .seconds(2))
+            host.layoutSubtreeIfNeeded()
+            guard let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds) else { fatalError("No bitmap") }
+            host.cacheDisplay(in: host.bounds, to: rep)
+            try rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path))
+        }
         print("Passed: \(count) history rows, Command-1/2/3/9 switching, pending approval, reopening, drafts, IME, newline, sending and background reply")
     }
 

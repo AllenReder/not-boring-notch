@@ -12,6 +12,12 @@ struct HermesAppearanceTests {
         defaults.set("keep", forKey: "hermes.other")
         let style = HermesAppearance(defaults: defaults)
         precondition(style.isDefault && style.preferredSize == CGSize(width: 760, height: 680))
+        precondition(!style.hideBotBar)
+        style.hideBotBar = true
+        precondition(!style.isDefault && HermesAppearance(defaults: defaults).hideBotBar)
+        precondition(!HermesAppearance(defaults: nil).hideBotBar)
+        style.reset()
+        precondition(style.isDefault && !HermesAppearance(defaults: defaults).hideBotBar)
         precondition(style.color == .blue && style.avatarSize == 30 && style.textSize == 14)
         precondition(style.agentColor == 0x273746 && !style.agentNeedsDarkText)
         for (rgb, dark) in [(0, false), (0xFFFFFF, true), (0x757575, false), (0x767676, true),

@@ -2,7 +2,6 @@ import HermesKit
 import SwiftUI
 
 struct HermesBotBar: View {
-    let onSettings: () -> Void
     private let store = HermesChatStore.shared
 
     var body: some View {
@@ -51,20 +50,25 @@ struct HermesBotBar: View {
                 .help(reason)
             }
         }
-        .overlay(alignment: .trailing) {
-            Button(action: onSettings) {
-                Image(systemName: "gearshape")
-                    .font(.system(size: 15, weight: .medium))
-                    .foregroundStyle(.white.opacity(0.72))
-                    .frame(width: 32, height: 32)
-                    .background(.white.opacity(0.065), in: Circle())
-                    .contentShape(Circle())
-            }
-            .accessibilityLabel("Hermes Settings")
-            .help("Hermes Settings")
-        }
         .buttonStyle(.plain)
         .frame(height: 62)
+    }
+}
+
+/// Keep the window's Command–digit shortcuts active even without the avatar bar.
+struct HermesBotShortcuts: View {
+    private let store = HermesChatStore.shared
+
+    var body: some View {
+        ForEach(store.bots.prefix(9).enumerated(), id: \.element.id) { index, bot in
+            Button(bot.name) { store.select(bot.id) }
+                .keyboardShortcut(KeyEquivalent(Character(String(index + 1))), modifiers: .command)
+                .focusable(false)
+        }
+        .frame(width: 0, height: 0)
+        .opacity(0)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 }
 
@@ -80,8 +84,7 @@ private struct BotTab: View {
     var body: some View {
         let handle = "@" + (bot.details?.profile ?? bot.id)
         let title = duplicate ? handle : bot.name
-        let digit = position <= 9 ? Character(String(position)) : nil
-        let hint = digit.map { "   ⌘\($0)" } ?? ""
+        let hint = position <= 9 ? "   ⌘\(position)" : ""
         Button(action: select) {
             VStack(spacing: 3) {
                 HermesAvatar(bot: bot, size: 36)
@@ -107,7 +110,6 @@ private struct BotTab: View {
             .frame(width: width, height: 62)
             .contentShape(Rectangle())
         }
-        .keyboardShortcut(digit.map { KeyboardShortcut(KeyEquivalent($0), modifiers: .command) })
         .onHover { hovering = $0 }
         .help(Text(verbatim: "\(bot.name) · \(handle)\(hint)"))
         .accessibilityAddTraits(selected ? .isSelected : [])
