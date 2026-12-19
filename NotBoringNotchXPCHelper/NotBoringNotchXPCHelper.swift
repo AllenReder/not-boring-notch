@@ -6,6 +6,7 @@
 //
 
 import Foundation
+import AppKit
 import ApplicationServices
 import IOKit
 import CoreGraphics
@@ -20,6 +21,18 @@ class NotBoringNotchXPCHelper: NSObject, NotBoringNotchXPCHelperProtocol {
         }
         return URL(fileURLWithPath: String(cString: path))
     }()
+
+    func menuItemEdges(display: CGRect, with reply: @escaping ([NSNumber]) -> Void) {
+        MenuBarReader.queue.async {
+            guard let bar = MenuBarReader.read(display) else { reply([]); return }
+            var frames = bar.items
+            if let overflow = bar.overflow { frames.append(overflow) }
+            if let owner = NSWorkspace.shared.frontmostApplication {
+                frames += MenuBarReader.readMenus(of: owner.processIdentifier, on: display)
+            }
+            reply(frames.flatMap { [NSNumber(value: $0.minX), NSNumber(value: $0.maxX)] })
+        }
+    }
 
     @objc func isAccessibilityAuthorized(with reply: @escaping (Bool) -> Void) {
         reply(AXIsProcessTrusted())

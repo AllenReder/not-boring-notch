@@ -91,6 +91,8 @@ struct BatteryMenuView: View {
     var isCharging: Bool
     var levelBattery: Float
     var maxCapacity: Float
+    @ObservedObject private var battery = BatteryStatusViewModel.shared
+    @Default(.showAdapterPower) private var showAdapterPower
     var timeToFullCharge: Int
     var isInLowPowerMode: Bool
     var onDismiss: () -> Void
@@ -129,7 +131,21 @@ struct BatteryMenuView: View {
                         .font(.subheadline)
                         .fontWeight(.regular)
                 }
-                if timeToFullCharge > 0 {
+                if isPluggedIn && showAdapterPower && battery.adapterWatts > 0 {
+                    Label("Power adapter: \(battery.adapterWatts) W", systemImage: "bolt.circle")
+                        .font(.subheadline)
+                } else if !isPluggedIn {
+                    if battery.minutesRemaining > 0 {
+                        let time = Duration.seconds(battery.minutesRemaining * 60)
+                            .formatted(.units(allowed: [.hours, .minutes], width: .abbreviated))
+                        Label("Time remaining: \(time)", systemImage: "clock")
+                            .font(.subheadline)
+                    } else {
+                        Label("Calculating time remaining…", systemImage: "clock")
+                            .font(.subheadline)
+                    }
+                }
+                if isCharging && timeToFullCharge > 0 {
                     Label("Time to Full Charge: \(timeToFullCharge) min", systemImage: "clock")
                         .font(.subheadline)
                         .fontWeight(.regular)

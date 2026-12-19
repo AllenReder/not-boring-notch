@@ -16,6 +16,8 @@ class NotchViewModel: NSObject, ObservableObject {
     let animationLibrary: NotchAnimations = .init()
     let animation: Animation?
 
+    var surfaceChanged: ((CGSize) -> Void)?
+    @Published var menuInsets = EdgeInsets()
     @Published private(set) var notchState: NotchState = .closed
 
     @Published var dragDetectorTargeting: Bool = false
@@ -157,6 +159,15 @@ class NotchViewModel: NSObject, ObservableObject {
             } else if webcamManager.cameraAvailable {
                 webcamManager.startSession()
                 isCameraExpanded = true
+            } else {
+                let alert = NSAlert()
+                alert.messageText = String(localized: "Selected camera unavailable")
+                alert.addButton(withTitle: String(localized: "Open Camera Settings"))
+                alert.addButton(withTitle: String(localized: "Cancel"))
+                if alert.runModal() == .alertFirstButtonReturn {
+                    SettingsWindowController.shared.showWindow()
+                    NotificationCenter.default.post(name: .showCameraSettings, object: nil)
+                }
             }
 
         case .denied, .restricted:
@@ -231,6 +242,10 @@ class NotchViewModel: NSObject, ObservableObject {
         }
         self.closedNotchSize = getClosedNotchSize(screenUUID: self.screenUUID)
         self.closedNotchGap = getClosedNotchGap(screenUUID: self.screenUUID)
+        if isCameraExpanded {
+            webcamManager.stopSession()
+            isCameraExpanded = false
+        }
         self.notchState = .closed
         self.isBatteryPopoverActive = false
         self.coordinator.sneakPeek.show = false

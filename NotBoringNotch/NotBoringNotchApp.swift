@@ -54,12 +54,18 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     private var windowScreenDidChangeObserver: Any?
     private var dragDetectors: [String: DragDetector] = [:] // UUID -> DragDetector
 
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        SettingsWindowController.shared.showWindow()
+        return false
+    }
+
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         return false
     }
 
     func applicationWillTerminate(_ notification: Notification) {
         NotificationCenter.default.removeObserver(self)
+        NSWorkspace.shared.notificationCenter.removeObserver(self)
         if let observer = screenLockedObserver {
             DistributedNotificationCenter.default().removeObserver(observer)
             screenLockedObserver = nil
@@ -231,6 +237,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             window.disableSkyLight()
         }
 
+        window.trackSurface(of: viewModel)
         window.contentView = NSHostingView(
             rootView: ContentView()
                 .environmentObject(viewModel)
@@ -264,6 +271,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                 y: screenFrame.origin.y + screenFrame.height - window.frame.height
             ))
         window.alphaValue = 1
+        (window as? NotBoringNotchSkyLightWindow)?.refreshPointer()
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -305,10 +313,16 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         NotificationCenter.default.addObserver(
             forName: Notification.Name.automaticallySwitchDisplayChanged, object: nil, queue: nil
         ) { [weak self] _ in
-            guard let self = self, let window = self.window else { return }
             Task { @MainActor in
-                window.alphaValue = self.coordinator.selectedScreenUUID == self.coordinator.preferredScreenUUID ? 1 : 0
+                self?.adjustWindowPosition()
+                self?.setupDragDetectors()
             }
+        }
+
+        let workspace = NSWorkspace.shared.notificationCenter
+        for name in [Notification.Name("NSWorkspaceActiveDisplayDidChangeNotification"),
+                     NSWorkspace.didActivateApplicationNotification] {
+            workspace.addObserver(self, selector: #selector(activeDisplayChanged), name: name, object: nil)
         }
 
         NotificationCenter.default.addObserver(
@@ -411,7 +425,10 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
         AgentHooksController.shared.repairInstalledAgents()
 
-        if coordinator.firstLaunch {
+        if UserDefaults.standard.bool(forKey: "reopenLanguageSettings") {
+            UserDefaults.standard.removeObject(forKey: "reopenLanguageSettings")
+            DispatchQueue.main.async { SettingsWindowController.shared.showWindow() }
+        } else if coordinator.firstLaunch {
             DispatchQueue.main.async {
                 self.showOnboardingWindow()
             }
@@ -474,6 +491,15 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    @objc private func activeDisplayChanged(_ notification: Notification) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self, Defaults[.followActiveDisplay], !Defaults[.showOnAllDisplays],
+                  NSScreen.main?.displayUUID != self.vm.screenUUID else { return }
+            self.adjustWindowPosition()
+            self.setupDragDetectors()
+        }
+    }
+
     @objc func adjustWindowPosition(changeAlpha: Bool = false) {
         if Defaults[.showOnAllDisplays] {
             let currentScreenUUIDs = Set(NSScreen.screens.compactMap { $0.displayUUID })
@@ -511,7 +537,10 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         } else {
             let selectedScreen: NSScreen
 
-            if let preferredScreen = NSScreen.screen(withUUID: coordinator.preferredScreenUUID ?? "") {
+            if Defaults[.followActiveDisplay], let active = NSScreen.main ?? NSScreen.screens.first {
+                selectedScreen = active
+                coordinator.selectedScreenUUID = active.displayUUID ?? ""
+            } else if let preferredScreen = NSScreen.screen(withUUID: coordinator.preferredScreenUUID ?? "") {
                 coordinator.selectedScreenUUID = coordinator.preferredScreenUUID ?? ""
                 selectedScreen = preferredScreen
             } else if Defaults[.automaticallySwitchDisplay], let mainScreen = NSScreen.main,
@@ -526,6 +555,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             }
 
             vm.screenUUID = selectedScreen.displayUUID
+            vm.closedNotchGap = getClosedNotchGap(screenUUID: selectedScreen.displayUUID)
             vm.closedNotchSize = getClosedNotchSize(screenUUID: selectedScreen.displayUUID)
 
             if window == nil {

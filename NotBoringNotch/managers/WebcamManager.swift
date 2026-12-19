@@ -5,288 +5,133 @@
 //  Created by Harsh Vardhan  Goswami  on 19/08/24.
 //
 import AVFoundation
+import Defaults
 import SwiftUI
 
-class WebcamManager: NSObject, ObservableObject {
+final class WebcamManager: NSObject, ObservableObject {
     static let shared = WebcamManager()
-    
-    @Published var previewLayer: AVCaptureVideoPreviewLayer? {
-        didSet {
-            objectWillChange.send()
-        }
-    }
-    
-    private var captureSession: AVCaptureSession?
-    @Published var isSessionRunning: Bool = false {
-        didSet {
-            objectWillChange.send()
-        }
-    }
-    
-    @Published var authorizationStatus: AVAuthorizationStatus = .notDetermined {
-        didSet {
-            objectWillChange.send()
-        }
-    }
-    
-    @Published var cameraAvailable: Bool = false {
-        didSet {
-            objectWillChange.send()
-        }
+
+    struct Camera: Identifiable {
+        let id: String
+        let name: String
     }
 
-    private let sessionQueue = DispatchQueue(label: "NotBoringNotch.WebcamManager.SessionQueue", qos: .userInitiated)
-    
-    // MARK: - Properties
-    
+    @Published private(set) var cameras: [Camera] = []
+    @Published private(set) var previewLayer: AVCaptureVideoPreviewLayer?
+    @Published private(set) var isSessionRunning = false
+    @Published private(set) var authorizationStatus = AVCaptureDevice.authorizationStatus(for: .video)
+    var cameraAvailable: Bool {
+        let preferred = Defaults[.preferredCamera]
+        return preferred.isEmpty ? !cameras.isEmpty : cameras.contains { $0.id == preferred }
+    }
+
+    private let sessionQueue = DispatchQueue(label: "NotBoringNotch.Camera", qos: .userInitiated)
+    // Owned by sessionQueue. Never start capture just because a camera was connected.
+    private var session: AVCaptureSession?
+    private var requested = false
+
     private override init() {
         super.init()
-        NotificationCenter.default.addObserver(self, selector: #selector(deviceWasDisconnected), name: .AVCaptureDeviceWasDisconnected, object: nil)
-        NotificationCenter.default.addObserver(self, selector: #selector(deviceWasConnected), name: .AVCaptureDeviceWasConnected, object: nil)
+        for name in [AVCaptureDevice.wasConnectedNotification, AVCaptureDevice.wasDisconnectedNotification] {
+            NotificationCenter.default.addObserver(self, selector: #selector(devicesChanged(_:)),
+                                                   name: name, object: nil)
+        }
+        NotificationCenter.default.addObserver(self, selector: #selector(devicesChanged(_:)),
+                                               name: NSApplication.didBecomeActiveNotification, object: nil)
         checkCameraAvailability()
     }
-    
-    deinit {
-        NotificationCenter.default.removeObserver(self)
-        
-        if let session = captureSession {
-            if session.isRunning {
-                session.stopRunning()
-            }
+
+    func checkAndRequestVideoAuthorization() {
+        if AVCaptureDevice.authorizationStatus(for: .video) == .notDetermined {
+            AVCaptureDevice.requestAccess(for: .video) { [weak self] _ in self?.checkCameraAvailability() }
+        } else {
+            checkCameraAvailability()
         }
-        captureSession = nil
-            
-        previewLayer = nil
     }
 
-    // MARK: - Camera Management
-    
-    /// Checks current authorization status and requests access if needed
-    func checkAndRequestVideoAuthorization() {
+    @objc private func devicesChanged(_ notification: Notification) {
+        checkCameraAvailability()
+    }
+
+    func checkCameraAvailability() {
+        sessionQueue.async { self.refresh() }
+    }
+
+    func startSession() {
+        sessionQueue.async {
+            self.requested = true
+            self.refresh()
+        }
+    }
+
+    func stopSession() {
+        sessionQueue.async {
+            self.requested = false
+            self.tearDown()
+        }
+    }
+
+    private func refresh() {
+        let devices = AVCaptureDevice.DiscoverySession(
+            deviceTypes: [.builtInWideAngleCamera, .external, .continuityCamera],
+            mediaType: .video, position: .unspecified
+        ).devices
+        let choices = devices.map { Camera(id: $0.uniqueID, name: $0.localizedName) }
         let status = AVCaptureDevice.authorizationStatus(for: .video)
         DispatchQueue.main.async {
+            self.cameras = choices
             self.authorizationStatus = status
         }
-        
-        switch status {
-        case .authorized:
-            checkCameraAvailability() // Check availability if authorized
-        case .notDetermined:
-            requestVideoAccess()
-        case .denied, .restricted:
-            NSLog("Camera access denied or restricted")
-        @unknown default:
-            NSLog("Unknown authorization status")
+        guard requested else { return }
+        let preferred = Defaults[.preferredCamera]
+        let selected = preferred.isEmpty
+            ? (devices.first { $0.deviceType == .builtInWideAngleCamera } ?? devices.first)
+            : devices.first { $0.uniqueID == preferred }
+        guard status == .authorized, let selected else {
+            requested = false
+            tearDown()
+            return
         }
-    }
-    
-    /// Requests access to the camera
-    private func requestVideoAccess() {
-        AVCaptureDevice.requestAccess(for: .video) { [weak self] granted in
-            DispatchQueue.main.async {
-                self?.authorizationStatus = granted ? .authorized : .denied
-                if granted {
-                    self?.checkCameraAvailability() // Check availability if access granted
-                }
-            }
+        if let session, session.isRunning,
+           (session.inputs.first as? AVCaptureDeviceInput)?.device.uniqueID == selected.uniqueID { return }
+        tearDown()
+        let capture = AVCaptureSession()
+        guard let input = try? AVCaptureDeviceInput(device: selected), capture.canAddInput(input) else {
+            requested = false
+            return
         }
-    }
-    
-    /// Checks if any camera devices are available and sets up capture session if needed
-    func checkCameraAvailability() {
-        let availableDevices = AVCaptureDevice.DiscoverySession(
-            deviceTypes: [.external, .builtInWideAngleCamera],
-            mediaType: .video,
-            position: .unspecified
-        ).devices
-        
-        let hasAvailableDevices = !availableDevices.isEmpty
-        
+        capture.addInput(input)
+        session = capture
         DispatchQueue.main.async {
-            self.cameraAvailable = hasAvailableDevices
-        }
-    }
-    
-    /// Sets up the capture session with a completion handler
-    private func setupCaptureSession(completion: @escaping (Bool) -> Void) {
-        sessionQueue.async { [weak self] in
-            guard let self = self else { 
-                completion(false)
-                return 
+            let layer = AVCaptureVideoPreviewLayer(session: capture)
+            layer.videoGravity = .resizeAspectFill
+            if let connection = layer.connection, connection.isVideoMirroringSupported {
+                connection.automaticallyAdjustsVideoMirroring = false
+                connection.isVideoMirrored = false
             }
-            
-            // Clean up any existing session before creating a new one
-            self.cleanupExistingSession()
-            
-            let session = AVCaptureSession()
-            
-            do {
-                // Get available devices and prefer external camera if available
-                let discoverySession = AVCaptureDevice.DiscoverySession(
-                    deviceTypes: [.external, .builtInWideAngleCamera],
-                    mediaType: .video,
-                    position: .unspecified
-                )
-                
-                guard let videoDevice = discoverySession.devices.first else {
-                    NSLog("No video devices available")
-                    DispatchQueue.main.async {
-                        self.isSessionRunning = false
-                        self.cameraAvailable = false
-                    }
-                    completion(false)
-                    return
-                }
-                
-                NSLog("Using camera: \(videoDevice.localizedName)")
-                
-                // Lock device for configuration
-                try videoDevice.lockForConfiguration()
-                defer { videoDevice.unlockForConfiguration() }
-                
-                let videoInput = try AVCaptureDeviceInput(device: videoDevice)
-                guard session.canAddInput(videoInput) else {
-                    throw NSError(domain: "NotBoringNotch.WebcamManager", code: -1, userInfo: [NSLocalizedDescriptionKey: "Cannot add video input"])
-                }
-                
-                session.beginConfiguration()
-                session.sessionPreset = .high
-                session.addInput(videoInput)
-                
-                let videoOutput = AVCaptureVideoDataOutput()
-                videoOutput.setSampleBufferDelegate(nil, queue: nil)
-                if session.canAddOutput(videoOutput) {
-                    session.addOutput(videoOutput)
-                }
-                session.commitConfiguration()
-                
-                self.captureSession = session
-                
-                // Create and set up preview layer on main thread
+            self.sessionQueue.async {
+                guard self.requested, self.session === capture else { return }
+                capture.startRunning()
+                let started = capture.isRunning
                 DispatchQueue.main.async {
-                    self.cameraAvailable = true
-                    let previewLayer = AVCaptureVideoPreviewLayer(session: session)
-                    previewLayer.videoGravity = .resizeAspectFill
-                    self.previewLayer = previewLayer
-                    
-                    // Setup is complete, let the caller know
-                    completion(true)
+                    self.isSessionRunning = started
+                    self.previewLayer = started ? layer : nil
                 }
-                
-                NSLog("Capture session setup completed successfully")
-            } catch {
-                NSLog("Failed to setup capture session: \(error.localizedDescription)")
-                DispatchQueue.main.async {
-                    self.isSessionRunning = false
-                    self.cameraAvailable = false
-                    self.previewLayer = nil
+                if !started {
+                    self.requested = false
+                    self.tearDown()
                 }
-                completion(false)
-            }
-        }
-    }
-    
-    /// Cleans up an existing capture session, removing all inputs and outputs
-    private func cleanupExistingSession() {
-        if let existingSession = self.captureSession {
-            // First stop the session if running
-            if existingSession.isRunning {
-                existingSession.stopRunning()
-            }
-            
-            // Then perform configuration cleanup
-            existingSession.beginConfiguration()
-            
-            // Remove all inputs and outputs
-            for input in existingSession.inputs {
-                existingSession.removeInput(input)
-            }
-            for output in existingSession.outputs {
-                existingSession.removeOutput(output)
-            }
-            
-            existingSession.commitConfiguration()
-            self.captureSession = nil
-            
-            // Clear preview layer on main thread
-            DispatchQueue.main.async {
-                self.previewLayer = nil
             }
         }
     }
 
-    @objc private func deviceWasDisconnected(notification: Notification) {
-        NSLog("Camera device was disconnected")
-        sessionQueue.async { [weak self] in
-            guard let self = self else { return }
-            self.stopSession()
-            DispatchQueue.main.async {
-                self.cameraAvailable = false
-            }
-        }
-    }
-
-    @objc private func deviceWasConnected(notification: Notification) {
-        NSLog("Camera device was connected")
-        sessionQueue.async { [weak self] in
-            guard let self = self else { return }
-            self.checkCameraAvailability()
-        }
-    }
-
-    private func updateSessionState() {
-        let isRunning = self.captureSession?.isRunning ?? false
+    private func tearDown() {
+        guard let session else { return }
+        self.session = nil
+        if session.isRunning { session.stopRunning() }
         DispatchQueue.main.async {
-            self.isSessionRunning = isRunning
-        }
-    }
-    
-    func startSession() {
-        sessionQueue.async { [weak self] in
-            guard let self = self else { return }
-            
-            // If no session exists, create new session
-            if self.captureSession == nil {
-                self.setupCaptureSession { success in
-                    if success {
-                        // Only start the session if setup was successful
-                        self.startRunningCaptureSession()
-                    }
-                }
-            } else {
-                // Session already exists, just start it
-                self.startRunningCaptureSession()
-            }
-        }
-    }
-    
-    private func startRunningCaptureSession() {
-        sessionQueue.async { [weak self] in
-            guard let self = self, let session = self.captureSession, !session.isRunning else {
-                return
-            }
-            
-            session.startRunning()
-            
-            // Update state on main thread
-            self.updateSessionState()
-            
-            NSLog("Capture session started successfully")
-        }
-    }
-    
-    func stopSession() {
-        sessionQueue.async { [weak self] in
-            guard let self = self else { return }
-            
-            // Update state to indicate we're stopping
-            DispatchQueue.main.async {
-                self.isSessionRunning = false
-            }
-            
-            self.cleanupExistingSession()
-            
-            NSLog("Capture session stopped and cleaned up")
+            self.previewLayer = nil
+            self.isSessionRunning = false
         }
     }
 }
