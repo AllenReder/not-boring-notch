@@ -3,6 +3,7 @@ import SwiftUI
 
 struct HermesChatView: View {
     let onClose: () -> Void
+    @Environment(HermesImagePreview.self) private var preview
     private let store = HermesChatStore.shared
 
     var body: some View {
@@ -39,6 +40,8 @@ struct HermesChatView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .padding(.top, 4)
         .environment(\.colorScheme, .dark)
+        .onChange(of: store.thread.map(ObjectIdentifier.init)) { preview.dismiss() }
+        .onDisappear { preview.dismiss() }
         .onChange(of: store.selectedID, initial: true) { store.refreshChat() }
         .onChange(of: store.gatewayID) { store.refreshChat() }
         .onChange(of: store.model.link) { store.refreshChat() }

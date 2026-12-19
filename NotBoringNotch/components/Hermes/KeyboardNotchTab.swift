@@ -52,7 +52,7 @@ struct KeyboardNotchTab: ViewModifier {
         if tab == .chat { coordinator.chatFocusChanged(on: vm, focused: false) }
         guard vm.notchState == .open, coordinator.currentView == tab, !vm.isMouseHovering(),
               NSApp.modalWindow == nil, window?.attachedSheet == nil,
-              tab != .chat || (!vm.attachmentPicker.isActive && !HermesVoiceRecorder.requestingPermission) else { return }
+              tab != .chat || (!vm.presentingChatPanel && !HermesVoiceRecorder.requestingPermission) else { return }
         vm.close()
     }
 }

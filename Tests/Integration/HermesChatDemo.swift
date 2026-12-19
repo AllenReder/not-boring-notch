@@ -16,6 +16,7 @@ struct HermesChatDemo {
     static func main() async throws {
         precondition(ProcessInfo.processInfo.environment["NOTCH_HERMES_DEMO"] == "1")
         checkTransition()
+        checkMarkdownCopy()
         let app = NSApplication.shared
         app.setActivationPolicy(.prohibited)
         let store = HermesChatStore.shared
@@ -70,8 +71,10 @@ struct HermesChatDemo {
                               backing: .buffered, defer: false)
         var closed = false
         let picker = HermesAttachmentPicker()
+        let preview = HermesImagePreview()
         let host = NSHostingView(rootView: HermesChatView(onClose: { closed = true })
             .environment(picker)
+            .environment(preview)
             .frame(width: size.width, height: size.height)
             .foregroundStyle(.white).background(.black))
         window.contentView = host
@@ -243,6 +246,30 @@ struct HermesChatDemo {
         precondition(failed && !picker.isActive && draft.attachments.isEmpty && draft.problem != nil)
         draft.problem = nil
         print("Passed: attachment picker cancellation, stale callbacks, preview and read failure")
+    }
+
+    @MainActor
+    private static func checkMarkdownCopy() {
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        let source = """
+        ## 标题
+
+        | 时间 | 动作 |
+        | --- | --- |
+        | 20:00 | **预览** |
+
+        ![图](https://example.invalid/sample.png)
+
+        ```swift
+        print("Hermes")
+        ```
+
+        """
+        precondition(HermesMessageClipboard.copyMarkdown(source, to: board))
+        precondition(board.string(forType: .string) == source)
+        precondition(!HermesMessageClipboard.copyMarkdown("", to: board))
+        precondition(board.string(forType: .string) == source)
     }
 
     private static func checkTransition() {

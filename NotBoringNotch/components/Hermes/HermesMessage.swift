@@ -127,6 +127,63 @@ struct HermesBubble<Content: View>: View {
     }
 }
 
+@MainActor
+enum HermesMessageClipboard {
+    /// Keep the original markup, including inline media and fenced code.
+    @discardableResult
+    static func copyMarkdown(_ source: String, to board: NSPasteboard = .general) -> Bool {
+        guard !source.isEmpty else { return false }
+        board.clearContents()
+        return board.setString(source, forType: .string)
+    }
+}
+
+private struct CopyMarkdownButton: View {
+    let source: String
+    @State private var hovering = false
+    @State private var receipt: Receipt?
+
+    private struct Receipt {
+        let id = UUID()
+        let copied: Bool
+    }
+
+    var body: some View {
+        let label: Text = if let receipt {
+            receipt.copied ? Text("Copied") : Text("Copy failed")
+        } else {
+            Text("Copy Markdown")
+        }
+        Button {
+            receipt = Receipt(copied: HermesMessageClipboard.copyMarkdown(source))
+        } label: {
+            Group {
+                if let receipt {
+                    Image(systemName: receipt.copied ? "checkmark" : "exclamationmark.triangle")
+                        .foregroundStyle(receipt.copied ? Color.mint : .orange)
+                } else {
+                    Image(systemName: "doc.on.doc")
+                        .foregroundStyle(.white.opacity(hovering ? 0.95 : 0.56))
+                }
+            }
+            .font(.system(size: 11, weight: .medium))
+            .frame(width: 24, height: 21)
+            .background(.white.opacity(hovering ? 0.1 : 0), in: RoundedRectangle(cornerRadius: 6))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .help(label)
+        .accessibilityLabel(label)
+        .onChange(of: source) { receipt = nil }
+        .task(id: receipt?.id) {
+            guard receipt != nil else { return }
+            do { try await Task.sleep(for: .seconds(1.5)) } catch { return }
+            receipt = nil
+        }
+    }
+}
+
 struct HermesMessage: View {
     let item: TranscriptItem
     let previous: TranscriptItem?
@@ -161,13 +218,29 @@ struct HermesMessage: View {
                     .padding(.top, previous == nil ? 0 : 12)
             }
             row
-            if !item.reactions.isEmpty {
-                Text(item.reactions.map(\.emoji).joined(separator: " "))
-                    .font(.system(size: 13)).padding(.horizontal, 7).padding(.vertical, 3)
-                    .background(.regularMaterial, in: Capsule())
-                    .frame(maxWidth: .infinity, alignment: isMine ? .trailing : .leading)
-                    .padding(.leading, HermesAppearance.shared.avatarSize + 18).padding(.trailing, 10).padding(.top, -4)
+            if isMine, !item.reactions.isEmpty {
+                reactions
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+                    .padding(.trailing, 10).padding(.top, -4)
             }
+        }
+    }
+
+    private var reactions: some View {
+        Text(item.reactions.map(\.emoji).joined(separator: " "))
+            .font(.system(size: 13)).padding(.horizontal, 7).padding(.vertical, 3)
+            .background(.regularMaterial, in: Capsule())
+    }
+
+    @ViewBuilder
+    private func replyFooter(_ text: String) -> some View {
+        if !text.isEmpty || !item.reactions.isEmpty {
+            HStack(spacing: 4) {
+                if !text.isEmpty { CopyMarkdownButton(source: text) }
+                if !item.reactions.isEmpty { reactions }
+            }
+            .padding(.leading, HermesAppearance.shared.avatarSize + 16)
+            .padding(.top, 2)
         }
     }
 
@@ -207,6 +280,7 @@ struct HermesMessage: View {
                     .font(.system(size: HermesAppearance.shared.textSize - 1, design: .monospaced))
                     .textSelection(.enabled)
             }
+            replyFooter(text)
         case .background(let title, let text), .result(let title, let text),
              .routine(let title, let text):
             message(text, title: title)
@@ -221,8 +295,10 @@ struct HermesMessage: View {
         case .botAnswer(let answers):
             ForEach(Array(answers.enumerated()), id: \.offset) { _, answer in
                 switch answer.outcome {
-                case .answered(let text), .failed(let text), .pending(let text):
+                case .answered(let text):
                     message(text, title: answer.from, source: .profile(answer.from))
+                case .failed(let text), .pending(let text):
+                    message(text, title: answer.from, source: .profile(answer.from), copyable: false)
                 case .lost, .silent: EmptyView()
                 @unknown default: EmptyView()
                 }
@@ -238,17 +314,18 @@ struct HermesMessage: View {
             .frame(maxWidth: .infinity).padding(.top, 10)
     }
 
-    private func message(_ text: String, title: String? = nil, source: HermesChatStore.Sender? = nil) -> some View {
-        let author: HermesKit.Contact?
-        if let source {
-            author = HermesChatStore.shared.sender(source, in: chat)
+    @ViewBuilder
+    private func message(_ text: String, title: String? = nil, source: HermesChatStore.Sender? = nil,
+                         copyable: Bool = true) -> some View {
+        let author: HermesKit.Contact? = if let source {
+            HermesChatStore.shared.sender(source, in: chat)
         } else {
-            author = bot
+            bot
         }
         let heading = source == nil ? title : author?.name ?? title
         let joined = joins(previous, item)
-        return HermesBubble(bot: author, outgoing: isMine, joined: joined, joinsNext: joins(item, next),
-                            itemID: item.id, date: item.date) {
+        HermesBubble(bot: author, outgoing: isMine, joined: joined, joinsNext: joins(item, next),
+                     itemID: item.id, date: item.date) {
             VStack(alignment: .leading, spacing: 5) {
                 if !joined, let heading, !heading.isEmpty {
                     let accent = author.map { HermesAvatar.tint(for: $0) } ?? Color.secondary
@@ -261,10 +338,7 @@ struct HermesMessage: View {
                 }
             }
             .contextMenu {
-                Button("Copy Markdown") {
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(text, forType: .string)
-                }
+                Button("Copy Markdown") { HermesMessageClipboard.copyMarkdown(text) }
                 Button("Copy to draft") {
                     let store = HermesChatStore.shared
                     if store.thread === chat {
@@ -273,5 +347,6 @@ struct HermesMessage: View {
                 }
             }
         }
+        if !isMine && copyable { replyFooter(text) }
     }
 }

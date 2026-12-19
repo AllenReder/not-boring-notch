@@ -294,10 +294,7 @@ struct HermesComposer: View {
                 ForEach(files.attachments) { item in
                     HStack(spacing: 4) {
                         if let thumbnail = files.thumbnails[item.id] {
-                            Image(nsImage: thumbnail)
-                                .resizable().scaledToFill().frame(width: 46, height: 40)
-                                .clipShape(RoundedRectangle(cornerRadius: 9))
-                                .help(item.name)
+                            HermesDraftImage(attachment: item, thumbnail: thumbnail)
                         } else if VoiceNote.isVoiceNote(item.name) {
                             icon(player == nil ? "play.fill" : "stop.fill",
                                  player == nil ? "Play recording" : "Stop playback") { preview(item) }
@@ -380,6 +377,49 @@ struct HermesComposer: View {
             }
         }
         return false
+    }
+}
+
+/// A draft uses the same bytes that will be sent, even when the original
+/// file was pasted or converted to another format during import.
+private struct HermesDraftImage: View {
+    let attachment: Attachment
+    let thumbnail: NSImage
+    @Environment(HermesImagePreview.self) private var preview
+    @State private var commands = HermesImageCommands()
+
+    private var asset: HermesImageAsset? {
+        HermesImageAsset(data: attachment.data, path: attachment.name)
+    }
+
+    var body: some View {
+        Image(nsImage: thumbnail)
+            .resizable().scaledToFill().frame(width: 46, height: 40)
+            .clipShape(RoundedRectangle(cornerRadius: 9))
+            .contentShape(Rectangle())
+            .onTapGesture(count: 2) { open() }
+            .accessibilityLabel(Text(verbatim: attachment.name))
+            .accessibilityAction { open() }
+            .help(Text(verbatim: attachment.name))
+            .contextMenu {
+                if let asset {
+                    HermesImageMenu(asset: asset, commands: commands, preview: preview)
+                }
+            }
+            .overlay {
+                if let result = commands.receipt {
+                    Image(systemName: result.failed ? "exclamationmark.triangle" : "checkmark")
+                        .foregroundStyle(.white)
+                        .padding(5)
+                        .background(.black.opacity(0.68), in: Circle())
+                        .help(result.label)
+                }
+            }
+    }
+
+    private func open() {
+        guard let asset else { return commands.report(.previewFailed) }
+        commands.open(asset, in: preview)
     }
 }
 

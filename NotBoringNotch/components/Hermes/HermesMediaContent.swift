@@ -164,7 +164,15 @@ private struct HermesMediaImage: View {
     let path: String
     let profile: String
     let sent: Data?
-    @State private var image: CGImage?
+    private struct Loaded {
+        let thumbnail: CGImage
+        let original: HermesImageAsset
+    }
+
+    @Environment(HermesImagePreview.self) private var preview
+    @State private var commands = HermesImageCommands()
+    @State private var hovering = false
+    @State private var image: Loaded?
     @State private var expanded = false
     @State private var failed = false
     @State private var attempt = 0
@@ -172,21 +180,7 @@ private struct HermesMediaImage: View {
     var body: some View {
         Group {
             if let image {
-                let size = CGSize(width: image.width, height: image.height)
-                let scale = min((expanded ? 450 : 272) / size.width, (expanded ? 350 : 180) / size.height, 1)
-                Button {
-                    withAnimation(.snappy) { expanded.toggle() }
-                } label: {
-                    Image(decorative: image, scale: 1)
-                        .resizable()
-                        .aspectRatio(size, contentMode: .fit)
-                        .frame(maxWidth: size.width * scale, maxHeight: size.height * scale)
-                        .clipShape(RoundedRectangle(cornerRadius: 12))
-                        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(.white.opacity(0.12)))
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(expanded ? Text("Collapse image") : Text("Expand image"))
-                .help(expanded ? Text("Collapse image") : Text("Expand image"))
+                photo(image)
             } else if failed {
                 Button { attempt += 1 } label: {
                     Label("Image unavailable", systemImage: "arrow.clockwise")
@@ -218,12 +212,62 @@ private struct HermesMediaImage: View {
                     data = try await media.file(at: path, profile: profile)
                 }
                 try Task.checkCancellation()
-                guard let decoded = await HermesMediaLoader.thumbnail(data) else { throw GatewayError.invalidResponse }
+                guard let decoded = await HermesMediaLoader.thumbnail(data),
+                      let original = HermesImageAsset(data: data, path: path) else { throw GatewayError.invalidResponse }
                 try Task.checkCancellation()
-                image = decoded
+                image = Loaded(thumbnail: decoded, original: original)
             } catch {
                 if !Task.isCancelled { failed = true }
             }
         }
+    }
+
+    private func photo(_ loaded: Loaded) -> some View {
+        let image = loaded.thumbnail
+        let asset = loaded.original
+        let size = CGSize(width: image.width, height: image.height)
+        let scale = min((expanded ? 450 : 272) / size.width, (expanded ? 350 : 180) / size.height, 1)
+        let visible = hovering || commands.receipt != nil || commands.saving
+        let shape = RoundedRectangle(cornerRadius: 12)
+        return Image(decorative: image, scale: 1)
+            .resizable()
+            .aspectRatio(size, contentMode: .fit)
+            .frame(maxWidth: size.width * scale, maxHeight: size.height * scale)
+            .clipShape(shape)
+            .overlay(shape.strokeBorder(.white.opacity(0.12)))
+            .contentShape(shape)
+            // Resolve a double click before changing the hit target's size.
+            .gesture(TapGesture(count: 2).exclusively(before: TapGesture()).onEnded { tap in
+                switch tap {
+                case .first: commands.open(asset, in: preview)
+                case .second: toggle()
+                }
+            })
+            .accessibilityElement()
+            .accessibilityLabel(Text(verbatim: asset.filename))
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction { commands.open(asset, in: preview) }
+            .accessibilityAction(named: Text("Copy image")) { commands.copy(asset) }
+            .accessibilityAction(named: Text("Download image")) { commands.download(asset) }
+            .help("Click to resize, double-click to preview")
+            .contextMenu {
+                HermesImageMenu(asset: asset, commands: commands, preview: preview)
+            }
+            .overlay(alignment: .topTrailing) {
+                HermesImageActions(asset: asset, commands: commands)
+                    .font(.system(size: 13, weight: .medium))
+                    .padding(.horizontal, 3)
+                    .background(.black.opacity(0.68), in: Capsule())
+                    .padding(6)
+                    .opacity(visible ? 1 : 0)
+                    .allowsHitTesting(visible)
+                    .accessibilityHidden(!visible)
+                    .animation(.easeOut(duration: 0.12), value: visible)
+            }
+            .onHover { hovering = $0 }
+    }
+
+    private func toggle() {
+        withAnimation(.snappy) { expanded.toggle() }
     }
 }

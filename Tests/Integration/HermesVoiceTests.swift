@@ -29,6 +29,8 @@ struct HermesVoiceTests {
         let pixel = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 1, pixelsHigh: 1, bitsPerSample: 8,
             samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 4, bitsPerPixel: 32)!
         pixel.bitmapData!.initialize(repeating: 255, count: 4)
+        try await imageActions(pixel)
+        try await imagePreview(in: chat)
         await files.appendImage(data: pixel.representation(using: .png, properties: [:])!, name: "Sample")
         precondition(files.attachments.count == 1 && files.thumbnails.count == 1 && files.problem == nil)
         let silence = try syntheticNote()
@@ -61,6 +63,85 @@ struct HermesVoiceTests {
         precondition(message.attachments.count == 2 && message.attachments[0].kind == .image)
         precondition(VoiceNote.isVoiceNote(message.attachments[1].name))
         print("Passed: image conversion, preview, voice message, simulated transcription, draft and Bot isolation")
+    }
+
+    @MainActor
+    private static func imageActions(_ pixel: NSBitmapImageRep) async throws {
+        let directory = URL.temporaryDirectory.appending(component: UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+
+        precondition(HermesImageAsset(data: Data("not an image".utf8), path: "file.png") == nil)
+        let png = pixel.representation(using: .png, properties: [:])!
+        let asset = HermesImageAsset(data: png, path: "https://example.invalid/folder/map%201.jpg?key=private")!
+        precondition(asset.filename == "map 1.png" && asset.copy(to: board))
+        precondition(board.data(forType: .png) == png && NSImage(pasteboard: board) != nil)
+        precondition(board.string(forType: .string) == nil)
+        let jpeg = pixel.representation(using: .jpeg, properties: [:])!
+        let photo = HermesImageAsset(data: jpeg, path: "/home/bot/海边.jpg")!
+        precondition(photo.filename == "海边.jpg" && photo.copy(to: board))
+        precondition(board.data(forType: .init("public.jpeg")) == jpeg && NSImage(pasteboard: board) != nil)
+
+        let original = directory.appending(component: asset.filename)
+        try jpeg.write(to: original)
+        async let first = asset.download(to: directory)
+        async let second = asset.download(to: directory)
+        let downloads = try await [first, second]
+        precondition(Set(downloads.map(\.lastPathComponent)) == ["map 1 2.png", "map 1 3.png"])
+        precondition((try? Data(contentsOf: original)) == jpeg)
+        for file in downloads { precondition((try? Data(contentsOf: file)) == png) }
+        let unsafe = "https://example.invalid/..%2F..%2Fhidden%3A%5C" + String(repeating: "图", count: 100) + ".app"
+        let safe = HermesImageAsset(data: png, path: unsafe)!
+        precondition(safe.filename.utf8.count < 255 && safe.filename.hasSuffix(".png"))
+        precondition(!safe.filename.hasPrefix(".") && safe.filename.rangeOfCharacter(from: CharacterSet(charactersIn: "/\\:")) == nil)
+        print("Passed: original image clipboard, format-aware names and collision-safe downloads")
+    }
+
+    /// Use the same thumbnail, gesture recognizers and preview as the live chat.
+    /// No network, visible windows or system-wide mouse events.
+    @MainActor
+    private static func imagePreview(in chat: ChatThread) async throws {
+        let path = DemoPictures.desktopPath
+        let body = "MEDIA:" + path
+        let message = TranscriptItem(id: 1001, content: .assistant(body))
+        let preview = HermesImagePreview { panel in
+            panel.alphaValue = 0
+            panel.ignoresMouseEvents = true
+            panel.orderFrontRegardless()
+        }
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 300, height: 200),
+                              styleMask: .borderless, backing: .buffered, defer: false)
+        window.alphaValue = 0
+        window.contentView = NSHostingView(rootView: HermesMediaContent(text: body, item: message, chat: chat) {
+            Text(verbatim: $0)
+        }.frame(width: 300, height: 200).environment(preview))
+        window.orderFrontRegardless()
+        defer { preview.dismiss(); window.orderOut(nil) }
+        func click(_ count: Int) {
+            for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                window.sendEvent(NSEvent.mouseEvent(with: type, location: NSPoint(x: 150, y: 100),
+                    modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                    windowNumber: window.windowNumber, context: nil, eventNumber: count,
+                    clickCount: count, pressure: 1)!)
+            }
+        }
+        for _ in 0..<10 {
+            try await Task.sleep(for: .milliseconds(150))
+            window.contentView?.layoutSubtreeIfNeeded()
+            click(1)
+            try await Task.sleep(for: .milliseconds(40))
+            precondition(!preview.isActive, "Single click must stay inline")
+            click(2)
+            try await Task.sleep(for: .milliseconds(70))
+            if preview.isActive { break }
+        }
+        guard let panel = preview.panel else { fatalError("Double click must open the image") }
+        precondition(panel.title == "search-desktop.png")
+        panel.cancelOperation(nil)
+        precondition(!preview.isActive)
+        print("Passed: inline click, double-click image preview and Escape")
     }
 
     /// Click a real SwiftUI voice button, unmount the bubble, then rebuild it. The

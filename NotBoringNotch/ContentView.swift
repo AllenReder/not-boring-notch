@@ -188,11 +188,11 @@ struct ContentView: View {
                     .padding([.horizontal, .bottom], contentInset)
                     // Clip the mounted chat from below. The transcript keeps its
                     // scroll position and the text editor keeps the draft and selection.
-                    .frame(height: vm.pickingAttachment ? vm.chatSize.height - vm.bottomClearance : nil,
+                    .frame(height: vm.presentingChatPanel ? vm.chatSize.height - vm.bottomClearance : nil,
                            alignment: .top)
-                    .frame(height: vm.pickingAttachment ? vm.notchSize.height - vm.bottomClearance : nil,
+                    .frame(height: vm.presentingChatPanel ? vm.notchSize.height - vm.bottomClearance : nil,
                            alignment: .top)
-                    .allowsHitTesting(!vm.pickingAttachment)
+                    .allowsHitTesting(!vm.presentingChatPanel)
                     .background {
                         let ambientColor = (musicManager.isPlaying && Defaults[.playerColorTinting]) ? musicManager.avgColor.map { Color(nsColor: $0) } : nil
                         LiquidGlassNotchBackground(
@@ -512,8 +512,9 @@ struct ContentView: View {
                             if !coordinator.screenLocked {
                                 HermesChatView(onClose: vm.close)
                                     .environment(vm.attachmentPicker)
-                                    .opacity(vm.pickingAttachment ? 0 : 1)
-                                    .accessibilityHidden(vm.pickingAttachment)
+                                    .environment(vm.imagePreview)
+                                    .opacity(vm.presentingChatPanel ? 0 : 1)
+                                    .accessibilityHidden(vm.presentingChatPanel)
                                     .modifier(KeyboardNotchTab(tab: .chat))
                                     .onDisappear { coordinator.hideChat(on: vm) }
                             }

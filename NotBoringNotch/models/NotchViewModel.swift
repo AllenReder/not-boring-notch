@@ -40,8 +40,9 @@ class NotchViewModel: NSObject, ObservableObject {
     @Published var closedNotchGap: CGFloat = getClosedNotchGap()
 
     let attachmentPicker = HermesAttachmentPicker()
-    var pickingAttachment: Bool {
-        notchState == .open && coordinator.currentView == .chat && attachmentPicker.isActive
+    let imagePreview = HermesImagePreview()
+    var presentingChatPanel: Bool {
+        notchState == .open && coordinator.currentView == .chat && (attachmentPicker.isActive || imagePreview.isActive)
     }
 
     var chatSize: CGSize {
@@ -55,7 +56,7 @@ class NotchViewModel: NSObject, ObservableObject {
     var notchSize: CGSize {
         guard notchState == .open else { return closedNotchSize }
         if coordinator.currentView == .chat {
-            guard pickingAttachment else { return chatSize }
+            guard presentingChatPanel else { return chatSize }
             return HermesChatLayout.pickerSize(expanded: chatSize, header: notchHeaderHeight,
                                                bottomClearance: bottomClearance)
         }
