@@ -142,6 +142,8 @@ struct HermesChatDemo {
         if let path = ProcessInfo.processInfo.environment["NOTCH_DEMO_SCREENSHOT"] {
             // Keep the render independent of real contacts and files, including the audio.
             let history = chat.state
+            let questions = chat.sideQuestions
+            chat.sideQuestions = []
             let draft = store.model.drafts["atlas"]
             store.model.drafts["atlas"] = ""
             let now = Date().timeIntervalSince1970
@@ -157,6 +159,7 @@ struct HermesChatDemo {
             host.cacheDisplay(in: host.bounds, to: rep)
             try rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path))
             chat.state = history
+            chat.sideQuestions = questions
             store.model.drafts["atlas"] = draft
             try await wait(host) { editor.string == draft }
         }
@@ -197,7 +200,65 @@ struct HermesChatDemo {
         }
         store.setVisible(true)
         precondition(store.thread === chat && !chat.state.isRunning && chat.state.items.count >= count + 2)
+        try await checkLiveReplies(in: window, host: host, chat: chat)
         print("Passed: \(count) history rows, Command-1/2/3/9 switching, pending approval, reopening, drafts, IME, newline, sending and background reply")
+    }
+
+    /// Measure the rendered transcript. The model receives every delta even when a
+    /// stale bubble on screen is stuck displaying only the first word.
+    @MainActor
+    private static func checkLiveReplies(in window: NSWindow, host: NSView, chat: ChatThread) async throws {
+        chat.state = ThreadState(history: [], running: false)
+        chat.sideQuestions = []
+        window.contentView = host
+        window.orderFrontRegardless()
+        defer {
+            window.orderOut(nil)
+            window.contentView = nil
+        }
+        func event(_ type: String, _ payload: JSONValue = [:]) {
+            chat.apply(GatewayEvent(type: type, sessionID: "fixture", seq: nil, payload: payload))
+        }
+        // Only the transcript and /btw panel span the full width of the chat.
+        func panels(_ view: NSView) -> [NSScrollView] {
+            if let scroll = view as? NSScrollView, scroll.bounds.width >= host.bounds.width - 1 { return [scroll] }
+            return view.subviews.flatMap { panels($0) }
+        }
+        event("message.start")
+        event("message.delta", ["text": "First"])
+        try await wait(host) { panels(host).first?.documentView?.bounds.height ?? 0 > 30 }
+        guard let transcript = panels(host).first else { fatalError("Missing transcript") }
+        var text = "First"
+        for word in ["Second", "Third"] {
+            let previous = transcript.documentView!.bounds.height
+            let delta = String(repeating: "\n" + word, count: 32)
+            text += delta
+            event("message.delta", ["text": .string(delta)])
+            try await wait(host) {
+                let height = transcript.documentView!.bounds.height
+                return height > previous + 200 && transcript.documentVisibleRect.maxY >= height - 12
+            }
+            let height = transcript.documentView!.bounds.height
+            precondition(chat.state.isRunning && height > previous + 200, "Show each delta before completion")
+            precondition(transcript.documentVisibleRect.maxY >= height - 12, "Follow a growing reply")
+        }
+        event("message.complete", ["text": .string(text), "status": "complete"])
+        let history = chat.state.items
+        chat.sideQuestions = [SideQuestion(id: "local-test", question: "Status?", answer: .waiting)]
+        try await wait(host) { panels(host).count == 2 }
+        precondition(panels(host).count == 2, "Show the pending /btw question")
+        let answer = String(repeating: "A long response.\n", count: 20)
+        event("btw.complete", ["task_id": "test", "question": "Status?", "text": .string(answer)])
+        try await wait(host) {
+            panels(host).contains { $0 !== transcript && ($0.documentView?.bounds.height ?? 0) > $0.bounds.height }
+        }
+        guard let side = panels(host).first(where: { $0 !== transcript }) else { fatalError("Missing answer") }
+        precondition(side.documentView!.bounds.height > side.bounds.height, "Long side answers scroll independently")
+        precondition(chat.state.items == history)
+        chat.dismiss(chat.sideQuestions[0])
+        try await wait(host) { panels(host).count == 1 }
+        precondition(panels(host).count == 1)
+        print("Passed: visible streaming deltas, following the latest word and dismissing /btw answers")
     }
 
     @MainActor

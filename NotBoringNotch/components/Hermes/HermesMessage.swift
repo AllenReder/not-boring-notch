@@ -162,7 +162,7 @@ struct HermesMessage: View {
                         .foregroundStyle(author.map { HermesAvatar.tint(for: $0) } ?? Color.secondary)
                 }
                 HermesMediaContent(text: text, item: item, chat: chat) { words in
-                    (isMine ? Text(verbatim: words) : reply(words)).textSelection(.enabled)
+                    (isMine ? Text(verbatim: words) : Self.inlineMarkdown(words)).textSelection(.enabled)
                 }
             }
             .contextMenu {
@@ -176,7 +176,7 @@ struct HermesMessage: View {
         }
     }
 
-    private func reply(_ text: String) -> Text {
+    static func inlineMarkdown(_ text: String) -> Text {
         if text.utf8.count < 32_768, !text.contains("```"),
            let styled = try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)) {
             return Text(styled)
