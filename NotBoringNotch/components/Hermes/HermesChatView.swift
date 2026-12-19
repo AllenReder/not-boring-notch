@@ -2,6 +2,7 @@ import HermesKit
 import SwiftUI
 
 struct HermesChatView: View {
+    let outerRadius: CGFloat
     let onClose: () -> Void
     private let store = HermesChatStore.shared
 
@@ -34,8 +35,7 @@ struct HermesChatView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .padding(.horizontal, 3)
-        .padding(.vertical, 4)
+        .padding(.top, 4)
         .environment(\.colorScheme, .dark)
         .onChange(of: store.selectedID, initial: true) { store.refreshChat() }
         .onChange(of: store.gatewayID) { store.refreshChat() }
@@ -60,7 +60,8 @@ struct HermesChatView: View {
             Text(reason).lineLimit(2).help(reason).foregroundStyle(.orange)
         }
         HermesPendingView(chat: chat)
-        HermesComposer(chat: chat, name: bot.name, onClose: onClose)
+        HermesComposer(chat: chat, name: bot.name, onClose: onClose,
+                       cornerRadius: HermesChatLayout.composerRadius(outerRadius: outerRadius))
             .onChange(of: chat.prefill, initial: true) {
                 guard let text = chat.prefill, store.thread === chat else { return }
                 store.appendDraft(text, to: chat.contactID)

@@ -75,6 +75,18 @@ struct ContentView: View {
             : cornerRadiusInsets.closed.bottom
     }
 
+    // The notch's straight side walls begin where the top curves end.
+    private var wallInset: CGFloat {
+        guard vm.notchState == .open else { return cornerRadiusInsets.closed.bottom }
+        if coordinator.currentView == .chat { return topCornerRadius }
+        return Defaults[.cornerRadiusScaling] ? cornerRadiusInsets.opened.top : cornerRadiusInsets.opened.bottom
+    }
+
+    private var contentInset: CGFloat {
+        guard vm.notchState == .open else { return 0 }
+        return coordinator.currentView == .chat ? HermesChatLayout.edgeInset : openNotchBottomPadding
+    }
+
     private var currentNotchShape: NotchShape {
         NotchShape(
             topCornerRadius: topCornerRadius,
@@ -172,14 +184,8 @@ struct ContentView: View {
             VStack(spacing: 0) {
                 let mainLayout = NotchLayout()
                     .frame(alignment: .top)
-                    .padding(
-                        .horizontal,
-                        vm.notchState == .open
-                        ? Defaults[.cornerRadiusScaling]
-                        ? (cornerRadiusInsets.opened.top) : (cornerRadiusInsets.opened.bottom)
-                        : cornerRadiusInsets.closed.bottom
-                    )
-                    .padding([.horizontal, .bottom], vm.notchState == .open ? openNotchBottomPadding : 0)
+                    .padding(.horizontal, wallInset)
+                    .padding([.horizontal, .bottom], contentInset)
                     .background {
                         let ambientColor = (musicManager.isPlaying && Defaults[.playerColorTinting]) ? musicManager.avgColor.map { Color(nsColor: $0) } : nil
                         LiquidGlassNotchBackground(
@@ -493,7 +499,7 @@ struct ContentView: View {
                             LauncherView()
                         case .chat:
                             if !coordinator.screenLocked {
-                                HermesChatView(onClose: vm.close)
+                                HermesChatView(outerRadius: bottomCornerRadius, onClose: vm.close)
                                     .modifier(KeyboardNotchTab(tab: .chat))
                                     .onAppear { coordinator.showChat(on: vm) }
                                     .onDisappear { coordinator.hideChat(on: vm) }

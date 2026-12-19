@@ -42,11 +42,14 @@ struct HermesChatDemo {
         store.select("atlas", prefill: "继续")
         precondition(store.thread === chat && store.model.drafts["atlas"] == "草稿\n继续")
         precondition(store.model.drafts["forge"].isEmpty)
-        let size = NSSize(width: HermesChatLayout.maximum.width - 62, height: HermesChatLayout.maximum.height - 54)
+        // Simulate the open notch's 19 pt top corners and 42 pt header with stack spacing.
+        let inset = HermesChatLayout.edgeInset
+        let size = NSSize(width: HermesChatLayout.maximum.width - 2 * (19 + inset),
+                          height: HermesChatLayout.maximum.height - 42 - inset)
         let window = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.borderless],
                               backing: .buffered, defer: false)
         var closed = false
-        let host = NSHostingView(rootView: HermesChatView(onClose: { closed = true }).frame(width: size.width, height: size.height)
+        let host = NSHostingView(rootView: HermesChatView(outerRadius: 24, onClose: { closed = true }).frame(width: size.width, height: size.height)
             .foregroundStyle(.white).background(.black))
         window.contentView = host
         window.appearance = NSAppearance(named: .darkAqua)

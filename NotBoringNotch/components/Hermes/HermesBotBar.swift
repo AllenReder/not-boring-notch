@@ -9,26 +9,39 @@ struct HermesBotBar: View {
         let bots = store.bots
         let selected = store.selectedID
         let byName = Dictionary(grouping: bots, by: \.name)
-        HStack(spacing: 10) {
+        GeometryReader { geometry in
+            let width = geometry.size.width
+            let slot = HermesChatLayout.botSlotWidth(count: bots.count, available: width)
             ScrollViewReader { proxy in
                 ScrollView(.horizontal) {
-                    HStack(spacing: 10) {
+                    HStack(spacing: 0) {
                         ForEach(bots) { bot in
-                            BotTab(bot: bot, selected: selected == bot.id,
+                            BotTab(bot: bot, width: slot, selected: selected == bot.id,
                                    duplicate: (byName[bot.name]?.count ?? 0) > 1) {
                                 store.select(bot.id)
                             }
                         }
                     }
+                    .frame(minWidth: width, alignment: .center)
                 }
                 .scrollIndicators(.hidden)
                 .onChange(of: selected, initial: true) { _, id in
                     if let id { proxy.scrollTo(id) }
                 }
+                .onChange(of: bots.map(\.id)) {
+                    if let selected { proxy.scrollTo(selected) }
+                }
+                .onChange(of: width) {
+                    if let selected { proxy.scrollTo(selected) }
+                }
             }
+        }
+        // Equal insets keep the strip on the chat's centerline, even while reconnecting.
+        .padding(.horizontal, 42)
+        .overlay(alignment: .leading) {
             switch store.model.link {
             case .online: EmptyView()
-            case .connecting: ProgressView().controlSize(.small)
+            case .connecting: ProgressView().controlSize(.small).frame(width: 32)
             case .offline(let reason):
                 Button { store.model.reconnect() } label: {
                     Image(systemName: "wifi.slash").foregroundStyle(.orange)
@@ -37,6 +50,8 @@ struct HermesBotBar: View {
                 .accessibilityLabel("Reconnect")
                 .help(reason)
             }
+        }
+        .overlay(alignment: .trailing) {
             Button(action: onSettings) {
                 Image(systemName: "gearshape")
                     .font(.system(size: 15, weight: .medium))
@@ -55,6 +70,7 @@ struct HermesBotBar: View {
 
 private struct BotTab: View {
     let bot: HermesKit.Contact
+    let width: CGFloat
     let selected: Bool
     let duplicate: Bool
     let select: () -> Void
@@ -82,9 +98,10 @@ private struct BotTab: View {
                 Text(verbatim: title)
                     .font(.system(size: 12, weight: selected ? .semibold : .medium))
                     .lineLimit(1)
+                    .padding(.horizontal, 3)
                     .foregroundStyle(.white.opacity(selected || hovering ? 1 : 0.65))
             }
-            .frame(width: 66, height: 62)
+            .frame(width: width, height: 62)
             .contentShape(Rectangle())
         }
         .onHover { hovering = $0 }

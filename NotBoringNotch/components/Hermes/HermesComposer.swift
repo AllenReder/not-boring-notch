@@ -8,6 +8,7 @@ struct HermesComposer: View {
     let chat: ChatThread
     let name: String
     let onClose: () -> Void
+    let cornerRadius: CGFloat
     private let store = HermesChatStore.shared
     private let blue = Color(red: 55/255, green: 123/255, blue: 244/255)
     private var files: HermesVoiceDraft { .forChat(chat) }
@@ -22,6 +23,7 @@ struct HermesComposer: View {
     }
 
     var body: some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .circular)
         VStack(spacing: 6) {
             if let problem = recorder.problem ?? files.problem {
                 HStack {
@@ -60,8 +62,8 @@ struct HermesComposer: View {
                 }
             }
             .padding(8)
-            .background(Color(red: 32/255, green: 33/255, blue: 37/255), in: RoundedRectangle(cornerRadius: 22))
-            .overlay(RoundedRectangle(cornerRadius: 22).strokeBorder(.white.opacity(0.08)))
+            .background(Color(red: 32/255, green: 33/255, blue: 37/255), in: shape)
+            .overlay(shape.strokeBorder(.white.opacity(0.08)))
         }
         .font(.system(size: 14))
         .buttonStyle(.plain)
