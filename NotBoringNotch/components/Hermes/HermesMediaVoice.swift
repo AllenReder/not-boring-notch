@@ -3,6 +3,8 @@ import HermesKit
 import SwiftUI
 
 struct HermesMediaVoice: View {
+    private static let waveformHeight: CGFloat = 23
+
     let key: HermesVoiceClip.Key
     let transcript: String?
     @State private var clip: HermesVoiceClip?
@@ -51,6 +53,8 @@ struct HermesMediaVoice: View {
                 TimelineView(.animation(minimumInterval: 0.08, paused: !playing)) { _ in
                     details(elapsed: clip?.elapsed ?? 0)
                 }
+                // The duration and transcript button sit below the waveform.
+                .alignmentGuide(VerticalAlignment.center) { _ in Self.waveformHeight / 2 }
             }
             if let transcript, showingTranscript {
                 Text(verbatim: transcript).textSelection(.enabled)
@@ -104,7 +108,7 @@ struct HermesMediaVoice: View {
                 context.fill(Path(roundedRect: bar, cornerRadius: 2), with: .color(.primary.opacity(passed ? 1 : 0.55)))
             }
         }
-        .frame(height: 23)
+        .frame(height: Self.waveformHeight)
         .contentShape(Rectangle())
         .gesture(DragGesture(minimumDistance: 0).onChanged { event in
             guard let clip else { return }
