@@ -8,11 +8,11 @@ struct ChatBotPortrait: View {
     let size: CGFloat
     var body: some View {
         if case let .hermes(gatewayID, botID) = destination {
-            if MausBotStore.shared.provider == .mausBot,
+            if ChatCoordinator.shared.provider == .mausBot,
                MausBotStore.shared.gatewayID == gatewayID,
                let bot = MausBotStore.shared.bots.first(where: { $0.id == botID }) {
                 MausBotAvatar(bot: bot, size: size)
-            } else if MausBotStore.shared.provider == .hermes,
+            } else if ChatCoordinator.shared.provider == .hermes,
                       let bot = HermesChatStore.shared.bot(for: botID, on: gatewayID) {
                 HermesAvatar(bot: bot, size: size)
             } else {

@@ -7,7 +7,6 @@ import UniformTypeIdentifiers
 @MainActor @Observable
 final class MausBotStore {
     static let shared = MausBotStore()
-    var provider: ChatProvider = ChatProvider(rawValue: UserDefaults.standard.string(forKey: "notch.chatProvider") ?? "") ?? .hermes
     private(set) var endpoint: MausEndpoint?
     private(set) var paired = false
     private(set) var online = false
@@ -17,13 +16,8 @@ final class MausBotStore {
     private(set) var selectedID: String?
     private(set) var messages: [MausMessage] = []
     private var localEchoes: [String: [MausMessage]] = [:]
-    private struct EchoRecovery: Codable {
-        let id: String
-        let thread: String
-        let text: String
-        let replyTo: String?
-        let at: Double
-    }
+    private var outbox = MausOutbox()
+    private(set) var historyError: String?
     private var expectingReply: Set<String> = []
     var displayMessages: [MausMessage] {
         let committed = Set(messages.compactMap(\.sendId))
@@ -33,12 +27,18 @@ final class MausBotStore {
     }
     private(set) var hasMore = false
     private(set) var loading = false
-    private(set) var sending = false
+    var sending: Bool { thread.map(outbox.sending) ?? false }
     private(set) var sendRevision = UUID()
     private(set) var liveText = ""
     private(set) var turnID: String?
-    private(set) var error: String?
-    private(set) var uncertain = false
+    private var connectionError: String?
+    private var threadErrors: [String: String] = [:]
+    var uncertain: Bool { thread.map(outbox.uncertain) ?? false }
+    var error: String? {
+        if let connectionError { return connectionError }
+        if uncertain { return "Send not confirmed. Check history before trying again." }
+        return thread.flatMap { threadErrors[$0] }
+    }
     private(set) var draft = ""
     private(set) var files: [MausDraftFile] = []
     private(set) var replyTo: MausMessage?
@@ -55,11 +55,26 @@ final class MausBotStore {
     @ObservationIgnored private var visit = UUID()
     @ObservationIgnored private var visible = false
     @ObservationIgnored private var focused = false
+    private var explicitSelection = false
     @ObservationIgnored private var loadedThread: String?
-    @ObservationIgnored private var pendingSend: (thread: String, id: String)?
     @ObservationIgnored private var notified = Set<String>()
     @ObservationIgnored private var lastRead: String?
     @ObservationIgnored private var readingLatest = true
+
+    private(set) var botOrder = HermesBotOrder()
+    var orderedBots: [MausBot] {
+        let byID = Dictionary(bots.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        return botOrder.arranged(bots.map(\.id)).compactMap { byID[$0] }
+    }
+    var launcherBots: [MausBot] { orderedBots.filter { !botOrder.hidden.contains($0.id) } }
+    var tabs: [MausBot] { orderedBots.filter { !botOrder.hidden.contains($0.id) || $0.id == selectedID } }
+
+    func setBotOrder(_ order: HermesBotOrder) {
+        guard let selectionKey else { return }
+        botOrder = order
+        UserDefaults.standard.set(try? JSONEncoder().encode(order), forKey: selectionKey + ".order")
+        if let selectedID, order.hidden.contains(selectedID), let first = launcherBots.first { select(first.id) }
+    }
 
     var selected: MausBot? { bots.first { $0.id == selectedID } }
     var thread: String? { selected?.main }
@@ -70,35 +85,19 @@ final class MausBotStore {
     var gatewayID: String? { endpoint.map { "mausbot:" + $0.key } }
 
     func start() {
-        guard provider == .mausBot, connection == nil else { return }
+        guard connection == nil else { return }
         if let saved = UserDefaults.standard.string(forKey: "mausbot.address") {
             do {
                 let address = try MausEndpoint(saved)
                 if let pair = try MausCredentials.load(address) { activate(pair, address: address) }
-            } catch { self.error = error.localizedDescription }
-        }
-    }
-
-    func use(_ value: ChatProvider) {
-        guard value != provider else { return }
-        saveDraft()
-        HermesVoiceClip.stopCurrent()
-        provider = value
-        UserDefaults.standard.set(value.rawValue, forKey: "notch.chatProvider")
-        NotchChannel.shared.clearHermesAlerts()
-        NotchChannel.shared.replaceHermesSessions([])
-        if value == .mausBot {
-            HermesChatStore.shared.setVisible(false)
-            start()
-        } else {
-            disconnect()
-            HermesActivityBridge.shared.refreshBackend()
+            } catch { self.connectionError = error.localizedDescription }
         }
     }
 
     func connect(address: String, credential: String) async {
-        guard provider == .mausBot, !pairing else { return }
-        pairing = true; error = nil
+        guard !pairing else { return }
+        let key = generation
+        pairing = true; connectionError = nil
         defer { pairing = false }
         do {
             let target = try MausEndpoint(address)
@@ -109,16 +108,19 @@ final class MausBotStore {
                 "platform": "darwin",
                 "pairRequestId": UUID().uuidString
             ])
-            guard provider == .mausBot else { return }
+            guard generation == key else { return }
             try MausCredentials.save(pair, endpoint: target)
             UserDefaults.standard.set(target.key, forKey: "mausbot.address")
             activate(pair, address: target)
-        } catch { self.error = error.localizedDescription }
+        } catch { if generation == key { self.connectionError = error.localizedDescription } }
     }
 
     private func activate(_ pair: MausPair, address: MausEndpoint) {
         disconnect()
         endpoint = address; sessionID = pair.device.id; paired = true
+        if let selectionKey, let data = UserDefaults.standard.data(forKey: selectionKey + ".order") {
+            botOrder = (try? JSONDecoder().decode(HermesBotOrder.self, from: data)) ?? .init()
+        }
         transport = MausTransport(endpoint: address, token: pair.token)
         reconnect()
     }
@@ -126,27 +128,32 @@ final class MausBotStore {
     func signOut() {
         guard let endpoint else { return }
         do { try MausCredentials.remove(endpoint) }
-        catch { self.error = error.localizedDescription; return }
+        catch { self.connectionError = error.localizedDescription; return }
         let prefix = "mausbot.draft.\(endpoint.key).\(sessionID ?? "")."
         disconnect()
+        NotchChannel.shared.clearHermesAlerts()
+        refreshActivity()
         for key in UserDefaults.standard.dictionaryRepresentation().keys where key.hasPrefix(prefix) {
             UserDefaults.standard.removeObject(forKey: key); fileDrafts[key] = nil; replyDrafts[key] = nil
         }
         UserDefaults.standard.removeObject(forKey: "mausbot.address")
     }
 
-    private func disconnect() {
+    func disconnect() {
         HermesVoiceClip.stopCurrent()
         saveDraft()
         generation = UUID(); visit = UUID(); mediaIdentity = UUID()
         avatarLoads.values.forEach { $0.cancel() }; avatarLoads = [:]; avatarCache.removeAllObjects()
-        connection?.cancel(); connection = nil; transport = nil
+        connection?.cancel(); connection = nil
+        transport?.session.invalidateAndCancel()
+        transport = nil
         endpoint = nil; sessionID = nil; paired = false; online = false; connecting = false
+        botOrder = .init()
         bots = []; selectedID = nil; messages = []; localEchoes = [:]; expectingReply = []
-        draft = ""; files = []; replyTo = nil; error = nil
+        draft = ""; files = []; replyTo = nil; connectionError = nil
         loadedThread = nil; lastRead = nil; loading = false; hasMore = false; liveText = ""; liveItem = nil; turnID = nil
-        sending = false; uncertain = false; pendingSend = nil; notified = []
-        visible = false; focused = false
+        outbox = MausOutbox(); threadErrors = [:]; historyError = nil; notified = []
+        visible = false; focused = false; explicitSelection = false
     }
 
     func reconnect() {
@@ -155,8 +162,8 @@ final class MausBotStore {
         generation = UUID()
         let key = generation
         loading = false
-        if pendingSend != nil { uncertain = true }
-        sending = false; online = false
+        outbox.interrupt()
+        online = false
         liveText = ""; liveItem = nil; turnID = nil
         connecting = true
         refreshActivity()
@@ -167,6 +174,9 @@ final class MausBotStore {
                 do {
                     let roster = try await transport.json(MausRoster.self, "/api/bots", query: [.init(name: "messages", value: "0")])
                     guard self.generation == key, !Task.isCancelled else { return }
+                    // A fresh roster supersedes transient events missed while offline.
+                    self.expectingReply.removeAll()
+                    self.turnID = nil
                     self.applyRoster(roster.bots)
                     // Fetch authoritative history before consuming replay frames. Messages carry stable IDs.
                     if self.thread != nil { await self.reload() }
@@ -179,7 +189,7 @@ final class MausBotStore {
                     try transport.check(response)
                     guard self.generation == key else { return }
                     self.online = true; self.connecting = false; self.refreshActivity()
-                    if !self.uncertain { self.error = nil }
+                    self.connectionError = nil
                     delay = 1
                     for try await line in bytes.lines {
                         guard !Task.isCancelled, self.generation == key else { return }
@@ -194,7 +204,7 @@ final class MausBotStore {
                     guard self.generation == key, !Task.isCancelled else { return }
                     self.online = false; self.connecting = false; self.refreshActivity()
                     self.liveText = ""; self.liveItem = nil
-                    self.error = error.localizedDescription
+                    self.connectionError = error.localizedDescription
                     if case .http(401)? = error as? MausError { return }
                     do { try await Task.sleep(for: .seconds(delay)) } catch { return }
                     delay = min(delay * 2, 30)
@@ -204,14 +214,19 @@ final class MausBotStore {
         }
     }
 
+    private var preferredBot: MausBot? {
+        let preferred = botOrder.defaultID ?? selectionKey.flatMap { UserDefaults.standard.string(forKey: $0) }
+        let visibleBots = launcherBots
+        return visibleBots.first { $0.id == preferred && $0.main != nil }
+            ?? visibleBots.first { $0.main != nil } ?? visibleBots.first
+    }
+
     private func applyRoster(_ values: [MausBot]) {
         let oldThread = thread
         bots = values
         if selected == nil {
             saveDraft()
-            let preferred = selectionKey.flatMap { UserDefaults.standard.string(forKey: $0) }
-            selectedID = values.first(where: { $0.id == preferred && $0.main != nil })?.id
-                ?? values.first(where: { $0.main != nil })?.id
+            selectedID = preferredBot?.id ?? values.first?.id
             restoreDraft()
         }
         if oldThread != thread { resetHistory() }
@@ -219,21 +234,22 @@ final class MausBotStore {
     }
     private func resetHistory() {
         visit = UUID(); messages = []; hasMore = false; liveText = ""; liveItem = nil; turnID = nil
-        loadedThread = nil; lastRead = nil; loading = false
+        loadedThread = nil; lastRead = nil; loading = false; historyError = nil
     }
-    func select(_ id: String, prefill: String = "") {
-        guard !sending, bots.contains(where: { $0.id == id }) else { return }
+    func select(_ id: String, prefill: String = "", explicit: Bool = false) {
+        guard bots.contains(where: { $0.id == id }) else { return }
+        if explicit { explicitSelection = true }
         if selectedID != id {
             saveDraft(); selectedID = id; resetHistory(); restoreDraft()
-            if let selectionKey { UserDefaults.standard.set(id, forKey: selectionKey) }
+            if let selectionKey, !botOrder.hidden.contains(id) { UserDefaults.standard.set(id, forKey: selectionKey) }
             Task { await reload() }
         }
-        if !prefill.isEmpty { editDraft(draft.isEmpty ? prefill : draft + "\n" + prefill) }
+        if !prefill.isEmpty { editDraft(HermesChatPolicy.appending(prefill, to: draft)) }
     }
     func cycle(_ reverse: Bool) {
-        guard !bots.isEmpty else { return }
-        let i = bots.firstIndex(where: { $0.id == selectedID }) ?? 0
-        select(bots[(i + (reverse ? bots.count - 1 : 1)) % bots.count].id)
+        if let id = HermesChatPolicy.cycle(in: tabs.map(\.id), from: selectedID, backwards: reverse) {
+            select(id)
+        }
     }
     private var selectionKey: String? {
         guard let endpoint, let sessionID else { return nil }
@@ -255,23 +271,28 @@ final class MausBotStore {
         draft = draftKey.flatMap { UserDefaults.standard.string(forKey: $0) } ?? ""
         files = draftKey.flatMap { fileDrafts[$0] } ?? []
         replyTo = draftKey.flatMap { replyDrafts[$0] }
-        if let draftKey, let data = UserDefaults.standard.data(forKey: draftKey + ".unconfirmed"),
-           let recovery = try? JSONDecoder().decode(EchoRecovery.self, from: data),
-           recovery.thread == thread {
-            if localEchoes[recovery.thread]?.contains(where: { $0.sendId == recovery.id }) != true {
-                localEchoes[recovery.thread, default: []].append(.provisional(id: recovery.id, text: recovery.text,
-                                                                             replyTo: recovery.replyTo, at: recovery.at))
-            }
-            pendingSend = (recovery.thread, recovery.id); uncertain = true
-            error = "Previous send is unconfirmed. Check history before trying again."
+        guard let draftKey, let thread, outbox[thread] == nil,
+              let data = UserDefaults.standard.data(forKey: draftKey + ".unconfirmed"),
+              let recovery = try? JSONDecoder().decode(MausPendingSend.self, from: data),
+              recovery.thread == thread else { return }
+        outbox.restore(recovery, key: draftKey)
+        if recovery.textOnly {
+            localEchoes[thread, default: []].append(.provisional(id: recovery.id, text: recovery.text,
+                                                                replyTo: recovery.replyTo, at: recovery.at))
         }
     }
-    private func clearRecovery(_ id: String, thread: String) {
-        guard self.thread == thread, let key = draftKey,
-              let data = UserDefaults.standard.data(forKey: key + ".unconfirmed"),
-              let recovery = try? JSONDecoder().decode(EchoRecovery.self, from: data), recovery.id == id else { return }
-        UserDefaults.standard.removeObject(forKey: key + ".unconfirmed")
+
+    /// HTTP, history and SSE can confirm the same send in any order, even off screen.
+    private func confirm(_ id: String, thread: String) {
+        removeEcho(id, thread: thread)
+        guard let pending = outbox.confirm(id, thread: thread) else { return }
+        let key = pending.key
+        guard let ids = pending.send.fileIDs, !ids.isEmpty else { return }
+        fileDrafts[key]?.removeAll { ids.contains($0.id) }
+        if replyDrafts[key]?.id == pending.send.replyTo { replyDrafts[key] = nil }
+        if draftKey == key { restoreDraft() }
     }
+
     func addFiles(_ urls: [URL], expectedThread: String?, identity: UUID) {
         guard expectedThread == thread, identity == mediaIdentity, !sending else { return }
         for url in urls {
@@ -281,7 +302,7 @@ final class MausBotStore {
                   info.isRegularFile == true, let size = info.fileSize,
                   size > 0, size <= MausDraftFile.maxBytes,
                   let data = try? Data(contentsOf: url) else {
-                error = "Could not attach \(url.lastPathComponent) (maximum 25 MB per draft)."; continue
+                if let thread { threadErrors[thread] = "Could not attach \(url.lastPathComponent) (maximum 25 MB per draft)." }; continue
             }
             let mime = UTType(filenameExtension: url.pathExtension)?.preferredMIMEType ?? "application/octet-stream"
             addFile(MausDraftFile(name: url.lastPathComponent, mime: mime, bytes: data))
@@ -290,7 +311,8 @@ final class MausBotStore {
     func addFile(_ file: MausDraftFile) {
         guard !sending, !file.bytes.isEmpty, files.count < 10,
               files.reduce(file.bytes.count, { $0 + $1.bytes.count }) <= MausDraftFile.maxBytes else {
-            error = "Attachments are limited to 10 files and 25 MB per draft."; return
+            if let thread { threadErrors[thread] = "Attachments are limited to 10 files and 25 MB per draft." }
+            return
         }
         files.append(file); saveDraft()
     }
@@ -301,8 +323,11 @@ final class MausBotStore {
         do {
             let t = try MausEndpoint.identifier(thread), m = try MausEndpoint.identifier(message.id)
             try await client.post("/api/threads/\(t)/messages/\(m)/reactions", ["emoji": emoji])
-        } catch { self.error = error.localizedDescription }
+        } catch { if mediaIdentity == identity { threadErrors[thread] = error.localizedDescription } }
     }
+
+    private var failedOlder = false
+    func retryHistory() async { await reload(older: failedOlder) }
 
     func reload(older: Bool = false) async {
         guard let transport, let thread, !loading else { return }
@@ -322,19 +347,21 @@ final class MausBotStore {
             let merged = MausHistoryPages.merge(page: page, before: before, current: messages,
                                                 previousHasMore: hasMore, older: older)
             messages = merged.rows
-            for row in page.messages { if let id = row.sendId { removeEcho(id, thread: thread) } }
+            for row in page.messages { if let id = row.sendId { confirm(id, thread: thread) } }
             hasMore = merged.hasMore
             loadedThread = thread
-            if let pendingSend, pendingSend.thread == thread, messages.contains(where: { $0.sendId == pendingSend.id }) {
-                self.pendingSend = nil; uncertain = false; error = nil
-            }
+            historyError = nil
             if !older { markRead() }
-        } catch { if ticket == visit, key == generation { self.error = error.localizedDescription } }
+        } catch {
+            if ticket == visit, key == generation {
+                failedOlder = older
+                historyError = error.localizedDescription
+            }
+        }
     }
     private func removeEcho(_ id: String, thread: String) {
         localEchoes[thread]?.removeAll { $0.sendId == id }
         if localEchoes[thread]?.isEmpty == true { localEchoes[thread] = nil }
-        clearRecovery(id, thread: thread)
     }
     private func append(_ row: MausMessage) { messages = MausHistoryPages.unique(messages + [row]) }
 
@@ -343,9 +370,12 @@ final class MausBotStore {
         case "hello":
             if frame.resumed == false, let transport {
                 if let roster = try? await transport.json(MausRoster.self, "/api/bots", query: [.init(name: "messages", value: "0")]) {
-                    if !Task.isCancelled { applyRoster(roster.bots) }
+                    guard !Task.isCancelled else { return }
+                    expectingReply.removeAll()
+                    turnID = nil
+                    applyRoster(roster.bots)
                 }
-                await reload()
+                if !Task.isCancelled { await reload() }
             }
         case "bot":
             if let bot = frame.bot {
@@ -365,16 +395,13 @@ final class MausBotStore {
         case "message", "message.patch":
             guard let row = frame.message, let id = frame.threadId else { return }
             let alreadyKnown = id == thread && messages.contains { $0.id == row.id }
-            if let sendId = row.sendId { removeEcho(sendId, thread: id) }
+            if let sendId = row.sendId { confirm(sendId, thread: id) }
             if row.turnTerminal == true || row.kind == "digest" { expectingReply.remove(id) }
             if id == thread {
                 let known = alreadyKnown
                 // An old patched card may not be loaded yet; do not insert it at the bottom.
                 if frame.kind == "message" || known { append(row) }
                 if let item = row.itemId, item == liveItem { liveText = ""; liveItem = nil }
-                if let pendingSend, pendingSend.thread == id, row.sendId == pendingSend.id {
-                    self.pendingSend = nil; uncertain = false; error = nil
-                }
                 markRead()
             }
             if let card = row.card, let request = card.requestId {
@@ -404,89 +431,73 @@ final class MausBotStore {
     /// replaces that row when HTTP or SSE confirms it, regardless of arrival order.
     @discardableResult func send(id: String = UUID().uuidString) -> Bool {
         guard canSend, let client = transport, let bot = selected, let thread = bot.main else { return false }
-        let key = generation, ticket = visit, text = draft, oldDraftKey = draftKey
-        let attached = files, replying = replyTo?.id
-        let immediate = attached.isEmpty
-        if immediate {
-            let at = Date().timeIntervalSince1970 * 1000
-            let row = MausMessage.provisional(id: id, text: text, replyTo: replying, at: at)
-            if let oldDraftKey, let recovery = try? JSONEncoder().encode(
-                EchoRecovery(id: id, thread: thread, text: text, replyTo: replying, at: at)) {
-                UserDefaults.standard.set(recovery, forKey: oldDraftKey + ".unconfirmed")
-            }
-            localEchoes[thread, default: []].append(row)
+        guard let draftKey else { return false }
+        let key = generation, attached = files
+        let pending = MausPendingSend(id: id, thread: thread, text: draft, replyTo: replyTo?.id,
+                                      at: Date().timeIntervalSince1970 * 1000, fileIDs: attached.map(\.id))
+        outbox.begin(pending, key: draftKey)
+        if attached.isEmpty {
+            localEchoes[thread, default: []].append(.provisional(id: id, text: draft, replyTo: pending.replyTo, at: pending.at))
             replyTo = nil
             editDraft("")
         }
-        sending = true; error = nil
+        threadErrors[thread] = nil
         sendRevision = UUID()
         Task {
-            defer { if generation == key { sending = false } }
-            guard generation == key, visit == ticket else { return }
-            var submitted = false
+            guard generation == key else { return }
             do {
                 let botID = try MausEndpoint.identifier(bot.id)
-                var parts = [text.trimmingCharacters(in: .whitespacesAndNewlines)]
+                var parts = [pending.text.trimmingCharacters(in: .whitespacesAndNewlines)]
                 for file in attached {
                     let uploaded = try await client.upload(file)
-                    guard generation == key, visit == ticket else { return }
+                    guard generation == key else { return }
                     parts.append(uploaded.tag(for: file))
                 }
                 var payload: [String: Any] = ["threadId": thread, "text": parts.filter { !$0.isEmpty }.joined(separator: "\n\n"), "sendId": id]
-                if let replying { payload["replyToId"] = replying }
-                pendingSend = (thread, id); expectingReply.insert(thread)
-                submitted = true
+                if let replying = pending.replyTo { payload["replyToId"] = replying }
+                outbox.submitted(thread)
+                expectingReply.insert(thread)
                 let receipt = try await client.json(MausReceipt.self, "/api/bots/\(botID)/messages", method: "POST", body: payload)
                 guard generation == key else { return }
-                pendingSend = nil
-                if let oldDraftKey { UserDefaults.standard.removeObject(forKey: oldDraftKey + ".unconfirmed") }
-                if !immediate {
-                    if visit == ticket && draft == text { files = []; replyTo = nil; editDraft("") }
-                    else if let oldDraftKey, UserDefaults.standard.string(forKey: oldDraftKey) == text {
-                        UserDefaults.standard.removeObject(forKey: oldDraftKey)
-                        fileDrafts[oldDraftKey] = nil; replyDrafts[oldDraftKey] = nil
-                    }
-                }
-                if let row = receipt.message {
-                    removeEcho(id, thread: thread)
-                    if self.thread == thread { append(row) }
-                }
+                confirm(id, thread: thread)
+                if let row = receipt.message, self.thread == thread,
+                   !messages.contains(where: { $0.id == row.id }) { append(row) }
+                else if receipt.message == nil && self.thread == thread { await reload() }
             } catch {
-                guard generation == key else { return }
-                if !submitted {
-                    if immediate { removeEcho(id, thread: thread); if visit == ticket && draft.isEmpty { editDraft(text) } }
-                    self.error = error.localizedDescription; return
-                }
-                if pendingSend == nil {
-                    if !immediate && visit == ticket && draft == text { files = []; replyTo = nil; editDraft("") }
-                    return
-                }
+                guard generation == key, outbox[thread]?.send.id == id else { return }
                 expectingReply.remove(thread)
-                // Leave the unconfirmed local bubble and never automatically resend.
-                uncertain = true
-                self.error = "Send not confirmed. Refresh history before trying again."
-                await reload()
-                if !uncertain && !immediate && visit == ticket && draft == text { files = []; replyTo = nil; editDraft("") }
+                if outbox[thread]?.submitted == false && !attached.isEmpty {
+                    _ = outbox.take(id, thread: thread)
+                    threadErrors[thread] = error.localizedDescription
+                } else {
+                    outbox.fail(thread)
+                    if self.thread == thread { await reload() }
+                }
             }
         }
         return true
     }
+
     func acknowledgeUncertain() {
-        if let pending = pendingSend, pending.thread == thread,
-           let row = localEchoes[pending.thread]?.first(where: { $0.sendId == pending.id }) {
-            // Preserve a new draft. The unconfirmed message is still copyable from its bubble.
-            if draft.isEmpty, let text = row.text { editDraft(text); removeEcho(pending.id, thread: pending.thread) }
+        guard let thread, uncertain, let pending = outbox[thread] else { return }
+        let send = pending.send
+        if send.textOnly {
+            // Keep a newer draft intact. The previous text remains copyable in its bubble.
+            if draft.isEmpty {
+                editDraft(send.text)
+                removeEcho(send.id, thread: thread)
+            }
         }
-        if let pending = pendingSend { clearRecovery(pending.id, thread: pending.thread) }
-        uncertain = false; pendingSend = nil; error = nil
+        _ = outbox.take(send.id, thread: thread)
     }
+
     func stop() async {
         guard let client = transport, let bot = selected, let thread = bot.main, let turnID else { return }
         do {
             var body: [String: Any] = ["threadId": thread]
             body["turnId"] = turnID
             try await client.post("/api/bots/\(MausEndpoint.identifier(bot.id))/interrupt", body)
-        } catch { self.error = error.localizedDescription }
+        } catch { if transport === client { threadErrors[thread] = error.localizedDescription } }
     }
     func answer(_ card: MausMessage.Card, thread expectedThread: String?, identity: UUID, behavior: String, message: String? = nil) async {
         guard mediaIdentity == identity, thread == expectedThread, card.pending, let client = transport, let thread, let id = card.requestId,
@@ -495,10 +506,16 @@ final class MausBotStore {
             var payload: [String: Any] = ["requestId": id, "behavior": behavior]
             if let message { payload["message"] = message }
             try await client.post("/api/threads/\(MausEndpoint.identifier(thread))/respond", payload)
-            await reload()
-        } catch { self.error = error.localizedDescription }
+            if mediaIdentity == identity && self.thread == thread { await reload() }
+        } catch { if mediaIdentity == identity { threadErrors[thread] = error.localizedDescription } }
     }
     func setVisible(_ value: Bool, focused: Bool = false) {
+        if !value { explicitSelection = false }
+        if value && !visible && !explicitSelection {
+            if let bot = preferredBot {
+                select(bot.id)
+            }
+        }
         visible = value; self.focused = focused
         if value { markRead() }
     }
@@ -539,7 +556,6 @@ final class MausBotStore {
         return data
     }
     func refreshActivity() {
-        guard provider == .mausBot else { return }
         let channel = NotchChannel.shared
         guard online, let gatewayID, !NotchViewCoordinator.shared.screenLocked else {
             channel.replaceHermesSessions([]); return

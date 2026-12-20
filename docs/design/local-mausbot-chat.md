@@ -9,8 +9,11 @@ shared; backend-specific identities
 and server payloads are translated at their adapter boundaries. Do not create a
 second visual implementation for a different backend.
 Hermes remains the default. Selecting OpenMausBot uses a separate device credential
-in Keychain and drafts namespaced by server, paired device, and bot. No changes to the
-MausBot server or Hermes gateway are required.
+in Keychain and drafts namespaced by server, paired device, and bot. Only the selected backend connects. Switching away pauses Hermes through HermesKit
+or closes the MausBot session. The shared settings pages use separate notification
+preferences for each backend. On first use, MausBot inherits the existing notification
+settings to preserve preview privacy. Bot order, pins, hidden bots and the default bot
+are scoped to the paired device. No server changes are required.
 
 ## Test on macOS
 
@@ -19,8 +22,7 @@ From the feature branch, before replacing the installed build:
 ```sh
 ./scripts/prepare-hermeskit.sh
 ./scripts/check-sources.sh
-swiftc NotBoringNotch/components/Hermes/MausBotTransport.swift Tests/MausBotTransportTests.swift -o /tmp/mausbot-transport-tests
-/tmp/mausbot-transport-tests
+./scripts/run-tests.sh
 xcodebuild build -project NotBoringNotch.xcodeproj -scheme NotBoringNotch -configuration Debug -destination 'platform=macOS' -derivedDataPath /tmp/notch-mausbot-build
 open "/tmp/notch-mausbot-build/Build/Products/Debug/Not Boring Notch.app"
 ```
@@ -41,8 +43,16 @@ are supported; no relay-only pairing or arbitrary redirects.
 - Check streamed replies, reply attachment playback, the closed-notch reply banner,
   and generic question/permission cards. Specialized cards and local computer approvals
   are to be completed in MausBot itself.
-- Test network loss during send: the original draft remains and a retry is not automatic.
-  Verify the main thread in MausBot before explicitly enabling another send.
+- Interrupt a send in bot A. Verify that its unconfirmed text remains visible, including
+  after reopening the app, and that bot B can still send. Check the main conversation
+  in MausBot before enabling another send in A. The app never retries automatically.
+- Send an image, edit the caption while uploading, and switch bots. On return, the
+  next draft should remain and the delivered image should be gone from the composer.
+- Fail the first history request while SSE connects. Check that Retry history restores
+  sending. Finish a reply elsewhere while disconnected and check that the waiting
+  indicator clears after reconnecting.
+- Pin, hide, reorder and mute bots. Check the visible order in Chat, keyboard shortcuts
+  and Launcher. Confirm that notification previews can be configured independently.
 - Switch back to Hermes; its account, draft, and prior interface should be unchanged.
 
 Initial scope: text, replies/reactions, paged history, staged image/file sending, local WAV recording, received images and voice notes, generic pending cards, SSE connection, activity/reply banners, stop for an observed running turn, @ launcher and keyboard shortcuts. Full custom card parity, speech transcription, relay transport, advanced bot settings, and complete UI parity are follow-up work. Unsent attachments remain in memory until quitting; text drafts persist.

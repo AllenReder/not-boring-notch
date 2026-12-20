@@ -8,6 +8,16 @@ struct HermesNotificationTests {
         let defaults = UserDefaults(suiteName: suite)!
         defer { defaults.removePersistentDomain(forName: suite) }
         var prefs = HermesNotificationPreferences.load(from: defaults)
+        var privatePrefs = prefs
+        privatePrefs.showPreviews = false
+        privatePrefs.save(to: defaults)
+        var maus = HermesNotificationPreferences.load(from: defaults, backend: .mausbot)
+        precondition(!maus.showPreviews)
+        maus.notifyReplies = false
+        maus.save(to: defaults, backend: .mausbot)
+        precondition(HermesNotificationPreferences.load(from: defaults) == privatePrefs)
+        prefs.save(to: defaults)
+        precondition(HermesNotificationPreferences.load(from: defaults, backend: .mausbot) == maus)
         let atlas = HermesActivity(gatewayID: "work", botID: "atlas", name: "Atlas")
         let second = HermesActivity(gatewayID: "work", botID: "ops", name: "Ops")
         let other = HermesActivity(gatewayID: "home", botID: "atlas", name: "Atlas")

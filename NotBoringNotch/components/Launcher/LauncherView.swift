@@ -43,10 +43,7 @@ struct LauncherView: View {
     }
 
     private var results: Results {
-        let bots = MausBotStore.shared.provider == .mausBot ? MausBotStore.shared.bots.map { HermesLauncher.Bot(id: $0.id, name: $0.name, profile: $0.id) } : HermesChatStore.shared.launcherBots.map {
-            HermesLauncher.Bot(id: $0.id, name: $0.name, profile: $0.details?.profile ?? $0.id)
-        }
-        if let search = HermesLauncher(query: query, bots: bots) {
+        if let search = HermesLauncher(query: query, bots: ChatCoordinator.shared.launcherBots) {
             return .bots(search)
         }
         return .apps(LauncherList(apps: model.apps, recents: recentApps, query: query, metrics: metrics))
@@ -165,7 +162,7 @@ struct LauncherView: View {
     private func botRows(_ search: HermesLauncher) -> some View {
         if search.matches.isEmpty {
             Group {
-                if MausBotStore.shared.provider == .mausBot ? !MausBotStore.shared.paired : HermesChatStore.shared.gatewayID == nil {
+                if ChatCoordinator.shared.gatewayID == nil {
                     Button("Open Chat Settings…") {
                         guard vm.owns(visit) else { return }
                         vm.close()
@@ -271,15 +268,7 @@ struct LauncherView: View {
     }
 
     private func compose(to bot: HermesLauncher.Bot, draft: String) {
-        guard vm.owns(visit) else { return }
-        if MausBotStore.shared.provider == .mausBot {
-            MausBotStore.shared.select(bot.id, prefill: draft)
-            coordinator.select(.chat, on: vm)
-            return
-        }
-        let store = HermesChatStore.shared
-        guard store.launcherBots.contains(where: { $0.id == bot.id }) else { return }
-        store.select(bot.id, prefill: draft)
+        guard vm.owns(visit), ChatCoordinator.shared.compose(to: bot, draft: draft) else { return }
         coordinator.select(.chat, on: vm)
     }
 

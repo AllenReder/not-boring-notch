@@ -848,13 +848,13 @@
         }
       }
     },
-    "Chat height" : {
+    "Maximum chat height" : {
       "extractionState" : "manual",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "聊天窗口高度"
+            "value" : "聊天窗口最大高度"
           }
         }
       }

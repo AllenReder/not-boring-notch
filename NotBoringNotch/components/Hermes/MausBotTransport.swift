@@ -1,12 +1,6 @@
 import Foundation
 import Security
 
-enum ChatProvider: String, CaseIterable, Identifiable {
-    case hermes = "Hermes"
-    case mausBot = "OpenMausBot"
-    var id: String { rawValue }
-}
-
 /// The native companion wire protocol, not the restricted /hooks Bot API.
 struct MausBot: Decodable, Identifiable, Equatable {
     struct Thread: Decodable, Equatable {
@@ -67,6 +61,15 @@ struct MausMessage: Decodable, Identifiable, Equatable {
         let dismissed: Bool?
         let stopped: Bool?
         let approvalScope: String?
+        func displayTitle(botName: String?) -> String {
+            guard let name = botName?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty else { return title }
+            switch title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+            case "your bot has a question", "your bot have a question":
+                return "\(name) have a question"
+            default: return title
+            }
+        }
+
         var pending: Bool { requestId != nil && answered == nil && expired != true && dismissed != true && stopped != true }
     }
     struct Digest: Decodable, Equatable {

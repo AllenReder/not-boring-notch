@@ -9,17 +9,26 @@ struct HermesNotificationPreferences: Codable, Equatable {
     var replySeconds = Int(ChannelNotification.defaultDuration)
     private var mutedBots: [String: Set<String>] = [:]
 
-    private static let key = "hermes.notificationPreferences.v1"
+    enum Backend: String {
+        case hermes, mausbot
+        var key: String { rawValue + ".notificationPreferences.v1" }
+    }
 
-    static func load(from defaults: UserDefaults?) -> Self {
-        guard let data = defaults?.data(forKey: key),
+    static func load(from defaults: UserDefaults?, backend: Backend = .hermes) -> Self {
+        // Preserve preview privacy when splitting the previously shared settings.
+        if backend == .mausbot, let defaults, defaults.data(forKey: backend.key) == nil {
+            let initial = load(from: defaults)
+            initial.save(to: defaults, backend: backend)
+            return initial
+        }
+        guard let data = defaults?.data(forKey: backend.key),
               var value = try? JSONDecoder().decode(Self.self, from: data) else { return Self() }
         value.replySeconds = Int(ChannelNotification.duration(Double(value.replySeconds)))
         return value
     }
 
-    func save(to defaults: UserDefaults?) {
-        if let data = try? JSONEncoder().encode(self) { defaults?.set(data, forKey: Self.key) }
+    func save(to defaults: UserDefaults?, backend: Backend = .hermes) {
+        if let data = try? JSONEncoder().encode(self) { defaults?.set(data, forKey: backend.key) }
     }
 
     func isMuted(_ id: String, on gateway: String) -> Bool {

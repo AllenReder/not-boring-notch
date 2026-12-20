@@ -22,17 +22,17 @@ struct KeyboardNotchTab: ViewModifier {
                 guard vm.owns(visit) else { return }
                 if !attached.isKeyWindow { attached.makeKey() }
                 guard vm.owns(visit) else { return }
-                if isChat { if MausBotStore.shared.provider == .mausBot { MausBotStore.shared.setVisible(true, focused: attached.isKeyWindow) } else { HermesChatStore.shared.setVisible(true, focused: attached.isKeyWindow) } }
+                if isChat { ChatCoordinator.shared.setVisible(true, focused: attached.isKeyWindow) }
                 onFocus()
             })
             .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) {
                 guard isChat, vm.owns(visit), let active = $0.object as? NSWindow,
                       active === window, active.isKeyWindow else { return }
-                if MausBotStore.shared.provider == .mausBot { MausBotStore.shared.setFocused(true) } else { HermesChatStore.shared.setFocused(true) }
+                ChatCoordinator.shared.setFocused(true)
             }
             .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
                 guard isChat, vm.owns(visit), window?.isKeyWindow == true else { return }
-                if MausBotStore.shared.provider == .mausBot { MausBotStore.shared.setFocused(true) } else { HermesChatStore.shared.setFocused(true) }
+                ChatCoordinator.shared.setFocused(true)
             }
             .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) {
                 guard let resigning = $0.object as? NSWindow, resigning === window,
@@ -53,7 +53,7 @@ struct KeyboardNotchTab: ViewModifier {
     private func closeIfUnfocused() {
         // A hovered panel, sheet or picker can keep Chat mounted without the keyboard.
         guard vm.owns(visit) else { return }
-        if isChat { if MausBotStore.shared.provider == .mausBot { MausBotStore.shared.setFocused(false) } else { HermesChatStore.shared.setFocused(false) } }
+        if isChat { ChatCoordinator.shared.setFocused(false) }
         guard !vm.isMouseHovering(),
               NSApp.modalWindow == nil, window?.attachedSheet == nil,
               !isChat || (!vm.presentingChatPanel && !ChatVoiceRecorder.requestingPermission) else { return }

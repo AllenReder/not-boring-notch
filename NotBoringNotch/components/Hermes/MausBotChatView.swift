@@ -6,14 +6,13 @@ import Observation
 
 struct ChatBackendSettings: View {
     let query: String
-    private let store = MausBotStore.shared
+    private let store = ChatCoordinator.shared
     var body: some View {
         VStack(spacing: 0) {
             Picker("Chat backend", selection: Binding(get: { store.provider }, set: { store.use($0) })) {
                 ForEach(ChatProvider.allCases) { Text($0.rawValue).tag($0) }
             }.pickerStyle(.segmented).padding(12)
-            if store.provider == .hermes { HermesSettingsView(query: query) }
-            else { MausBotSettings() }
+            HermesSettingsView(query: query).id(store.provider)
         }
     }
 }
@@ -23,27 +22,24 @@ struct MausBotSettings: View {
     @State private var address = ""
     @State private var code = ""
     var body: some View {
-        Form {
-            Section("OpenMausBot") {
-                if store.paired {
-                    LabeledContent("Server", value: store.endpoint?.key ?? "")
-                    Label(store.online ? "Connected" : "Disconnected", systemImage: store.online ? "checkmark.circle" : "wifi.slash")
-                    Button("Reconnect") { store.reconnect() }
-                    Button("Forget device on this Mac", role: .destructive) { store.signOut() }
-                    Text("To revoke access on the server, remove this device in MausBot’s Devices settings.").font(.caption)
-                } else {
-                    TextField("Server address", text: $address, prompt: Text("https://mausbot.example.com"))
-                    SecureField("Pairing code", text: $code)
-                    Button("Pair device") {
-                        let value = code; code = ""
-                        Task { await store.connect(address: address, credential: value) }
-                    }.disabled(address.isEmpty || code.isEmpty || store.pairing)
-                    Text("In MausBot Settings → Devices, create a phone pairing code. Use the direct HTTPS address (or localhost companion address), not a Bot API key. Relay-only pairing is not supported.").font(.caption)
-                }
-                if let error = store.error { Text(error).foregroundStyle(.orange) }
+        Section("OpenMausBot") {
+            if store.paired {
+                LabeledContent("Server", value: store.endpoint?.key ?? "")
+                Label(store.online ? "Connected" : "Disconnected", systemImage: store.online ? "checkmark.circle" : "wifi.slash")
+                Button("Reconnect") { store.reconnect() }
+                Button("Forget device on this Mac", role: .destructive) { store.signOut() }
+                Text("To revoke access on the server, remove this device in MausBot’s Devices settings.").font(.caption)
+            } else {
+                TextField("Server address", text: $address, prompt: Text("https://mausbot.example.com"))
+                SecureField("Pairing code", text: $code)
+                Button("Pair device") {
+                    let value = code; code = ""
+                    Task { await store.connect(address: address, credential: value) }
+                }.disabled(address.isEmpty || code.isEmpty || store.pairing)
+                Text("In MausBot Settings → Devices, create a phone pairing code. Use the direct HTTPS address (or localhost companion address), not a Bot API key. Relay-only pairing is not supported.").font(.caption)
             }
-            HermesAppearanceSettings()
-        }.formStyle(.grouped)
+            if let error = store.error { Text(error).foregroundStyle(.orange) }
+        }
     }
 }
 
@@ -52,7 +48,7 @@ struct PortableChatSlot: View {
     let onClose: () -> Void
     private let store = MausBotStore.shared
     var body: some View {
-        if store.provider == .hermes { HermesChatSlot(active: active, onClose: onClose) }
+        if ChatCoordinator.shared.provider == .hermes { HermesChatSlot(active: active, onClose: onClose) }
         else if active { MausBotChatView(onClose: onClose).id(store.mediaIdentity) }
     }
 }
@@ -86,6 +82,13 @@ struct MausBotChatView: View {
                 } else {
                     history.layoutPriority(0)
                     if let error = store.error { Text(error).font(.caption).foregroundStyle(.orange) }
+                    if let problem = store.historyError {
+                        HStack {
+                            Text(problem).font(.caption).foregroundStyle(.orange)
+                            Button("Retry history") { Task { await store.retryHistory() } }
+                                .disabled(store.loading)
+                        }
+                    }
                     if store.uncertain {
                         HStack {
                             Button("Check history") { Task { await store.reload() } }
@@ -114,7 +117,7 @@ struct MausBotChatView: View {
     }
 
     private var tabs: [ChatBotTab] {
-        store.bots.map { bot in
+        store.tabs.map { bot in
             let attention: ChatBotAttention = switch bot.mainActivity {
             case "working": .working
             case "waiting-on-you": .waiting
@@ -162,7 +165,7 @@ struct MausBotChatView: View {
                 }
             }
         }, empty: {
-            if store.displayMessages.isEmpty && !store.busy {
+            if store.displayMessages.isEmpty && !store.busy && store.historyError == nil {
                 if store.loading { ProgressView("Opening chat…") }
                 else if let bot = store.selected {
                     VStack(spacing: 9) {
@@ -191,7 +194,7 @@ struct MausBotChatView: View {
         let pending = MausMessage.pendingCards(store.messages)
         return TelegramPendingPanel(count: pending.count, enabled: store.online) {
             ForEach(pending, id: \.requestId) { card in
-                MausCardView(card: card, thread: store.thread, identity: store.mediaIdentity)
+                MausCardView(card: card, botName: store.selected?.name, thread: store.thread, identity: store.mediaIdentity)
                 Divider()
             }
         }
@@ -211,9 +214,13 @@ struct MausBotChatView: View {
                     HStack {
                         ForEach(store.files) { file in
                             HStack {
-                                Image(systemName: file.image ? "photo" : file.mime.hasPrefix("audio/") ? "waveform" : "doc")
-                                Text(file.name).lineLimit(1)
-                                Button { store.removeFile(file.id) } label: { Image(systemName: "xmark.circle.fill") }
+                                if file.image {
+                                    MausDraftThumbnail(file: file)
+                                } else {
+                                    Image(systemName: file.mime.hasPrefix("audio/") ? "waveform" : "doc")
+                                    Text(file.name).lineLimit(1)
+                                }
+                                Button { store.removeFile(file.id) } label: { Image(systemName: "xmark.circle.fill") }.disabled(store.sending)
                             }.padding(6).background(.white.opacity(0.1), in: RoundedRectangle(cornerRadius: 8))
                         }
                     }.font(.caption)
@@ -404,7 +411,7 @@ private struct MausMessageBubble: View {
                             MausAttachmentView(attachment: attachment, messageID: row.id, thread: thread, identity: identity)
                         case .card(let card):
                             VStack(alignment: .leading, spacing: 4) {
-                                Text(card.title).fontWeight(.semibold)
+                                Text(card.displayTitle(botName: bot?.name)).fontWeight(.semibold)
                                 if !card.subtitle.isEmpty { Text(card.subtitle).font(.caption) }
                                 if card.pending { Label("Waiting for you", systemImage: "hand.raised.fill").font(.caption).foregroundStyle(.orange) }
                                 else if let answer = card.answeredText ?? card.answered { Text(answer).font(.caption) }
@@ -435,6 +442,7 @@ private struct MausMessageBubble: View {
 
 private struct MausCardView: View {
     let card: MausMessage.Card
+    let botName: String?
     let thread: String?
     let identity: UUID
     @State private var answering = false
@@ -442,7 +450,7 @@ private struct MausCardView: View {
     @State private var confirmAllow = false
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(card.title).fontWeight(.semibold)
+            Text(card.displayTitle(botName: botName)).fontWeight(.semibold)
             Text(card.subtitle).font(.caption).textSelection(.enabled)
             if let answer = card.answeredText ?? card.answered { Text(answer).font(.caption) }
             else if card.pending && card.approvalScope != "local-computer" {
@@ -535,6 +543,24 @@ private struct MausToolSummary: View {
                 return .init(id: row.id, name: tool.label ?? tool.name,
                              detail: String((tool.summary ?? tool.input ?? "").prefix(400)), failed: tool.ok == false)
             })
+        }
+    }
+}
+
+private struct MausDraftThumbnail: View {
+    let file: MausDraftFile
+    @State private var thumbnail: NSImage?
+
+    var body: some View {
+        Group {
+            if let thumbnail {
+                ChatDraftImage(data: file.bytes, name: file.name, thumbnail: thumbnail)
+            } else {
+                Label(file.name, systemImage: "photo").lineLimit(1)
+            }
+        }.task(id: file.id) {
+            guard let image = await HermesMediaLoader.thumbnail(file.bytes), !Task.isCancelled else { return }
+            thumbnail = NSImage(cgImage: image, size: .zero)
         }
     }
 }

@@ -58,8 +58,29 @@ class NotchViewModel: NSObject, ObservableObject {
         notchState == .open && currentView == .chat && (attachmentPicker.isActive || imagePreview.isActive)
     }
 
+    @Published private(set) var chatExpanded = false
+    @Published private var previewHeight: CGFloat = 300
+
+    func resetChatPreview() {
+        // Reuse the measured height on rapid reopens instead of springing to
+        // a placeholder and immediately changing the target again.
+        if chatExpanded { chatExpanded = false }
+    }
+
+    func expandChat() {
+        guard notchState == .open, currentView == .chat, !presentingChatPanel, !chatExpanded else { return }
+        chatExpanded = true
+    }
+
+    func measureChat(_ layout: ChatPreviewMetrics) {
+        guard notchState == .open, currentView == .chat, !chatExpanded, !presentingChatPanel,
+              let height = layout.height, height != previewHeight else { return }
+        previewHeight = height
+    }
+
     var chatSize: CGSize {
-        HermesChatLayout.size(on: getScreenFrame(screenUUID)?.size, preferred: HermesAppearance.shared.preferredSize)
+        let limit = HermesChatLayout.size(on: getScreenFrame(screenUUID)?.size, preferred: HermesAppearance.shared.preferredSize)
+        return CGSize(width: limit.width, height: chatExpanded ? limit.height : min(limit.height, previewHeight))
     }
 
     var bottomClearance: CGFloat { effectiveClosedNotchHeight == 0 ? 10 : 0 }

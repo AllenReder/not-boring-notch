@@ -393,7 +393,7 @@ struct HermesComposer: View {
                 ForEach(files.attachments) { item in
                     HStack(spacing: 4) {
                         if let thumbnail = files.thumbnails[item.id] {
-                            HermesDraftImage(attachment: item, thumbnail: thumbnail)
+                            ChatDraftImage(data: item.data, name: item.name, thumbnail: thumbnail)
                         } else if VoiceNote.isVoiceNote(item.name) {
                             icon(player == nil ? "play.fill" : "stop.fill",
                                  player == nil ? "Play recording" : "Stop playback") { preview(item) }
@@ -484,14 +484,15 @@ struct HermesComposer: View {
 
 /// A draft uses the same bytes that will be sent, even when the original
 /// file was pasted or converted to another format during import.
-private struct HermesDraftImage: View {
-    let attachment: Attachment
+struct ChatDraftImage: View {
+    let data: Data
+    let name: String
     let thumbnail: NSImage
     @Environment(HermesImagePreview.self) private var preview
     @State private var commands = HermesImageCommands()
 
     private var asset: HermesImageAsset? {
-        HermesImageAsset(data: attachment.data, path: attachment.name)
+        HermesImageAsset(data: data, path: name)
     }
 
     var body: some View {
@@ -500,9 +501,9 @@ private struct HermesDraftImage: View {
             .clipShape(RoundedRectangle(cornerRadius: 9))
             .contentShape(Rectangle())
             .onTapGesture(count: 2) { open() }
-            .accessibilityLabel(Text(verbatim: attachment.name))
+            .accessibilityLabel(Text(verbatim: name))
             .accessibilityAction { open() }
-            .help(Text(verbatim: attachment.name))
+            .help(Text(verbatim: name))
             .contextMenu {
                 if let asset {
                     HermesImageMenu(asset: asset, commands: commands, preview: preview)

@@ -1,3 +1,4 @@
+// SOURCES: NotBoringNotch/components/Hermes/MausBotTransport.swift
 import Foundation
 
 @main
@@ -119,6 +120,12 @@ struct MausBotTransportTests {
         let answered = try JSONDecoder().decode(MausMessage.self, from: Data("""
         {"id":"answer","role":"bot","kind":"options","card":{"title":"approve","subtitle":"test","options":["Allow"],"requestId":"r1","requestType":"permission","answered":"allow"}}
         """.utf8))
+        let question = try JSONDecoder().decode(MausMessage.Card.self, from: Data(#"""
+        {"title":"Your bot has a question","subtitle":"Choose","options":[],"answered":"A"}
+        """#.utf8))
+        precondition(question.displayTitle(botName: "小星") == "小星 have a question")
+        precondition(question.displayTitle(botName: nil) == question.title)
+        precondition(pending.card?.displayTitle(botName: "小星") == "approve")
         precondition(MausMessage.pendingCards([pending]).count == 1)
         precondition(MausMessage.pendingCards([pending, answered]).isEmpty)
         print("MausBot transport fixtures passed")
