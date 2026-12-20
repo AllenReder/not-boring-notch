@@ -47,6 +47,8 @@ final class MausBotStore {
     private var liveItem: String?
     private var sessionID: String?
     @ObservationIgnored private var transport: MausTransport?
+    @ObservationIgnored private let avatarCache = NSCache<NSString, NSData>()
+    @ObservationIgnored private var avatarLoads: [String: Task<Data?, Never>] = [:]
     @ObservationIgnored private var connection: Task<Void, Never>?
     @ObservationIgnored private var generation = UUID()
     @ObservationIgnored private var visit = UUID()
@@ -134,6 +136,7 @@ final class MausBotStore {
     private func disconnect() {
         saveDraft()
         generation = UUID(); visit = UUID(); mediaIdentity = UUID()
+        avatarLoads.values.forEach { $0.cancel() }; avatarLoads = [:]; avatarCache.removeAllObjects()
         connection?.cancel(); connection = nil; transport = nil
         endpoint = nil; sessionID = nil; paired = false; online = false; connecting = false
         bots = []; selectedID = nil; messages = []; localEchoes = [:]; expectingReply = []
@@ -512,6 +515,24 @@ final class MausBotStore {
     func media(_ path: String) async throws -> Data {
         guard let transport, let route = MausEndpoint.mediaRoute(path) else { throw MausError.invalidRoute }
         return try await transport.data(transport.request(route))
+    }
+    func avatarData(_ path: String) async -> Data? {
+        if let data = avatarCache.object(forKey: path as NSString) { return data as Data }
+        if let existing = avatarLoads[path] { return await existing.value }
+        let identity = mediaIdentity
+        avatarCache.countLimit = 48
+        avatarCache.totalCostLimit = 8 * 1024 * 1024
+        let task: Task<Data?, Never> = Task { [weak self] in
+            guard let self, let data = try? await self.media(path),
+                  self.mediaIdentity == identity, !Task.isCancelled else { return nil }
+            return data
+        }
+        avatarLoads[path] = task
+        let data = await task.value
+        guard mediaIdentity == identity else { return nil }
+        avatarLoads[path] = nil
+        if let data { avatarCache.setObject(data as NSData, forKey: path as NSString, cost: data.count) }
+        return data
     }
     func refreshActivity() {
         guard provider == .mausBot else { return }

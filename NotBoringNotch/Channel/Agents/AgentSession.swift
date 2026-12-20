@@ -161,6 +161,15 @@ struct AgentSession: Equatable {
     }
 }
 
+/// A chat portrait is scoped to its actual gateway and carries its own turn
+/// state. A bare bot ID cannot distinguish two backends or two accounts.
+struct ChatAgentPortrait: Equatable, Identifiable {
+    let destination: ChannelOpenTarget
+    let name: String
+    let isWorking: Bool
+    var id: ChannelOpenTarget { destination }
+}
+
 /// What the closed notch and its arbiter need to know, in one value.
 struct AgentSummary: Equatable {
     var working = 0
@@ -171,10 +180,10 @@ struct AgentSummary: Equatable {
     /// does not change hands each time another session is heard from.
     var leadKind: AgentKind?
     /// Up to three Bot portraits for the right wing, in Inbox priority order.
-    var hermesBotIDs: [String] = []
-    var hermesWaiting = 0
+    var chatPortraits: [ChatAgentPortrait] = []
+    var chatWaiting = 0
 
-    /// Hermes is already represented by the portraits on the right.
+    /// Chat agents are already represented by the portraits on the right.
     var leftMarkKinds: [AgentKind] { kinds.filter { $0 != .hermes } }
 
     var isEmpty: Bool { working + waiting == 0 }

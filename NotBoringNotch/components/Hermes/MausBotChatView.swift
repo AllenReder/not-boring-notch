@@ -350,28 +350,6 @@ struct MausBotChatView: View {
     }
 }
 
-private struct MausBotAvatar: View {
-    let bot: MausBot
-    let size: CGFloat
-    @State private var image: NSImage?
-    var body: some View {
-        Group {
-            if let image { Image(nsImage: image).resizable().scaledToFill() }
-            else {
-                ZStack {
-                    Circle().fill(.cyan.opacity(0.25))
-                    Text(String(bot.name.prefix(1))).font(.system(size: size * 0.48, weight: .semibold))
-                }
-            }
-        }.frame(width: size, height: size).clipShape(Circle())
-            .task(id: bot.avatarUrl) {
-                image = nil
-                guard let path = bot.avatarUrl, let data = try? await MausBotStore.shared.media(path), !Task.isCancelled else { return }
-                image = NSImage(data: data)
-            }
-    }
-}
-
 private extension MausChatRow {
     var flightID: ChatFlightID? {
         guard case let .message(row) = self, row.outgoing, let id = row.sendId else { return nil }
