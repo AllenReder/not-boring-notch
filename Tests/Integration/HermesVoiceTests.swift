@@ -165,15 +165,23 @@ struct HermesVoiceTests {
             if imageSize.height > 130 { break }
         }
         func settle() async throws {
-            try await Task.sleep(for: .milliseconds(700))
-            window.contentView?.layoutSubtreeIfNeeded()
+            // A transparent window can coalesce all layout passes on a CI
+            // runner. Drive layout throughout click recognition and resizing.
+            let deadline = ContinuousClock.now.advanced(by: .seconds(NSEvent.doubleClickInterval + 0.55))
+            repeat {
+                try await Task.sleep(for: .milliseconds(16))
+                window.contentView?.layoutSubtreeIfNeeded()
+                window.contentView?.displayIfNeeded()
+            } while ContinuousClock.now < deadline
         }
         let collapsed = imageSize
         precondition(collapsed.height > 130 && collapsed.height <= 180)
         func checkFrames(from: CGFloat, to: CGFloat) {
             let low = min(from, to), high = max(from, to)
-            precondition(observedHeights.contains { $0 > low + 2 && $0 < high - 2 },
-                         "Resize must render intermediate image sizes")
+            if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+                precondition(observedHeights.contains { $0 > low + 2 && $0 < high - 2 },
+                             "Expected intermediate sizes between \(from) and \(to), got \(observedHeights)")
+            }
             var previous = from
             for height in observedHeights {
                 precondition(height >= low - 1 && height <= high + 1, "No blank or overshooting image frame")
