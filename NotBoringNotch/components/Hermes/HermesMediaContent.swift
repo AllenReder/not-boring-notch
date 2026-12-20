@@ -222,16 +222,24 @@ struct ChatMediaImage: View {
     }
 
     @Environment(HermesImagePreview.self) private var preview
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var commands = HermesImageCommands()
     @State private var hovering = false
     @State private var image: Loaded?
     @State private var expanded = false
+    @State private var expansion: CGFloat = 0
+    @State private var resizeTask: Task<Void, Never>?
     @State private var failed = false
     @State private var attempt = 0
 
     var body: some View {
         HermesMediaConsent(path: source.webConsentPath ?? "", available: image != nil) {
             content.task(id: source.isCurrent() ? attempt : nil) { await load() }
+        }
+        .onDisappear {
+            resizeTask?.cancel()
+            resizeTask = nil
+            expansion = expanded ? 1 : 0
         }
     }
 
@@ -275,7 +283,9 @@ struct ChatMediaImage: View {
         let image = loaded.thumbnail
         let asset = loaded.original
         let size = CGSize(width: image.width, height: image.height)
-        let scale = min((expanded ? 450 : 272) / size.width, (expanded ? 350 : 180) / size.height, 1)
+        let collapsedScale = min(272 / size.width, 180 / size.height, 1)
+        let expandedScale = min(450 / size.width, 350 / size.height, 1)
+        let scale = collapsedScale + (expandedScale - collapsedScale) * expansion
         let visible = hovering || commands.receipt != nil || commands.saving
         let shape = RoundedRectangle(cornerRadius: 12)
         return Image(decorative: image, scale: 1)
@@ -317,13 +327,36 @@ struct ChatMediaImage: View {
     }
 
     private func toggle() {
-        // Resizing a message also changes the LazyVStack's scroll extent.
-        // An animated layout transaction can move the bottom anchor while the
-        // image is being clipped to its smaller frame, exposing a blank frame.
-        // Commit the thumbnail and the scroll layout together; hover controls
-        // retain their own independent fade animation.
+        resizeTask?.cancel()
+        expanded.toggle()
+        let from = expansion
+        let to: CGFloat = expanded ? 1 : 0
+        guard !reduceMotion, from != to else {
+            resizeTask = nil
+            commitExpansion(to)
+            return
+        }
+
+        // Animate the image's actual layout size, not the surrounding chat.
+        // Each frame commits with a non-animated transaction so the scroll
+        // view can follow its bottom anchor without a competing animation.
+        // A second click reverses smoothly from the currently displayed size.
+        resizeTask = Task { @MainActor in
+            let start = ProcessInfo.processInfo.systemUptime
+            let duration = 0.26 * Double(abs(to - from))
+            while !Task.isCancelled {
+                let progress = min(1, (ProcessInfo.processInfo.systemUptime - start) / duration)
+                let eased = CGFloat(progress * progress * (3 - 2 * progress))
+                commitExpansion(from + (to - from) * eased)
+                if progress == 1 { resizeTask = nil; return }
+                do { try await Task.sleep(for: .milliseconds(16)) } catch { return }
+            }
+        }
+    }
+
+    private func commitExpansion(_ value: CGFloat) {
         var transaction = Transaction(animation: nil)
         transaction.disablesAnimations = true
-        withTransaction(transaction) { expanded.toggle() }
+        withTransaction(transaction) { expansion = value }
     }
 }

@@ -135,11 +135,15 @@ struct HermesVoiceTests {
                                               item: message, chat: chat) { Text(verbatim: $0) })
         }
         var imageSize = CGSize.zero
+        var observedHeights: [CGFloat] = []
         window.contentView = NSHostingView(rootView:
             ScrollView {
                 LazyVStack(spacing: 0) {
                     Color.clear.frame(height: 200)
-                    image.onGeometryChange(for: CGSize.self) { $0.size } action: { imageSize = $0 }
+                    image.onGeometryChange(for: CGSize.self) { $0.size } action: {
+                        imageSize = $0
+                        observedHeights.append($0.height)
+                    }
                 }
             }
             .defaultScrollAnchor(.bottom)
@@ -166,15 +170,32 @@ struct HermesVoiceTests {
         }
         let collapsed = imageSize
         precondition(collapsed.height > 130 && collapsed.height <= 180)
+        func checkFrames(from: CGFloat, to: CGFloat) {
+            let low = min(from, to), high = max(from, to)
+            precondition(observedHeights.contains { $0 > low + 2 && $0 < high - 2 },
+                         "Resize must render intermediate image sizes")
+            var previous = from
+            for height in observedHeights {
+                precondition(height >= low - 1 && height <= high + 1, "No blank or overshooting image frame")
+                precondition(to > from ? height >= previous - 1 : height <= previous + 1,
+                             "Image must resize monotonically")
+                previous = height
+            }
+        }
         for _ in 0..<3 {
+            observedHeights.removeAll()
             click(1)
             try await settle()
-            precondition(!preview.isActive && imageSize.height > collapsed.height + 20,
+            let large = imageSize.height
+            precondition(!preview.isActive && large > collapsed.height + 20,
                          "Single click must expand inline")
+            checkFrames(from: collapsed.height, to: large)
+            observedHeights.removeAll()
             click(1)
             try await settle()
             precondition(!preview.isActive && abs(imageSize.height - collapsed.height) < 1,
                          "Second single click must restore the original thumbnail")
+            checkFrames(from: large, to: collapsed.height)
         }
         click(1)
         try await Task.sleep(for: .milliseconds(40))
