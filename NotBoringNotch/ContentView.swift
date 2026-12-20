@@ -545,7 +545,7 @@ struct ContentView: View {
             // Only retain the previous screen's chat while completely closed.
             // A new keyboard visit always gets a fresh focus handler and editor.
             if !coordinator.screenLocked && (chatVisit != nil || (vm.notchState == .closed && keyboard == nil)) {
-                HermesChatSlot(active: chatVisit != nil) {
+                PortableChatSlot(active: chatVisit != nil) {
                     if let chatVisit, vm.owns(chatVisit) { vm.close() }
                 }
                 .environment(vm.attachmentPicker)

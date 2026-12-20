@@ -43,9 +43,10 @@ struct LauncherView: View {
     }
 
     private var results: Results {
-        if let search = HermesLauncher(query: query, bots: HermesChatStore.shared.launcherBots.map {
+        let bots = MausBotStore.shared.provider == .mausBot ? MausBotStore.shared.bots.map { HermesLauncher.Bot(id: $0.id, name: $0.name, profile: $0.id) } : HermesChatStore.shared.launcherBots.map {
             HermesLauncher.Bot(id: $0.id, name: $0.name, profile: $0.details?.profile ?? $0.id)
-        }) {
+        }
+        if let search = HermesLauncher(query: query, bots: bots) {
             return .bots(search)
         }
         return .apps(LauncherList(apps: model.apps, recents: recentApps, query: query, metrics: metrics))
@@ -164,8 +165,8 @@ struct LauncherView: View {
     private func botRows(_ search: HermesLauncher) -> some View {
         if search.matches.isEmpty {
             Group {
-                if HermesChatStore.shared.gatewayID == nil {
-                    Button("Sign in to Hermes…") {
+                if MausBotStore.shared.provider == .mausBot ? !MausBotStore.shared.paired : HermesChatStore.shared.gatewayID == nil {
+                    Button("Open Chat Settings…") {
                         guard vm.owns(visit) else { return }
                         vm.close()
                         SettingsWindowController.shared.showHermesSettings()
@@ -270,8 +271,14 @@ struct LauncherView: View {
     }
 
     private func compose(to bot: HermesLauncher.Bot, draft: String) {
+        guard vm.owns(visit) else { return }
+        if MausBotStore.shared.provider == .mausBot {
+            MausBotStore.shared.select(bot.id, prefill: draft)
+            coordinator.select(.chat, on: vm)
+            return
+        }
         let store = HermesChatStore.shared
-        guard vm.owns(visit), store.launcherBots.contains(where: { $0.id == bot.id }) else { return }
+        guard store.launcherBots.contains(where: { $0.id == bot.id }) else { return }
         store.select(bot.id, prefill: draft)
         coordinator.select(.chat, on: vm)
     }

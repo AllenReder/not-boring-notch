@@ -55,6 +55,13 @@ final class HermesActivityBridge: ObservableObject {
 
     @discardableResult
     func open(gatewayID: String, botID: String, on model: NotchViewModel) -> Bool {
+        if MausBotStore.shared.provider == .mausBot {
+            let maus = MausBotStore.shared
+            guard allowed, !coordinator.screenLocked, maus.gatewayID == gatewayID, maus.bots.contains(where: { $0.id == botID }) else { return false }
+            coordinator.select(.chat, on: model)
+            maus.select(botID)
+            return true
+        }
         guard allowed, !coordinator.screenLocked, store.gatewayID == gatewayID,
               store.allBots.contains(where: { $0.id == botID }) else { return false }
         coordinator.select(.chat, on: model)
@@ -70,7 +77,10 @@ final class HermesActivityBridge: ObservableObject {
         }
     }
 
+    func refreshBackend() { refresh() }
+
     private func refresh() {
+        guard MausBotStore.shared.provider == .hermes else { return }
         let current = store.gatewayID
         if gatewayID != current {
             HermesVoiceClip.stopCurrent()
@@ -103,7 +113,7 @@ final class HermesActivityBridge: ObservableObject {
     }
 
     private func received(_ alert: AgentAlert, from contact: HermesKit.Contact) {
-        guard allowed, !coordinator.screenLocked, contact.kind == .agent,
+        guard MausBotStore.shared.provider == .hermes, allowed, !coordinator.screenLocked, contact.kind == .agent,
               let current = store.gatewayID else { return }
         if current != gatewayID { refresh() }
         let bot = HermesActivity(gatewayID: current, botID: contact.id, name: contact.name)

@@ -677,7 +677,7 @@ struct HermesGlassTransform {
     }
 }
 
-private struct HermesEditor: NSViewRepresentable {
+struct HermesEditor: NSViewRepresentable {
     @Binding var text: String
     @Environment(HermesSendFlight.self) private var flight
     let font: NSFont

@@ -422,6 +422,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         NotchChannel.shared.start()
         HermesChatStore.shared.start()
         HermesActivityBridge.shared.start()
+        MausBotStore.shared.start()
 
         if !HermesChatStore.shared.demo {
             AgentHooksController.shared.repairInstalledAgents()

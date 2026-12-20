@@ -56,8 +56,10 @@ class NotchViewCoordinator: ObservableObject {
         if previous.tab == .chat {
             if tabs.keyboard?.tab == .chat {
                 HermesChatStore.shared.setFocused(false)
+                MausBotStore.shared.setFocused(false)
             } else {
                 HermesChatStore.shared.setVisible(false)
+                MausBotStore.shared.setVisible(false)
             }
             previous.host?.attachmentPicker.cancel()
             previous.host?.imagePreview.dismiss()

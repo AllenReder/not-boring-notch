@@ -1,0 +1,42 @@
+import Foundation
+
+@main
+struct MausBotTransportTests {
+    static func main() throws {
+        let endpoint = try MausEndpoint("https://example.com/")
+        precondition(endpoint.key == "https://example.com")
+        let route = try endpoint.url("/api/threads/t1/messages", query: [.init(name: "before", value: "a+b")])
+        precondition(route.host == "example.com")
+        precondition(URLComponents(url: route, resolvingAgainstBaseURL: false)?.queryItems?.first?.value == "a+b")
+        for address in ["http://example.com", "https://user:pass@example.com", "https://example.com/secret", "https://example.com?x=1"] {
+            precondition((try? MausEndpoint(address)) == nil)
+        }
+        precondition((try? MausEndpoint("http://127.0.0.1:8810")) != nil)
+        precondition((try? endpoint.url("//evil.example/api/events")) == nil)
+        precondition((try? endpoint.url("/api/../secret")) == nil)
+        precondition(MausEndpoint.mediaRoute("/api/attachments/abc-123.mp3") == "/api/attachments/abc-123.mp3")
+        precondition(MausEndpoint.mediaRoute("/api/attachments/password.txt") == nil)
+        let roster = try JSONDecoder().decode(MausRoster.self, from: Data("""
+        {"cursor":"epoch:12","bots":[{"id":"b","name":"Bot","threadId":"other","mainThreadId":"main","avatarUrl":null,
+        "tasks":[{"threadId":"main","busy":true,"activity":"working"}]}]}
+        """.utf8))
+        precondition(roster.bots[0].main == "main")
+        precondition(roster.bots[0].mainActivity == "working")
+        let event = try JSONDecoder().decode(MausEvent.self, from: Data("""
+        {"kind":"message","threadId":"main","message":{"id":"m","role":"bot","kind":"text","text":"hello",
+        "attachments":[{"kind":"audio","path":"abc-123.mp3","mime":"audio/mpeg","durationMs":2300,"text":"hello"}]}}
+        """.utf8))
+        precondition(event.message?.attachments?.first?.kind == "audio")
+        let delta = try JSONDecoder().decode(MausEvent.self, from: Data("""
+        {"kind":"runtime","event":{"type":"content.delta","threadId":"main","streamKind":"assistant_text","delta":"hi","itemId":"i"}}
+        """.utf8))
+        precondition(delta.event?.delta == "hi")
+        let client = MausTransport(endpoint: endpoint, token: "test-fixture")
+        let request = try client.request("/api/bots/b/messages", method: "POST",
+                                         body: ["threadId":"main","sendId":"test-id","text":"sample"])
+        precondition(request.value(forHTTPHeaderField: "Authorization") == "Bearer test-fixture")
+        let body = try JSONSerialization.jsonObject(with: request.httpBody!) as! [String: String]
+        precondition(body["threadId"] == "main" && body["sendId"] == "test-id")
+        print("MausBot transport fixtures passed")
+    }
+}
