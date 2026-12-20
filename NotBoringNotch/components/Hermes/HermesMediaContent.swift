@@ -317,6 +317,13 @@ struct ChatMediaImage: View {
     }
 
     private func toggle() {
-        withAnimation(.snappy) { expanded.toggle() }
+        // Resizing a message also changes the LazyVStack's scroll extent.
+        // An animated layout transaction can move the bottom anchor while the
+        // image is being clipped to its smaller frame, exposing a blank frame.
+        // Commit the thumbnail and the scroll layout together; hover controls
+        // retain their own independent fade animation.
+        var transaction = Transaction(animation: nil)
+        transaction.disablesAnimations = true
+        withTransaction(transaction) { expanded.toggle() }
     }
 }

@@ -119,7 +119,7 @@ struct HermesVoiceTests {
             panel.ignoresMouseEvents = true
             panel.orderFrontRegardless()
         }
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 300, height: 200),
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 540, height: 420),
                               styleMask: .borderless, backing: .buffered, defer: false)
         window.alphaValue = 0
         let media = HermesMediaParts.split(body, item: message, chat: chat)
@@ -134,27 +134,52 @@ struct HermesVoiceTests {
             image = AnyView(HermesMediaContent(parts: media.parts, transcripts: media.transcripts,
                                               item: message, chat: chat) { Text(verbatim: $0) })
         }
-        window.contentView = NSHostingView(rootView: image.frame(width: 300, height: 200).environment(preview))
+        var imageSize = CGSize.zero
+        window.contentView = NSHostingView(rootView:
+            ScrollView {
+                LazyVStack(spacing: 0) {
+                    Color.clear.frame(height: 200)
+                    image.onGeometryChange(for: CGSize.self) { $0.size } action: { imageSize = $0 }
+                }
+            }
+            .defaultScrollAnchor(.bottom)
+            .frame(width: 540, height: 420)
+            .environment(preview))
         window.orderFrontRegardless()
         defer { preview.dismiss(); window.orderOut(nil) }
         func click(_ count: Int) {
             for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
-                window.sendEvent(NSEvent.mouseEvent(with: type, location: NSPoint(x: 150, y: 100),
+                window.sendEvent(NSEvent.mouseEvent(with: type, location: NSPoint(x: 270, y: 75),
                     modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
                     windowNumber: window.windowNumber, context: nil, eventNumber: count,
                     clickCount: count, pressure: 1)!)
             }
         }
-        for _ in 0..<10 {
-            try await Task.sleep(for: .milliseconds(150))
+        for _ in 0..<15 {
+            try await Task.sleep(for: .milliseconds(100))
             window.contentView?.layoutSubtreeIfNeeded()
-            click(1)
-            try await Task.sleep(for: .milliseconds(40))
-            precondition(!preview.isActive, "Single click must stay inline")
-            click(2)
-            try await Task.sleep(for: .milliseconds(70))
-            if preview.isActive { break }
+            if imageSize.height > 130 { break }
         }
+        func settle() async throws {
+            try await Task.sleep(for: .milliseconds(700))
+            window.contentView?.layoutSubtreeIfNeeded()
+        }
+        let collapsed = imageSize
+        precondition(collapsed.height > 130 && collapsed.height <= 180)
+        for _ in 0..<3 {
+            click(1)
+            try await settle()
+            precondition(!preview.isActive && imageSize.height > collapsed.height + 20,
+                         "Single click must expand inline")
+            click(1)
+            try await settle()
+            precondition(!preview.isActive && abs(imageSize.height - collapsed.height) < 1,
+                         "Second single click must restore the original thumbnail")
+        }
+        click(1)
+        try await Task.sleep(for: .milliseconds(40))
+        click(2)
+        try await Task.sleep(for: .milliseconds(100))
         guard let panel = preview.panel else { fatalError("Double click must open the image") }
         precondition(panel.title == (companion ? "companion.png" : "search-desktop.png"))
         checkZoom(panel)
