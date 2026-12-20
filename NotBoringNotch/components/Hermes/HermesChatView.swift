@@ -487,6 +487,15 @@ struct TelegramHistory<Row: Identifiable, RowContent: View, LiveContent: View, E
             default: break
             }
         }
+        // Lazy row estimates can leave the preview a few points short of
+        // the bottom even within the normal 12 pt follow tolerance.
+        .onScrollGeometryChange(for: CGFloat.self) { geometry in
+            previewing ? max(0, geometry.contentSize.height - geometry.visibleRect.maxY) : 0
+        } action: { _, gap in
+            if gap > 1, previewing, following, !scrolling, pageAnchor == nil {
+                position.scrollTo(edge: .bottom)
+            }
+        }
         .onScrollGeometryChange(for: Bool.self) { Self.atEnd($0) } action: { _, atEnd in
             flight.nearBottom = atEnd
             if atEnd || scrolling { following = atEnd }

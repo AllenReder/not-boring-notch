@@ -111,15 +111,22 @@ enum HermesHistoryTests {
         try await wait { (transcript()?.documentView?.bounds.height ?? 0) > size.height }
         guard let scroll = transcript(), let document = scroll.documentView else { fatalError("Missing history") }
 
-        func visibleRows(in scroll: NSScrollView) -> [Int] {
+        func visibleRows(in scroll: NSScrollView, minimumHeight: CGFloat = 1) -> [Int] {
             guard let document = scroll.documentView else { return [] }
             let viewport = scroll.documentVisibleRect
             return descendants(document).compactMap { view -> (Int, CGFloat)? in
                 guard let marker = view as? HermesHistoryMarker.Marker, !marker.isHiddenOrHasHiddenAncestor,
                       let id = marker.messageID, let row = rows[id] else { return nil }
                 let bounds = document.convert(view.bounds, from: view)
-                return viewport.intersection(bounds).height > 1 ? (row, bounds.minY) : nil
+                return viewport.intersection(bounds).height > minimumHeight ? (row, bounds.minY) : nil
             }.sorted { $0.1 < $1.1 }.map(\.0)
+        }
+
+        func showsRecentPair() -> Bool {
+            // Classic scrollers can expose a sliver of the prior footer as
+            // the lazy document settles. Allow only the 6 pt bottom inset.
+            let gap = document.bounds.maxY - scroll.documentVisibleRect.maxY
+            return abs(gap) <= 6 && visibleRows(in: scroll, minimumHeight: 6) == [54, 55]
         }
 
         let locked = (CGSessionCopyCurrentDictionary() as? [String: Any])?["CGSSessionScreenIsLocked"] as? Bool == true
@@ -156,9 +163,9 @@ enum HermesHistoryTests {
             try await Task.sleep(for: .milliseconds(16))
         }
         try await wait(atLatest)
-        try await wait { preview.measurements > 0 && visibleRows(in: scroll) == [54, 55] }
+        try await wait { preview.measurements > 0 && showsRecentPair() }
         try await Task.sleep(for: .milliseconds(350))
-        precondition(preview.measurements < 12 && visibleRows(in: scroll) == [54, 55])
+        precondition(preview.measurements < 12 && showsRecentPair())
         let bottom = scroll.convert(scroll.bounds, to: nil).minY
         preview.active = false
         try await wait { atLatest() && visibleRows(in: scroll).count > 2 }
@@ -188,7 +195,7 @@ enum HermesHistoryTests {
         try await scrollToEdge(top: false)
         try await wait(atLatest)
         preview.active = true
-        try await wait { visibleRows(in: scroll) == [54, 55] }
+        try await wait { showsRecentPair() }
         print("Passed: recent pair, expansion, reopen, 55 messages, two history loads, anchored rows 36 and 16, first and latest messages")
     }
 }
