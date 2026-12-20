@@ -13,6 +13,7 @@ struct MausBot: Decodable, Identifiable, Equatable {
         let threadId: String
         let busy: Bool?
         let activity: String?
+        let unread: Bool?
     }
     let id: String
     let name: String
@@ -22,6 +23,18 @@ struct MausBot: Decodable, Identifiable, Equatable {
     let tasks: [Thread]?
     let busy: Bool?
     let activity: String?
+    let unread: Bool?
+    var mainUnread: Bool {
+        if let state = tasks?.first(where: { $0.threadId == main }), let unread = state.unread { return unread }
+        return main == threadId && unread == true
+    }
+    func mergingTasks(from previous: MausBot) -> MausBot {
+        let incoming = tasks ?? []
+        let ids = Set(incoming.map(\.threadId))
+        return MausBot(id: id, name: name, threadId: threadId, mainThreadId: mainThreadId ?? previous.mainThreadId,
+                       avatarUrl: avatarUrl, tasks: incoming + (previous.tasks ?? []).filter { !ids.contains($0.threadId) },
+                       busy: busy, activity: activity, unread: unread)
+    }
     var main: String? { mainThreadId.flatMap { $0.isEmpty ? nil : $0 } }
     var mainActivity: String? {
         if let state = tasks?.first(where: { $0.threadId == main }) {
@@ -101,6 +114,16 @@ struct MausMessage: Decodable, Identifiable, Equatable {
     }
     var shown: Bool { kind != "screen" && kind != "compaction" && kind != "subagent" }
 
+    static func pendingCards(_ rows: [MausMessage]) -> [Card] {
+        var latest: [String: Card] = [:], order: [String] = []
+        for row in rows {
+            guard let card = row.card, let id = card.requestId else { continue }
+            if latest[id] == nil { order.append(id) }
+            latest[id] = card
+        }
+        return order.compactMap { latest[$0] }.filter(\.pending)
+    }
+
     static func visibleRows(_ rows: [MausMessage]) -> [MausMessage] {
         let digests = Set(rows.filter { $0.kind == "digest" }.compactMap(\.turnId))
         return rows.filter { row in
@@ -138,6 +161,34 @@ enum MausChatRow: Identifiable {
         return result
     }
 }
+/// Reconcile a page with the local document. Loaded older history is kept when
+/// the newest snapshot overlaps it; async SSE changes that land during the
+/// request win over the older HTTP copy. A disjoint branch is authoritative.
+enum MausHistoryPages {
+    static func unique(_ rows: [MausMessage]) -> [MausMessage] {
+        var result: [MausMessage] = [], positions: [String: Int] = [:]
+        for row in rows {
+            if let i = positions[row.id] { result[i] = row }
+            else { positions[row.id] = result.count; result.append(row) }
+        }
+        return result
+    }
+
+    static func merge(page: MausPage, before: [MausMessage], current: [MausMessage],
+                      previousHasMore: Bool, older: Bool) -> (rows: [MausMessage], hasMore: Bool) {
+        if older { return (unique(page.messages + current), page.hasMore == true) }
+        let snapshot = Dictionary(uniqueKeysWithValues: unique(before).map { ($0.id, $0) })
+        let changed = current.filter { snapshot[$0.id] != $0 }
+        let prefix = page.messages.first.flatMap { first in current.firstIndex { $0.id == first.id } }.map { Array(current.prefix($0)) } ?? []
+        let base = unique(prefix + page.messages)
+        let baseIDs = Set(base.map(\.id))
+        // Update a retained row with a later message.patch; do not resurrect an
+        // old row removed by an authoritative branch change.
+        let concurrent = changed.filter { snapshot[$0.id] == nil || baseIDs.contains($0.id) }
+        return (unique(base + concurrent), prefix.isEmpty ? page.hasMore == true : previousHasMore)
+    }
+}
+
 struct MausPage: Decodable {
     let messages: [MausMessage]
     let hasMore: Bool?
@@ -198,6 +249,7 @@ struct MausEvent: Decodable {
     let threadId: String?
     let message: MausMessage?
     let bot: MausBot?
+    let tasksPartial: Bool?
     let botId: String?
     let event: Runtime?
 }

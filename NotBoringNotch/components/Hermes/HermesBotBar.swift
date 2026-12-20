@@ -1,12 +1,62 @@
 import HermesKit
 import SwiftUI
 
-struct HermesBotBar: View {
-    private let store = HermesChatStore.shared
+enum ChatBotAttention: Equatable {
+    case idle, unread, working, waiting
+    var indicator: Color? {
+        switch self {
+        case .idle: nil
+        case .unread: .cyan
+        case .working: .mint
+        case .waiting: .orange
+        }
+    }
+    var accessibilityStatus: Text {
+        switch self {
+        case .idle: Text("")
+        case .unread: Text("Unread")
+        case .working: Text("Working…")
+        case .waiting: Text("Needs your attention")
+        }
+    }
+}
+struct ChatBotTab: Identifiable {
+    let id: String
+    let name: String
+    let handle: String
+    let attention: ChatBotAttention
+}
+
+enum ChatConnectionStatus {
+    case online, connecting, offline(String)
+}
+
+struct ChatConnectionIndicator: View {
+    let status: ChatConnectionStatus
+    let reconnect: () -> Void
+    var body: some View {
+        switch status {
+        case .online: EmptyView()
+        case .connecting: ProgressView().controlSize(.small).frame(width: 32)
+        case let .offline(reason):
+            Button(action: reconnect) {
+                Image(systemName: "wifi.slash").foregroundStyle(.orange)
+                    .frame(width: 30, height: 30).contentShape(Circle())
+            }.accessibilityLabel("Reconnect").help(reason)
+        }
+    }
+}
+
+/// One recipient bar, including unread/working markers and connection control.
+struct TelegramBotBar<Avatar: View>: View {
+    let bots: [ChatBotTab]
+    let selected: String?
+    let status: ChatConnectionStatus
+    let select: (String) -> Void
+    let reconnect: () -> Void
+    @ViewBuilder let avatar: (ChatBotTab) -> Avatar
 
     var body: some View {
-        let bots = store.bots
-        let selected = store.selectedID
         let byName = Dictionary(grouping: bots, by: \.name)
         GeometryReader { geometry in
             let width = geometry.size.width
@@ -15,53 +65,31 @@ struct HermesBotBar: View {
                 ScrollView(.horizontal) {
                     HStack(spacing: 0) {
                         ForEach(bots.enumerated(), id: \.element.id) { index, bot in
-                            BotTab(bot: bot, position: index + 1, width: slot, selected: selected == bot.id,
-                                   duplicate: (byName[bot.name]?.count ?? 0) > 1) {
-                                store.select(bot.id)
-                            }
+                            TelegramBotTab(bot: bot, position: index + 1, width: slot, selected: selected == bot.id,
+                                           duplicate: (byName[bot.name]?.count ?? 0) > 1,
+                                           select: { select(bot.id) }, avatar: { avatar(bot) })
                         }
-                    }
-                    .frame(minWidth: width, alignment: .center)
+                    }.frame(minWidth: width, alignment: .center)
                 }
                 .scrollIndicators(.hidden)
-                .onChange(of: selected, initial: true) { _, id in
-                    if let id { proxy.scrollTo(id) }
-                }
-                .onChange(of: bots.map(\.id)) {
-                    if let selected { proxy.scrollTo(selected) }
-                }
-                .onChange(of: width) {
-                    if let selected { proxy.scrollTo(selected) }
-                }
+                .onChange(of: selected, initial: true) { _, id in if let id { proxy.scrollTo(id) } }
+                .onChange(of: bots.map(\.id)) { if let selected { proxy.scrollTo(selected) } }
+                .onChange(of: width) { if let selected { proxy.scrollTo(selected) } }
             }
         }
-        // Equal insets keep the strip on the chat's centerline, even while reconnecting.
         .padding(.horizontal, 42)
-        .overlay(alignment: .leading) {
-            switch store.model.link {
-            case .online: EmptyView()
-            case .connecting: ProgressView().controlSize(.small).frame(width: 32)
-            case .offline(let reason):
-                Button { store.model.reconnect() } label: {
-                    Image(systemName: "wifi.slash").foregroundStyle(.orange)
-                        .frame(width: 30, height: 30).contentShape(Circle())
-                }
-                .accessibilityLabel("Reconnect")
-                .help(reason)
-            }
-        }
+        .overlay(alignment: .leading) { ChatConnectionIndicator(status: status, reconnect: reconnect) }
         .buttonStyle(.plain)
         .frame(height: 62)
     }
 }
 
-/// Keep the window's Command–digit shortcuts active even without the avatar bar.
-struct HermesBotShortcuts: View {
-    private let store = HermesChatStore.shared
-
+struct TelegramBotShortcuts: View {
+    let bots: [ChatBotTab]
+    let select: (String) -> Void
     var body: some View {
-        ForEach(store.bots.prefix(9).enumerated(), id: \.element.id) { index, bot in
-            Button(bot.name) { store.select(bot.id) }
+        ForEach(bots.prefix(9).enumerated(), id: \.element.id) { index, bot in
+            Button(bot.name) { select(bot.id) }
                 .keyboardShortcut(KeyEquivalent(Character(String(index + 1))), modifiers: .command)
                 .focusable(false)
         }
@@ -72,33 +100,31 @@ struct HermesBotShortcuts: View {
     }
 }
 
-private struct BotTab: View {
-    let bot: HermesKit.Contact
+private struct TelegramBotTab<Avatar: View>: View {
+    let bot: ChatBotTab
     let position: Int
     let width: CGFloat
     let selected: Bool
     let duplicate: Bool
     let select: () -> Void
+    @ViewBuilder let avatar: Avatar
     @State private var hovering = false
 
     var body: some View {
-        let handle = "@" + (bot.details?.profile ?? bot.id)
+        let handle = "@" + bot.handle
         let title = duplicate ? handle : bot.name
         let hint = position <= 9 ? "   ⌘\(position)" : ""
         Button(action: select) {
             VStack(spacing: 3) {
-                HermesAvatar(bot: bot, size: 36)
+                avatar
                     .padding(4)
                     .overlay {
                         Circle().strokeBorder(selected ? Color.accentColor : .white.opacity(hovering ? 0.42 : 0), lineWidth: 2)
                     }
                     .overlay(alignment: .bottomTrailing) {
-                        if let indicator {
-                            Circle()
-                                .fill(indicator)
-                                .frame(width: 11, height: 11)
-                                .overlay(Circle().strokeBorder(.black, lineWidth: 1.8))
-                                .padding(2)
+                        if let indicator = bot.attention.indicator {
+                            Circle().fill(indicator).frame(width: 11, height: 11)
+                                .overlay(Circle().strokeBorder(.black, lineWidth: 1.8)).padding(2)
                         }
                     }
                 Text(verbatim: title)
@@ -113,22 +139,36 @@ private struct BotTab: View {
         .onHover { hovering = $0 }
         .help(Text(verbatim: "\(bot.name) · \(handle)\(hint)"))
         .accessibilityAddTraits(selected ? .isSelected : [])
-        .accessibilityValue(accessibilityStatus)
+        .accessibilityValue(bot.attention.accessibilityStatus)
     }
+}
 
-    private var indicator: Color? {
-        switch bot.activity {
-        case .needsYou: .orange
-        case .working: .mint
-        case .idle: bot.hasUnread ? .cyan : nil
+extension HermesKit.Contact {
+    var chatTab: ChatBotTab {
+        let attention: ChatBotAttention = switch activity {
+        case .needsYou: .waiting
+        case .working: .working
+        case .idle: hasUnread ? .unread : .idle
         }
+        return .init(id: id, name: name, handle: details?.profile ?? id, attention: attention)
     }
-
-    private var accessibilityStatus: Text {
-        switch bot.activity {
-        case .needsYou: Text("Needs your attention")
-        case .working: Text("Working…")
-        case .idle: bot.hasUnread ? Text("Unread") : Text("")
+}
+struct HermesBotBar: View {
+    private let store = HermesChatStore.shared
+    var body: some View {
+        let status: ChatConnectionStatus = switch store.model.link {
+        case .online: .online
+        case .connecting: .connecting
+        case .offline(let reason): .offline(reason)
         }
+        TelegramBotBar(bots: store.bots.map(\.chatTab), selected: store.selectedID, status: status,
+                      select: { store.select($0) }, reconnect: { store.model.reconnect() },
+                      avatar: { tab in
+            if let bot = store.bots.first(where: { $0.id == tab.id }) { HermesAvatar(bot: bot, size: 36) }
+        })
     }
+}
+struct HermesBotShortcuts: View {
+    private let store = HermesChatStore.shared
+    var body: some View { TelegramBotShortcuts(bots: store.bots.map(\.chatTab)) { store.select($0) } }
 }

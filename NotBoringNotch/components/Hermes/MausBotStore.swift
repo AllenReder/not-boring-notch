@@ -34,6 +34,7 @@ final class MausBotStore {
     private(set) var hasMore = false
     private(set) var loading = false
     private(set) var sending = false
+    private(set) var sendRevision = UUID()
     private(set) var liveText = ""
     private(set) var turnID: String?
     private(set) var error: String?
@@ -81,6 +82,7 @@ final class MausBotStore {
     func use(_ value: ChatProvider) {
         guard value != provider else { return }
         saveDraft()
+        HermesVoiceClip.stopCurrent()
         provider = value
         UserDefaults.standard.set(value.rawValue, forKey: "notch.chatProvider")
         NotchChannel.shared.clearHermesAlerts()
@@ -134,6 +136,7 @@ final class MausBotStore {
     }
 
     private func disconnect() {
+        HermesVoiceClip.stopCurrent()
         saveDraft()
         generation = UUID(); visit = UUID(); mediaIdentity = UUID()
         avatarLoads.values.forEach { $0.cancel() }; avatarLoads = [:]; avatarCache.removeAllObjects()
@@ -151,7 +154,12 @@ final class MausBotStore {
         connection?.cancel()
         generation = UUID()
         let key = generation
+        loading = false
+        if pendingSend != nil { uncertain = true }
+        sending = false; online = false
+        liveText = ""; liveItem = nil; turnID = nil
         connecting = true
+        refreshActivity()
         connection = Task { [weak self] in
             guard let self else { return }
             var delay = 1
@@ -299,6 +307,7 @@ final class MausBotStore {
     func reload(older: Bool = false) async {
         guard let transport, let thread, !loading else { return }
         let ticket = visit, key = generation
+        let before = messages
         loading = true
         defer { if visit == ticket && generation == key { loading = false } }
         do {
@@ -310,10 +319,11 @@ final class MausBotStore {
             }
             let page = try await transport.json(MausPage.self, "/api/threads/\(id)/messages", query: query)
             guard ticket == visit, key == generation, !Task.isCancelled else { return }
-            let old = older ? messages : []
-            messages = merge(older ? page.messages + old : page.messages)
+            let merged = MausHistoryPages.merge(page: page, before: before, current: messages,
+                                                previousHasMore: hasMore, older: older)
+            messages = merged.rows
             for row in page.messages { if let id = row.sendId { removeEcho(id, thread: thread) } }
-            hasMore = page.hasMore == true
+            hasMore = merged.hasMore
             loadedThread = thread
             if let pendingSend, pendingSend.thread == thread, messages.contains(where: { $0.sendId == pendingSend.id }) {
                 self.pendingSend = nil; uncertain = false; error = nil
@@ -321,20 +331,12 @@ final class MausBotStore {
             if !older { markRead() }
         } catch { if ticket == visit, key == generation { self.error = error.localizedDescription } }
     }
-    private func merge(_ rows: [MausMessage]) -> [MausMessage] {
-        var result: [MausMessage] = [], positions: [String: Int] = [:]
-        for row in rows {
-            if let i = positions[row.id] { result[i] = row }
-            else { positions[row.id] = result.count; result.append(row) }
-        }
-        return result
-    }
     private func removeEcho(_ id: String, thread: String) {
         localEchoes[thread]?.removeAll { $0.sendId == id }
         if localEchoes[thread]?.isEmpty == true { localEchoes[thread] = nil }
         clearRecovery(id, thread: thread)
     }
-    private func append(_ row: MausMessage) { messages = merge(messages + [row]) }
+    private func append(_ row: MausMessage) { messages = MausHistoryPages.unique(messages + [row]) }
 
     private func consume(_ frame: MausEvent) async {
         switch frame.kind {
@@ -348,8 +350,9 @@ final class MausBotStore {
         case "bot":
             if let bot = frame.bot {
                 let old = thread
-                if let index = bots.firstIndex(where: { $0.id == bot.id }) { bots[index] = bot }
-                else { bots.append(bot) }
+                if let index = bots.firstIndex(where: { $0.id == bot.id }) {
+                    bots[index] = frame.tasksPartial == true ? bot.mergingTasks(from: bots[index]) : bot
+                } else { bots.append(bot) }
                 if selectedID == nil { select(bot.id) }
                 if old != thread { resetHistory(); await reload() }
                 refreshActivity()
@@ -416,6 +419,7 @@ final class MausBotStore {
             editDraft("")
         }
         sending = true; error = nil
+        sendRevision = UUID()
         Task {
             defer { if generation == key { sending = false } }
             guard generation == key, visit == ticket else { return }
@@ -486,7 +490,7 @@ final class MausBotStore {
     }
     func answer(_ card: MausMessage.Card, thread expectedThread: String?, identity: UUID, behavior: String, message: String? = nil) async {
         guard mediaIdentity == identity, thread == expectedThread, card.pending, let client = transport, let thread, let id = card.requestId,
-              messages.contains(where: { $0.card?.requestId == id && $0.card?.pending == true }) else { return }
+              MausMessage.pendingCards(messages).contains(where: { $0.requestId == id }) else { return }
         do {
             var payload: [String: Any] = ["requestId": id, "behavior": behavior]
             if let message { payload["message"] = message }

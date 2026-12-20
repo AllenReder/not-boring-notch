@@ -67,6 +67,27 @@ struct MausBotTransportTests {
         if case let .tools(tools) = liveGroup[1] { precondition(tools.count == 2) }
         else { preconditionFailure("Consecutive tools must collapse into one row") }
         precondition(MausChatRow.project([committed, activity, otherTool, event.message!, digest]).count == 3)
+        let earlier = MausMessage.provisional(id: "older", text: "older", replyTo: nil, at: 0)
+        let extra = MausMessage.provisional(id: "newer", text: "newer", replyTo: nil, at: 2)
+        let page = MausPage(messages: [committed, event.message!], hasMore: true)
+        let merged = MausHistoryPages.merge(page: page, before: [earlier, committed], current: [earlier, committed, extra],
+                                            previousHasMore: false, older: false)
+        precondition(merged.rows.map(\.id) == [earlier.id, committed.id, event.message!.id, extra.id] && !merged.hasMore)
+        let paged = MausHistoryPages.merge(page: MausPage(messages:[earlier], hasMore: false),
+                                            before: [committed], current: [committed, extra], previousHasMore: true, older: true)
+        precondition(paged.rows.map(\.id) == [earlier.id, committed.id, extra.id] && !paged.hasMore)
+        let partial = try JSONDecoder().decode(MausBot.self, from: Data("""
+        {"id":"b","name":"Bot","threadId":"other","mainThreadId":"main","tasks":[{"threadId":"other","busy":false,"unread":true}]}
+        """.utf8))
+        precondition(partial.mergingTasks(from: roster.bots[0]).mainActivity == "working")
+        let pending = try JSONDecoder().decode(MausMessage.self, from: Data("""
+        {"id":"pending","role":"bot","kind":"options","card":{"title":"approve","subtitle":"test","options":["Allow"],"requestId":"r1","requestType":"permission"}}
+        """.utf8))
+        let answered = try JSONDecoder().decode(MausMessage.self, from: Data("""
+        {"id":"answer","role":"bot","kind":"options","card":{"title":"approve","subtitle":"test","options":["Allow"],"requestId":"r1","requestType":"permission","answered":"allow"}}
+        """.utf8))
+        precondition(MausMessage.pendingCards([pending]).count == 1)
+        precondition(MausMessage.pendingCards([pending, answered]).isEmpty)
         print("MausBot transport fixtures passed")
     }
 }

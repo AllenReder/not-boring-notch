@@ -70,6 +70,40 @@ struct HermesMediaFile: Hashable {
     }
 }
 
+/// A media renderer knows only the owning source, its lifetime and how to read
+/// bytes. Authentication, gateway paths and attachment ownership stay in adapters.
+struct ChatMediaSource {
+    enum ID: Hashable {
+        case hermes(HermesMediaFile)
+        case maus(account: UUID, thread: String, message: String, path: String)
+    }
+    let id: ID
+    let path: String
+    let webConsentPath: String?
+    let isCurrent: @MainActor () -> Bool
+    let data: @MainActor () async throws -> Data
+}
+
+extension HermesMediaFile {
+    @MainActor func source(sent: Data? = nil) -> ChatMediaSource {
+        ChatMediaSource(id: .hermes(self), path: path,
+                        webConsentPath: HermesMediaParts.webURL(path) == nil ? nil : path,
+                        isCurrent: { self.isCurrent },
+                        data: {
+            guard self.isCurrent else { throw GatewayError.disconnected }
+            if let sent { return sent }
+            let media = HermesChatStore.shared.model.media
+            if let url = HermesMediaParts.webURL(path) {
+                guard !media.isDemo else { throw GatewayError.disconnected }
+                let temporary = try await HermesMediaLoader.webFile(url)
+                defer { try? FileManager.default.removeItem(at: temporary) }
+                return try Data(contentsOf: temporary, options: .mappedIfSafe)
+            }
+            return try await media.file(at: path, profile: profile, sessionID: sessionID)
+        })
+    }
+}
+
 struct HermesMediaContent<Words: View>: View {
     let parts: [HermesMediaParts]
     let transcripts: [String: String]
@@ -93,13 +127,11 @@ struct HermesMediaContent<Words: View>: View {
                             let file = HermesMediaFile(gateway: gateway, botID: chat.contactID, profile: profile,
                                                        sessionID: sessionID, path: path)
                             if case .image = part {
-                                HermesMediaConsent(path: path) {
-                                    HermesMediaImage(file: file, sent: chat.sentImages[path])
-                                }
-                                .id(file)
+                                ChatMediaImage(source: file.source(sent: chat.sentImages[path]))
+                                    .id(file)
                             } else {
-                                let key = HermesVoiceClip.Key(file: file, messageID: item.id, rowID: item.rowID)
-                                HermesMediaVoice(key: key, transcript: transcripts[path])
+                                let key = HermesVoiceClip.Key.hermes(file: file, messageID: item.id, rowID: item.rowID)
+                                ChatMediaVoice(key: key, source: file.source(), transcript: transcripts[path])
                                     .id(key)
                             }
                         } else {
@@ -182,9 +214,8 @@ enum HermesMediaLoader {
     }
 }
 
-private struct HermesMediaImage: View {
-    let file: HermesMediaFile
-    let sent: Data?
+struct ChatMediaImage: View {
+    let source: ChatMediaSource
     private struct Loaded {
         let thumbnail: CGImage
         let original: HermesImageAsset
@@ -199,6 +230,12 @@ private struct HermesMediaImage: View {
     @State private var attempt = 0
 
     var body: some View {
+        HermesMediaConsent(path: source.webConsentPath ?? "", available: image != nil) {
+            content.task(id: source.isCurrent() ? attempt : nil) { await load() }
+        }
+    }
+
+    private var content: some View {
         Group {
             if let image {
                 photo(image)
@@ -216,33 +253,21 @@ private struct HermesMediaImage: View {
                     .overlay { ProgressView().controlSize(.small) }
             }
         }
-        // A cached transcript may outlive a close. Resume unfinished work on reopen.
-        .task(id: file.isCurrent ? attempt : nil) {
-            guard image == nil, file.isCurrent else { return }
-            let path = file.path
-            failed = false
-            let media = HermesChatStore.shared.model.media
-            do {
-                let data: Data
-                if let sent {
-                    data = sent
-                } else if let url = HermesMediaParts.webURL(path) {
-                    guard !media.isDemo else { throw GatewayError.disconnected }
-                    let file = try await HermesMediaLoader.webFile(url)
-                    defer { try? FileManager.default.removeItem(at: file) }
-                    data = try Data(contentsOf: file, options: .mappedIfSafe)
-                } else {
-                    data = try await media.file(at: path, profile: file.profile, sessionID: file.sessionID)
-                }
-                try Task.checkCancellation()
-                guard let decoded = await HermesMediaLoader.thumbnail(data),
-                      let original = HermesImageAsset(data: data, path: path) else { throw GatewayError.invalidResponse }
-                try Task.checkCancellation()
-                guard file.isCurrent else { return }
-                image = Loaded(thumbnail: decoded, original: original)
-            } catch {
-                if !Task.isCancelled { failed = true }
-            }
+    }
+
+    private func load() async {
+        guard image == nil, source.isCurrent() else { return }
+        failed = false
+        do {
+            let data = try await source.data()
+            try Task.checkCancellation()
+            guard let decoded = await HermesMediaLoader.thumbnail(data),
+                  let original = HermesImageAsset(data: data, path: source.path) else { throw GatewayError.invalidResponse }
+            try Task.checkCancellation()
+            guard source.isCurrent() else { return }
+            image = Loaded(thumbnail: decoded, original: original)
+        } catch {
+            if !Task.isCancelled { failed = true }
         }
     }
 

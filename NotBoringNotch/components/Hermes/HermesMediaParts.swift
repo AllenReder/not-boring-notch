@@ -11,19 +11,10 @@ enum HermesMediaParts: Equatable {
     /// Group consecutive text, images and files. Each recording gets its
     /// own bubble without changing the order of the original message.
     static func bubbles(_ parts: [Self]) -> [[Self]] {
-        var groups: [[Self]] = []
-        var body: [Self] = []
-        for part in parts {
-            if case .audio = part {
-                if !body.isEmpty { groups.append(body) }
-                groups.append([part])
-                body = []
-            } else {
-                body.append(part)
-            }
+        TelegramBubbleGrouping.separate(parts) { part in
+            if case .audio = part { return true }
+            return false
         }
-        if !body.isEmpty { groups.append(body) }
-        return groups
     }
 
     static func attachment(_ path: String, image: Bool = false) -> Self {
@@ -172,5 +163,22 @@ enum HermesMediaParts: Equatable {
            !path[..<space].dropFirst().contains("/") { return false }
         if case .file = attachment(path) { return false }
         return true
+    }
+}
+
+
+/// Media grouping is a product rule, independent of the provider's attachment
+/// encoding. Every voice note gets a separate bubble, preserving message order.
+enum TelegramBubbleGrouping {
+    static func separate<Part>(_ parts: [Part], when separate: (Part) -> Bool) -> [[Part]] {
+        var groups: [[Part]] = [], body: [Part] = []
+        for part in parts {
+            if separate(part) {
+                if !body.isEmpty { groups.append(body) }
+                groups.append([part]); body = []
+            } else { body.append(part) }
+        }
+        if !body.isEmpty { groups.append(body) }
+        return groups
     }
 }

@@ -7,7 +7,7 @@ import UniformTypeIdentifiers
 
 /// Recording stays local until the user explicitly submits the finished note.
 @MainActor @Observable
-final class HermesVoiceRecorder {
+final class ChatVoiceRecorder {
     private(set) var seconds: TimeInterval = 0
     private(set) var levels: [CGFloat] = []
     private(set) var active = false
@@ -18,9 +18,25 @@ final class HermesVoiceRecorder {
 
     @ObservationIgnored private var input: AVAudioRecorder?
     @ObservationIgnored private var session: Task<Void, Never>?
+    @ObservationIgnored private var completion: ((Data, TimeInterval) -> Void)?
 
-    func start(into draft: HermesVoiceDraft) {
-        guard !active, !Self.requestingPermission, !draft.busy, draft.voiceNote == nil else { return }
+    enum Format {
+        case m4a, wav
+        var suffix: String { self == .m4a ? "m4a" : "wav" }
+        var settings: [String: Any] {
+            switch self {
+            case .m4a: [AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: 16_000,
+                        AVNumberOfChannelsKey: 1, AVEncoderBitRateKey: 48_000]
+            case .wav: [AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: 16_000,
+                        AVNumberOfChannelsKey: 1, AVLinearPCMBitDepthKey: 16,
+                        AVLinearPCMIsFloatKey: false, AVLinearPCMIsBigEndianKey: false]
+            }
+        }
+    }
+
+    func start(format: Format, completion: @escaping (Data, TimeInterval) -> Void) {
+        guard !active, !Self.requestingPermission else { return }
+        self.completion = completion
         problem = nil
         denied = false
         seconds = 0
@@ -35,16 +51,12 @@ final class HermesVoiceRecorder {
                 problem = String(localized: "Allow microphone access to record a voice message.")
                 denied = true
                 active = false
+                self.completion = nil
                 return
             }
-            let file = URL.temporaryDirectory.appending(path: "notch-\(UUID()).m4a")
+            let file = URL.temporaryDirectory.appending(path: "notch-\(UUID()).\(format.suffix)")
             do {
-                let recorder = try AVAudioRecorder(url: file, settings: [
-                    AVFormatIDKey: kAudioFormatMPEG4AAC,
-                    AVSampleRateKey: 16_000,
-                    AVNumberOfChannelsKey: 1,
-                    AVEncoderBitRateKey: 48_000,
-                ])
+                let recorder = try AVAudioRecorder(url: file, settings: format.settings)
                 recorder.isMeteringEnabled = true
                 guard recorder.record(forDuration: Self.limit) else { throw CocoaError(.fileWriteUnknown) }
                 input = recorder
@@ -56,19 +68,21 @@ final class HermesVoiceRecorder {
                     if levels.count > 120 { levels.removeFirst() }
                     try? await Task.sleep(for: .milliseconds(90))
                 }
-                if !Task.isCancelled { finish(into: draft) }
+                if !Task.isCancelled { finish() }
             } catch {
                 active = false
+                self.completion = nil
                 try? FileManager.default.removeItem(at: file)
                 problem = String(localized: "Could not start the microphone. Check your input device.")
             }
         }
     }
 
-    func finish(into draft: HermesVoiceDraft) {
+    func finish() {
         guard let input else { return cancel() }
         let duration = max(seconds, input.currentTime)
         let url = input.url
+        let delivered = completion
         stop()
         defer { try? FileManager.default.removeItem(at: url) }
         guard duration >= 0.5 else {
@@ -79,7 +93,7 @@ final class HermesVoiceRecorder {
             problem = String(localized: "Could not read the voice message.")
             return
         }
-        draft.addVoiceNote(data: data, duration: duration)
+        delivered?(data, duration)
     }
 
     func cancel() {
@@ -93,6 +107,7 @@ final class HermesVoiceRecorder {
         session = nil
         input?.stop()
         input = nil
+        completion = nil
         active = false
     }
 

@@ -22,7 +22,7 @@ final class HermesAttachmentPicker {
 
     func begin(for chat: ChatThread, canPresent: @escaping () -> Bool,
                present: @escaping (NSOpenPanel) -> Void) {
-        guard !isActive, !HermesVoiceRecorder.requestingPermission,
+        guard !isActive, !ChatVoiceRecorder.requestingPermission,
               HermesVoiceDraft.forChat(chat).canAttach else { return }
         let request = Request(chat)
         // ContentView supplies the surface animation. Even constructing an open
@@ -80,7 +80,7 @@ struct HermesComposer: View {
         return color == .blue ? Color(red: 40/255, green: 156/255, blue: 239/255) : color.fill
     }
     private var files: HermesVoiceDraft { .forChat(chat) }
-    @State private var recorder = HermesVoiceRecorder()
+    @State private var recorder = ChatVoiceRecorder()
     @State private var discardEarlier = false
     @State private var player: AVAudioPlayer?
     @Environment(HermesAttachmentPicker.self) private var picker
@@ -341,7 +341,9 @@ struct HermesComposer: View {
     private func microphone(size: CGFloat) -> some View {
         icon("mic", "Record voice message", size: size) {
             HermesVoiceClip.pauseCurrent()
-            recorder.start(into: files)
+            guard files.canAttach, files.voiceNote == nil else { return }
+            let draft = files
+            recorder.start(format: .m4a) { data, duration in draft.addVoiceNote(data: data, duration: duration) }
         }
         .disabled(!files.canAttach)
     }
@@ -382,23 +384,7 @@ struct HermesComposer: View {
     }
 
     private var recording: some View {
-        HStack(spacing: 10) {
-            icon("xmark", "Discard recording") { recorder.cancel() }
-            Circle().fill(.red).frame(width: 8, height: 8)
-            Text(HermesVoiceRecorder.clock(recorder.seconds)).monospacedDigit()
-            Canvas { context, size in
-                let samples = recorder.levels.suffix(Int(size.width / 4))
-                for (index, sample) in samples.enumerated() {
-                    let height = max(3, sample * size.height)
-                    let rect = CGRect(x: CGFloat(index) * 4, y: (size.height-height)/2, width: 2.5, height: height)
-                    context.fill(Path(roundedRect: rect, cornerRadius: 1.25), with: .color(.white.opacity(0.84)))
-                }
-            }
-            .frame(height: 24)
-            .background(Color.white.opacity(0.15).frame(height: 1))
-            icon("stop.fill", "Finish recording") { recorder.finish(into: files) }
-                .background(.red, in: Circle())
-        }
+        TelegramRecordingBar(recorder: recorder)
     }
 
     private var previews: some View {
@@ -413,7 +399,7 @@ struct HermesComposer: View {
                                  player == nil ? "Play recording" : "Stop playback") { preview(item) }
                                 .foregroundStyle(accent)
                             Image(systemName: "waveform")
-                            Text(HermesVoiceRecorder.clock(files.duration))
+                            Text(ChatVoiceRecorder.clock(files.duration))
                                 .monospacedDigit()
                                 .padding(.horizontal, 4)
                         }
@@ -846,6 +832,31 @@ struct HermesEditor: NSViewRepresentable {
             case 48: cycle?(event.modifierFlags.contains(.shift))
             default: super.keyDown(with: event)
             }
+        }
+    }
+}
+
+
+/// The original Telegram-style recording waveform and control row.
+struct TelegramRecordingBar: View {
+    let recorder: ChatVoiceRecorder
+    var body: some View {
+        HStack(spacing: 10) {
+            TelegramComposerIcon(symbol: "xmark", label: "Discard recording", size: 30) { recorder.cancel() }
+            Circle().fill(.red).frame(width: 8, height: 8)
+            Text(ChatVoiceRecorder.clock(recorder.seconds)).monospacedDigit()
+            Canvas { context, size in
+                let samples = recorder.levels.suffix(Int(size.width / 4))
+                for (index, sample) in samples.enumerated() {
+                    let height = max(3, sample * size.height)
+                    let rect = CGRect(x: CGFloat(index) * 4, y: (size.height-height)/2, width: 2.5, height: height)
+                    context.fill(Path(roundedRect: rect, cornerRadius: 1.25), with: .color(.white.opacity(0.84)))
+                }
+            }
+            .frame(height: 24)
+            .background(Color.white.opacity(0.15).frame(height: 1))
+            TelegramComposerIcon(symbol: "stop.fill", label: "Finish recording", size: 30) { recorder.finish() }
+                .background(.red, in: Circle())
         }
     }
 }

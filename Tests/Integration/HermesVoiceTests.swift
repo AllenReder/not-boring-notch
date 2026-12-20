@@ -21,9 +21,10 @@ struct HermesVoiceTests {
         store.select("atlas", prefill: "Listen")
         store.setVisible(true)
         try await playbackAcrossClose(store)
+        try await companionPlayback()
         let chat = store.thread!
         let files = HermesVoiceDraft.forChat(chat)
-        precondition(HermesVoiceRecorder.clock(70.5) == "1:10")
+        precondition(ChatVoiceRecorder.clock(70.5) == "1:10")
         await files.appendImage(data: Data("bad image".utf8), name: "broken.png")
         precondition(files.attachments.isEmpty && files.problem != nil)
         let pixel = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 1, pixelsHigh: 1, bitsPerSample: 8,
@@ -31,6 +32,7 @@ struct HermesVoiceTests {
         pixel.bitmapData!.initialize(repeating: 255, count: 4)
         try await imageActions(pixel)
         try await imagePreview(in: chat)
+        try await imagePreview(in: chat, companion: true)
         await files.appendImage(data: pixel.representation(using: .png, properties: [:])!, name: "Sample")
         precondition(files.attachments.count == 1 && files.thumbnails.count == 1 && files.problem == nil)
         let silence = try syntheticNote()
@@ -108,7 +110,7 @@ struct HermesVoiceTests {
     /// Use the same thumbnail, gesture recognizers and preview as the live chat.
     /// No network, visible windows or system-wide mouse events.
     @MainActor
-    private static func imagePreview(in chat: ChatThread) async throws {
+    private static func imagePreview(in chat: ChatThread, companion: Bool = false) async throws {
         let path = DemoPictures.desktopPath
         let body = "MEDIA:" + path
         let message = TranscriptItem(id: 1001, content: .assistant(body))
@@ -121,8 +123,17 @@ struct HermesVoiceTests {
                               styleMask: .borderless, backing: .buffered, defer: false)
         window.alphaValue = 0
         let media = HermesMediaParts.split(body, item: message, chat: chat)
-        let image = HermesMediaContent(parts: media.parts, transcripts: media.transcripts,
-                                      item: message, chat: chat) { Text(verbatim: $0) }
+        let image: AnyView
+        if companion {
+            let demo = HermesChatStore.shared.model.media
+            let data = try await demo.file(at: path, profile: chat.contactID, sessionID: chat.storedSessionID!)
+            let source = ChatMediaSource(id: .maus(account: UUID(), thread: "main", message: "image", path: path),
+                                         path: "companion.png", webConsentPath: nil, isCurrent: { true }, data: { data })
+            image = AnyView(ChatMediaImage(source: source))
+        } else {
+            image = AnyView(HermesMediaContent(parts: media.parts, transcripts: media.transcripts,
+                                              item: message, chat: chat) { Text(verbatim: $0) })
+        }
         window.contentView = NSHostingView(rootView: image.frame(width: 300, height: 200).environment(preview))
         window.orderFrontRegardless()
         defer { preview.dismiss(); window.orderOut(nil) }
@@ -145,11 +156,11 @@ struct HermesVoiceTests {
             if preview.isActive { break }
         }
         guard let panel = preview.panel else { fatalError("Double click must open the image") }
-        precondition(panel.title == "search-desktop.png")
+        precondition(panel.title == (companion ? "companion.png" : "search-desktop.png"))
         checkZoom(panel)
         panel.cancelOperation(nil)
         precondition(!preview.isActive)
-        print("Passed: inline click, double-click image preview and Escape")
+        print("Passed: inline click, double-click image preview and Escape (\(companion ? "companion" : "Hermes"))")
     }
 
     /// Measure the image's actual screen rect, not just the frame SwiftUI
@@ -205,9 +216,10 @@ struct HermesVoiceTests {
         let session = store.thread!.storedSessionID!
         func keyFor(_ gatewayID: String, _ sessionID: String, bot: String = "atlas", message: Int = 7) -> HermesVoiceClip.Key {
             let file = HermesMediaFile(gateway: gatewayID, botID: bot, profile: bot, sessionID: sessionID, path: path)
-            return HermesVoiceClip.Key(file: file, messageID: message, rowID: 99)
+            return .hermes(file: file, messageID: message, rowID: 99)
         }
         let key = keyFor(gateway, session)
+        let source = HermesMediaFile(gateway: gateway, botID: "atlas", profile: "atlas", sessionID: session, path: path).source()
         store.model.media.demoFiles[path] = try syntheticNote(seconds: 5)
         let window = NSWindow(contentRect: .init(x: 0, y: 0, width: 270, height: 52),
                               styleMask: .borderless, backing: .buffered, defer: false)
@@ -216,7 +228,7 @@ struct HermesVoiceTests {
         var playerHeight: CGFloat = 0
         func mount(transcript: String? = nil) {
             playerHeight = 0
-            window.contentView = NSHostingView(rootView: HermesMediaVoice(key: key, transcript: transcript)
+            window.contentView = NSHostingView(rootView: ChatMediaVoice(key: key, source: source, transcript: transcript)
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { playerHeight = $0 }
                 .frame(width: 270, height: 52))
             window.orderFrontRegardless()
@@ -246,7 +258,7 @@ struct HermesVoiceTests {
         precondition(HermesVoiceClip.active(for: keyFor(gateway, session, message: 8)) === clip)
         precondition(HermesVoiceClip.active(for: keyFor("other", session)) == nil)
         let replacement = keyFor(gateway, "replacement")
-        precondition(!replacement.file.isCurrent && HermesVoiceClip.active(for: replacement) == nil,
+        precondition(!HermesMediaFile(gateway: gateway, botID: "atlas", profile: "atlas", sessionID: "replacement", path: path).isCurrent && HermesVoiceClip.active(for: replacement) == nil,
                      "Same Bot, path and row in a different stored chat must not reuse this clip")
         store.setVisible(true)
         mount(transcript: "Voice transcript")
@@ -267,13 +279,61 @@ struct HermesVoiceTests {
         HermesVoiceClip.pauseCurrent()
         precondition(!clip.playing && HermesVoiceClip.active(for: key) === clip)
         clip.toggle()
-        let second = HermesVoiceClip(key: keyFor(gateway, session, bot: "forge"),
+        let companion = ChatMediaSource.ID.maus(account: UUID(), thread: "main", message: "voice", path: path)
+        let companionKey = HermesVoiceClip.Key.maus(companion)
+        precondition(!companionKey.matches(key))
+        let second = HermesVoiceClip(key: companionKey,
                                       player: try AVAudioPlayer(data: syntheticNote()), levels: [])
         second.toggle()
         precondition(!clip.playing && second.playing && HermesVoiceClip.active(for: key) == nil)
         HermesVoiceClip.stopCurrent()
         precondition(!second.playing && second.elapsed == 0)
         print("Passed: background playback, reattached pause, seek, completion and switching voice messages")
+    }
+
+    /// A companion attachment uses the same visible waveform, seek and playback
+    /// lifetime, even after the bubble is unmounted. No server or microphone.
+    @MainActor
+    private static func companionPlayback() async throws {
+        let identity = ChatMediaSource.ID.maus(account: UUID(), thread: "main", message: "audio", path: "note.m4a")
+        let key = HermesVoiceClip.Key.maus(identity)
+        let bytes = try syntheticNote(seconds: 5)
+        let source = ChatMediaSource(id: identity, path: "note.m4a", webConsentPath: nil,
+                                     isCurrent: { true }, data: { bytes })
+        let window = NSWindow(contentRect: .init(x: 0, y: 0, width: 270, height: 52),
+                              styleMask: .borderless, backing: .buffered, defer: false)
+        window.alphaValue = 0
+        defer { HermesVoiceClip.stopCurrent(); window.orderOut(nil) }
+        func mount() {
+            window.contentView = NSHostingView(rootView: ChatMediaVoice(key: key, source: source, transcript: "test")
+                .frame(width: 270, height: 52))
+            window.orderFrontRegardless()
+        }
+        func press() {
+            window.contentView!.layoutSubtreeIfNeeded()
+            for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                window.sendEvent(NSEvent.mouseEvent(with: type, location: .init(x: 17, y: 26),
+                    modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                    windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1)!)
+            }
+        }
+        mount()
+        for _ in 0..<30 {
+            try await Task.sleep(for: .milliseconds(100))
+            if HermesVoiceClip.active(for: key) != nil { break }
+            press()
+        }
+        guard let clip = HermesVoiceClip.active(for: key) else { fatalError("Missing companion player") }
+        precondition(clip.playing && clip.levels.count == 44)
+        window.contentView = nil
+        try await Task.sleep(for: .milliseconds(250))
+        precondition(clip.playing && clip.elapsed > 0)
+        mount()
+        try await Task.sleep(for: .milliseconds(140))
+        press()
+        try await Task.sleep(for: .milliseconds(100))
+        precondition(!clip.playing)
+        print("Passed: companion shared waveform, playback and pause across close")
     }
 
     // Encode silence without requesting microphone access.
