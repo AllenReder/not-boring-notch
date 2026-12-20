@@ -1,6 +1,8 @@
 import AppKit
 import AVFoundation
 import SwiftUI
+import UniformTypeIdentifiers
+import Observation
 
 struct ChatBackendSettings: View {
     let query: String
@@ -61,6 +63,7 @@ struct MausBotChatView: View {
     @State private var flight = HermesSendFlight()
     @State private var confirmResend = false
     @State private var follow = true
+    @State private var recorder = MausRecorder()
 
     var body: some View {
         VStack(spacing: 10) {
@@ -100,7 +103,8 @@ struct MausBotChatView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .padding(.top, 4)
         .environment(\.colorScheme, .dark)
-        .onChange(of: store.selectedID) { follow = true }
+        .onChange(of: store.selectedID) { follow = true; recorder.cancel() }
+        .onDisappear { recorder.cancel() }
         .onChange(of: follow, initial: true) { _, value in store.setReadingLatest(value) }
         .background {
             ForEach(store.bots.prefix(9).enumerated(), id: \.element.id) { index, bot in
@@ -172,11 +176,43 @@ struct MausBotChatView: View {
     }
 
     private var composer: some View {
-        HStack(alignment: .bottom, spacing: 8) {
+        VStack(alignment: .leading, spacing: 6) {
+            if let reply = store.replyTo {
+                HStack {
+                    Label(reply.text ?? "Message", systemImage: "arrowshape.turn.up.left").lineLimit(1)
+                    Spacer()
+                    Button { store.reply(to: nil) } label: { Image(systemName: "xmark.circle.fill") }
+                }.font(.caption)
+            }
+            if !store.files.isEmpty {
+                ScrollView(.horizontal) {
+                    HStack {
+                        ForEach(store.files) { file in
+                            HStack {
+                                Image(systemName: file.image ? "photo" : file.mime.hasPrefix("audio/") ? "waveform" : "doc")
+                                Text(file.name).lineLimit(1)
+                                Button { store.removeFile(file.id) } label: { Image(systemName: "xmark.circle.fill") }
+                            }.padding(6).background(.white.opacity(0.1), in: RoundedRectangle(cornerRadius: 8))
+                        }
+                    }.font(.caption)
+                }.scrollIndicators(.hidden)
+            }
+            if let problem = recorder.problem { Text(problem).font(.caption).foregroundStyle(.orange) }
+            HStack(alignment: .bottom, spacing: 8) {
+            Button(action: pickFiles) { Image(systemName: "paperclip").font(.title3) }
+                .disabled(store.sending || recorder.active)
+            if recorder.active {
+                Button("Finish recording", systemImage: "stop.circle") { recorder.finish() }
+                Button("Cancel recording", systemImage: "xmark.circle") { recorder.cancel() }.labelStyle(.iconOnly)
+            } else {
+                Button { recorder.start() } label: { Image(systemName: "mic").font(.title3) }
+                    .disabled(store.sending)
+            }
+
             HermesEditor(text: Binding(get: { store.draft }, set: { store.editDraft($0) }),
                          font: .systemFont(ofSize: HermesAppearance.shared.textSize),
                          submit: submit, cycle: { store.cycle($0) }, onClose: onClose,
-                         paste: { _ in false }, commandKey: { _ in false })
+                         paste: pasteFiles, commandKey: { _ in false })
                 .environment(flight)
             if store.busy {
                 Button { Task { await store.stop() } } label: { Image(systemName: "stop.circle.fill").font(.title2) }
@@ -184,14 +220,35 @@ struct MausBotChatView: View {
             }
             Button(action: submit) {
                 Image(systemName: "arrow.up.circle.fill").font(.title).foregroundStyle(store.canSend ? Color.accentColor : .gray)
-            }.disabled(!store.canSend)
+            }.disabled(!store.canSend || recorder.active)
+            }
         }
         .buttonStyle(.plain).padding(10)
         .background(.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 18))
         .padding([.horizontal, .bottom], 10)
     }
+    private func pickFiles() {
+        let thread = store.thread, identity = store.mediaIdentity
+        let panel = NSOpenPanel()
+        panel.allowsMultipleSelection = true; panel.canChooseDirectories = false
+        panel.begin { response in
+            guard response == .OK else { return }
+            Task { @MainActor in store.addFiles(panel.urls, expectedThread: thread, identity: identity) }
+        }
+    }
+    private func pasteFiles(_ board: NSPasteboard) -> Bool {
+        if let urls = board.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL], !urls.isEmpty {
+            store.addFiles(urls, expectedThread: store.thread, identity: store.mediaIdentity)
+            return true
+        }
+        if let data = board.data(forType: .png) {
+            store.addFile(MausDraftFile(name: "Pasted image.png", mime: "image/png", bytes: data))
+            return true
+        }
+        return false
+    }
     private func submit() {
-        guard store.canSend else { return }
+        guard store.canSend, !recorder.active else { return }
         follow = true
         Task { await store.send() }
     }
@@ -251,17 +308,35 @@ private struct MausMessageBubble: View {
     let row: MausMessage
     let bot: MausBot?
     var body: some View {
+        let parts = MausTranscript(text: row.text ?? "")
+        let thread = MausBotStore.shared.thread, identity = MausBotStore.shared.mediaIdentity
         MausBubble(outgoing: row.outgoing, bot: bot, date: row.at.map { Date(timeIntervalSince1970: $0 / 1000) }) {
-            if let text = row.text, !text.isEmpty {
-                if row.outgoing { Text(text).textSelection(.enabled) }
-                else { HermesMarkdown(source: text) }
+            if let replyTo = row.replyToId {
+                let quoted = MausBotStore.shared.messages.first(where: { $0.id == replyTo })?.text ?? "Earlier message"
+                Label(quoted, systemImage: "arrowshape.turn.up.left").font(.caption).lineLimit(2)
+            }
+            if !parts.text.isEmpty {
+                if row.outgoing { Text(parts.text).textSelection(.enabled) }
+                else { HermesMarkdown(source: parts.text) }
+            }
+            ForEach(Array(parts.files.enumerated()), id: \.offset) { _, attachment in
+                MausAttachmentView(attachment: attachment, messageID: row.id, thread: thread, identity: identity)
             }
             ForEach(Array((row.attachments ?? []).enumerated()), id: \.offset) { _, attachment in
-                MausAttachmentView(attachment: attachment)
+                MausAttachmentView(attachment: attachment, messageID: row.id, thread: thread, identity: identity)
             }
             if let card = row.card { MausCardView(card: card, thread: MausBotStore.shared.thread, identity: MausBotStore.shared.mediaIdentity) }
+            if let reactions = row.reactions, !reactions.isEmpty { Text(reactions.map(\.emoji).joined(separator: " ")).font(.caption) }
             if (row.text ?? "").isEmpty && row.attachments?.isEmpty != false && row.card == nil {
                 Text("View this item in OpenMausBot").font(.caption).foregroundStyle(.secondary)
+            }
+        }.contextMenu {
+            if let text = row.text { Button("Copy", systemImage: "doc.on.doc") { HermesMessageClipboard.copyMarkdown(text) } }
+            Button("Reply", systemImage: "arrowshape.turn.up.left") { MausBotStore.shared.reply(to: row) }
+            if !row.outgoing {
+                ForEach(["👍", "👎", "❤️", "😂", "🎉", "👀"], id: \.self) { emoji in
+                    Button(emoji) { Task { await MausBotStore.shared.react(emoji, to: row, thread: thread, identity: identity) } }
+                }
             }
         }
     }
@@ -307,6 +382,9 @@ private struct MausCardView: View {
 
 private struct MausAttachmentView: View {
     let attachment: MausMessage.Attachment
+    let messageID: String
+    let thread: String?
+    let identity: UUID
     @State private var image: NSImage?
     @State private var player: AVAudioPlayer?
     @State private var problem = false
@@ -346,7 +424,74 @@ private struct MausAttachmentView: View {
             if let text = attachment.text { DisclosureGroup("Transcript") { Text(text).textSelection(.enabled) } }
             if problem { Text("Audio unavailable").font(.caption) }
         } else {
-            Label(attachment.name ?? "File (open in MausBot)", systemImage: "doc").font(.caption)
+            Button(attachment.name ?? "Download file", systemImage: "arrow.down.doc") {
+                guard let thread else { return }
+                let panel = NSSavePanel()
+                panel.nameFieldStringValue = ((attachment.name ?? "Attachment") as NSString).lastPathComponent
+                panel.begin { result in
+                    guard result == .OK, let target = panel.url else { return }
+                    Task { @MainActor in
+                        do {
+                            let data = try await MausBotStore.shared.download(attachment.path, message: messageID, thread: thread, identity: identity)
+                            let scoped = target.startAccessingSecurityScopedResource()
+                            defer { if scoped { target.stopAccessingSecurityScopedResource() } }
+                            try data.write(to: target, options: .atomic)
+                        } catch { problem = true }
+                    }
+                }
+            }.font(.caption)
+            if problem { Text("Download unavailable").font(.caption) }
         }
+    }
+}
+
+/// Voice input is staged locally as an ordinary attached WAV. No microphone data
+/// leaves the Mac until Send. No dependency on a cloud speech recognizer.
+@MainActor @Observable
+final class MausRecorder {
+    private(set) static var requestingPermission = false
+    private(set) var active = false
+    var problem: String?
+    @ObservationIgnored private var recorder: AVAudioRecorder?
+    @ObservationIgnored private var task: Task<Void, Never>?
+    @ObservationIgnored private var thread: String?
+    @ObservationIgnored private var identity: UUID?
+    func start() {
+        guard !active, !Self.requestingPermission, MausBotStore.shared.thread != nil else { return }
+        active = true; problem = nil
+        thread = MausBotStore.shared.thread; identity = MausBotStore.shared.mediaIdentity
+        task = Task { [weak self] in
+            Self.requestingPermission = true
+            let allowed = await AVAudioApplication.requestRecordPermission()
+            Self.requestingPermission = false
+            guard !Task.isCancelled, let self else { return }
+            guard allowed else { self.problem = "Microphone permission is required."; self.active = false; return }
+            let url = URL.temporaryDirectory.appending(path: "maus-\(UUID()).wav")
+            do {
+                let recording = try AVAudioRecorder(url: url, settings: [
+                    AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: 16_000,
+                    AVNumberOfChannelsKey: 1, AVLinearPCMBitDepthKey: 16,
+                    AVLinearPCMIsFloatKey: false, AVLinearPCMIsBigEndianKey: false
+                ])
+                guard recording.record(forDuration: 300) else { throw CocoaError(.fileWriteUnknown) }
+                self.recorder = recording
+                while !Task.isCancelled && recording.isRecording { try? await Task.sleep(for: .milliseconds(200)) }
+                if !Task.isCancelled { self.finish() }
+            } catch { self.problem = "Could not record audio."; self.active = false; try? FileManager.default.removeItem(at: url) }
+        }
+    }
+    func finish() {
+        guard let recorder else { cancel(); return }
+        let url = recorder.url
+        recorder.stop()
+        defer { cancel() }
+        guard thread == MausBotStore.shared.thread, identity == MausBotStore.shared.mediaIdentity,
+              let data = try? Data(contentsOf: url), data.count > 16_000 else { problem = "Voice message is too short."; return }
+        MausBotStore.shared.addFile(MausDraftFile(name: "Voice message.wav", mime: "audio/wav", bytes: data))
+    }
+    func cancel() {
+        task?.cancel(); task = nil
+        if let recorder { recorder.stop(); try? FileManager.default.removeItem(at: recorder.url) }
+        recorder = nil; active = false
     }
 }

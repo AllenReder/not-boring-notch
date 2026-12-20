@@ -54,6 +54,9 @@ struct MausMessage: Decodable, Identifiable, Equatable {
         let approvalScope: String?
         var pending: Bool { requestId != nil && answered == nil && expired != true && dismissed != true && stopped != true }
     }
+    struct Reaction: Decodable, Equatable { let emoji: String; let by: String }
+    let reactions: [Reaction]?
+    let replyToId: String?
     let id: String
     let role: String
     let kind: String
@@ -78,6 +81,33 @@ struct MausPair: Codable {
     struct Device: Codable { let id: String }
     let token: String
     let device: Device
+}
+struct MausDraftFile: Identifiable, Equatable {
+    let id = UUID()
+    let name: String
+    let mime: String
+    let bytes: Data
+    var image: Bool { ["image/png", "image/jpeg", "image/gif", "image/webp"].contains(mime) }
+    static let maxBytes = 25 * 1024 * 1024
+    static func escape(_ value: String) -> String {
+        value.replacingOccurrences(of: "&", with: "&amp;")
+            .replacingOccurrences(of: "\"", with: "&quot;")
+            .replacingOccurrences(of: "<", with: "&lt;")
+            .replacingOccurrences(of: ">", with: "&gt;")
+            .replacingOccurrences(of: "\n", with: "&#10;")
+            .replacingOccurrences(of: "\r", with: "&#13;")
+            .replacingOccurrences(of: "\t", with: "&#9;")
+    }
+}
+struct MausUploadedFile: Decodable {
+    let path: String
+    let mime: String
+    let bytes: Int
+    let name: String?
+    func tag(for file: MausDraftFile) -> String {
+        let kind = file.image ? "image" : "file"
+        return "<attached-\(kind) path=\"\(MausDraftFile.escape(path))\" name=\"\(MausDraftFile.escape(name ?? file.name))\" />"
+    }
 }
 struct MausReceipt: Decodable {
     let message: MausMessage?
@@ -196,6 +226,14 @@ final class MausTransport: @unchecked Sendable {
         let bytes = try await data(request(path, query: query, method: method, body: body))
         return try JSONDecoder().decode(type, from: bytes)
     }
+    func upload(_ file: MausDraftFile) async throws -> MausUploadedFile {
+        var query = [URLQueryItem(name: "uploadId", value: file.id.uuidString)]
+        if !file.image { query.append(.init(name: "name", value: file.name)) }
+        var req = try request(file.image ? "/api/attachments" : "/api/files", query: query, method: "POST")
+        req.setValue(file.mime, forHTTPHeaderField: "Content-Type")
+        req.httpBody = file.bytes
+        return try JSONDecoder().decode(MausUploadedFile.self, from: await data(req))
+    }
     func post(_ path: String, _ body: [String: Any]) async throws {
         _ = try await data(request(path, method: "POST", body: body))
     }
@@ -229,5 +267,44 @@ enum MausCredentials {
     static func remove(_ endpoint: MausEndpoint) throws {
         let status = SecItemDelete(query(endpoint) as CFDictionary)
         guard status == errSecSuccess || status == errSecItemNotFound else { throw MausError.keychain(status) }
+    }
+}
+
+struct MausTranscript {
+    let text: String
+    let files: [MausMessage.Attachment]
+    init(text: String) {
+        let tag = try! NSRegularExpression(pattern: #"^\s*<attached-(image|file) path="([^"]+)" name="([^"]*)"\s*/>\s*$"#)
+        var lines: [String] = [], attachments: [MausMessage.Attachment] = []
+        var fence: String?
+        for line in text.components(separatedBy: "\n") {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if trimmed.hasPrefix("```") || trimmed.hasPrefix("~~~") {
+                let mark = String(trimmed.prefix(3))
+                if fence == mark { fence = nil } else if fence == nil { fence = mark }
+                lines.append(line); continue
+            }
+            if fence == nil, let match = tag.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)),
+               let kindRange = Range(match.range(at: 1), in: line),
+               let pathRange = Range(match.range(at: 2), in: line),
+               let nameRange = Range(match.range(at: 3), in: line) {
+                let path = Self.unescape(String(line[pathRange])), name = Self.unescape(String(line[nameRange]))
+                let kind = String(line[kindRange])
+                let ext = (path as NSString).pathExtension.lowercased()
+                let audio = ["mp3", "wav"].contains(ext)
+                attachments.append(.init(kind: audio ? "audio" : kind, path: path, mime: "", name: name, durationMs: nil, text: nil))
+            } else { lines.append(line) }
+        }
+        self.text = lines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+        self.files = attachments
+    }
+    private static func unescape(_ value: String) -> String {
+        value.replacingOccurrences(of: "&quot;", with: "\"")
+            .replacingOccurrences(of: "&lt;", with: "<")
+            .replacingOccurrences(of: "&gt;", with: ">")
+            .replacingOccurrences(of: "&#10;", with: "\n")
+            .replacingOccurrences(of: "&#13;", with: "\r")
+            .replacingOccurrences(of: "&#9;", with: "\t")
+            .replacingOccurrences(of: "&amp;", with: "&")
     }
 }

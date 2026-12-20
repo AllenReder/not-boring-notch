@@ -80,7 +80,7 @@ final class HermesActivityBridge: ObservableObject {
     func refreshBackend() { refresh() }
 
     private func refresh() {
-        guard MausBotStore.shared.provider == .hermes else { return }
+        guard MausBotStore.shared.provider == .hermes else { MausBotStore.shared.refreshActivity(); return }
         let current = store.gatewayID
         if gatewayID != current {
             HermesVoiceClip.stopCurrent()

@@ -56,7 +56,7 @@ struct KeyboardNotchTab: ViewModifier {
         if isChat { if MausBotStore.shared.provider == .mausBot { MausBotStore.shared.setFocused(false) } else { HermesChatStore.shared.setFocused(false) } }
         guard !vm.isMouseHovering(),
               NSApp.modalWindow == nil, window?.attachedSheet == nil,
-              !isChat || (!vm.presentingChatPanel && !HermesVoiceRecorder.requestingPermission) else { return }
+              !isChat || (!vm.presentingChatPanel && !HermesVoiceRecorder.requestingPermission && !MausRecorder.requestingPermission) else { return }
         vm.close()
     }
 }

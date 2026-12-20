@@ -37,6 +37,12 @@ struct MausBotTransportTests {
         precondition(request.value(forHTTPHeaderField: "Authorization") == "Bearer test-fixture")
         let body = try JSONSerialization.jsonObject(with: request.httpBody!) as! [String: String]
         precondition(body["threadId"] == "main" && body["sendId"] == "test-id")
+        let file = MausDraftFile(name: "A & B.png", mime: "image/png", bytes: Data([1,2,3]))
+        let uploaded = MausUploadedFile(path: "/api/attachments/abc.png", mime: "image/png", bytes: 3, name: nil)
+        let rendered = MausTranscript(text: "caption\n" + uploaded.tag(for: file))
+        precondition(rendered.text == "caption" && rendered.files.first?.name == "A & B.png")
+        let literal = MausTranscript(text: "```xml\n" + uploaded.tag(for: file) + "\n```")
+        precondition(literal.files.isEmpty)
         print("MausBot transport fixtures passed")
     }
 }

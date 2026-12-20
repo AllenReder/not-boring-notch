@@ -35,10 +35,7 @@ are supported; no relay-only pairing or arbitrary redirects.
   Verify the main thread in MausBot before explicitly enabling another send.
 - Switch back to Hermes; its account, draft, and prior interface should be unchanged.
 
-Initial scope: text, paged history, received images and voice notes, generic pending
-cards, SSE connection, reply banner, stop for an observed running turn, @ launcher and
-keyboard shortcuts. Attachments sent from Notch, recording, full custom card parity,
-relay transport, advanced bot settings and complete UI parity are follow-up work.
+Initial scope: text, replies/reactions, paged history, staged image/file sending, local WAV recording, received images and voice notes, generic pending cards, SSE connection, activity/reply banners, stop for an observed running turn, @ launcher and keyboard shortcuts. Full custom card parity, speech transcription, relay transport, advanced bot settings, and complete UI parity are follow-up work. Unsent attachments remain in memory until quitting; text drafts persist.
 The first revision needs a macOS build and real device pairing before installing daily.
 
 Install a verified committed feature build using the existing `scripts/install-local.sh`
