@@ -71,10 +71,13 @@ struct MausMessage: Decodable, Identifiable, Equatable {
         let name: String
         let label: String?
         let ok: Bool?
+        let summary: String?
+        let input: String?
     }
     let digest: Digest?
     let tool: Tool?
     let turnId: String?
+    let turnTerminal: Bool?
     struct Reaction: Decodable, Equatable { let emoji: String; let by: String }
     let reactions: [Reaction]?
     let replyToId: String?
@@ -88,6 +91,14 @@ struct MausMessage: Decodable, Identifiable, Equatable {
     let attachments: [Attachment]?
     let card: Card?
     var outgoing: Bool { role == "user" }
+    var localEcho: Bool { id.hasPrefix("local-send:") }
+    var displayID: String { outgoing ? sendId.map { "send:" + $0 } ?? id : id }
+
+    static func provisional(id: String, text: String, replyTo: String?, at: Double) -> Self {
+        Self(digest: nil, tool: nil, turnId: nil, turnTerminal: nil, reactions: nil, replyToId: replyTo,
+             id: "local-send:" + id, role: "user", kind: "text", text: text, at: at, sendId: id,
+             itemId: nil, attachments: nil, card: nil)
+    }
     var shown: Bool { kind != "screen" && kind != "compaction" && kind != "subagent" }
 
     static func visibleRows(_ rows: [MausMessage]) -> [MausMessage] {
@@ -99,6 +110,32 @@ struct MausMessage: Decodable, Identifiable, Equatable {
             }
             return true
         }
+    }
+}
+/// The renderer receives a grouped transcript rather than raw activity frames.
+enum MausChatRow: Identifiable {
+    case message(MausMessage)
+    case tools([MausMessage])
+    var id: String {
+        switch self {
+        case .message(let row): row.displayID
+        case .tools(let rows): "tools:" + (rows.first?.id ?? "")
+        }
+    }
+    static func project(_ messages: [MausMessage]) -> [Self] {
+        var result: [Self] = [], group: [MausMessage] = []
+        func flush() { if !group.isEmpty { result.append(.tools(group)); group = [] } }
+        for row in MausMessage.visibleRows(messages) {
+            if row.kind == "activity" {
+                if let last = group.last, last.turnId != row.turnId, row.turnId != nil { flush() }
+                group.append(row)
+            } else {
+                flush()
+                result.append(.message(row))
+            }
+        }
+        flush()
+        return result
     }
 }
 struct MausPage: Decodable {

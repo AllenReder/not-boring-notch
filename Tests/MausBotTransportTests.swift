@@ -54,6 +54,19 @@ struct MausBotTransportTests {
         """.utf8))
         precondition(MausMessage.visibleRows([activity, event.message!]).map(\.id) == ["tool", "m"])
         precondition(MausMessage.visibleRows([activity, event.message!, digest]).map(\.id) == ["m", "digest"])
+        let echo = MausMessage.provisional(id: "send-123", text: "Hello", replyTo: nil, at: 1234)
+        let committed = try JSONDecoder().decode(MausMessage.self, from: Data("""
+        {"id":"server-id","role":"user","kind":"text","text":"Hello","sendId":"send-123"}
+        """.utf8))
+        precondition(echo.localEcho && !committed.localEcho && echo.displayID == committed.displayID)
+        let otherTool = try JSONDecoder().decode(MausMessage.self, from: Data("""
+        {"id":"tool-2","role":"bot","kind":"activity","turnId":"turn","tool":{"name":"bash","ok":true}}
+        """.utf8))
+        let liveGroup = MausChatRow.project([echo, activity, otherTool])
+        precondition(liveGroup.count == 2)
+        if case let .tools(tools) = liveGroup[1] { precondition(tools.count == 2) }
+        else { preconditionFailure("Consecutive tools must collapse into one row") }
+        precondition(MausChatRow.project([committed, activity, otherTool, event.message!, digest]).count == 3)
         print("MausBot transport fixtures passed")
     }
 }

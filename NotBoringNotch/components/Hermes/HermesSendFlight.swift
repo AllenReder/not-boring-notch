@@ -34,11 +34,22 @@ struct HermesFlightMotion {
     }
 }
 
-/// Owned by one mounted conversation. Transport and retry state stay in HermesKit.
+/// Stable destinations from the two backends. Server IDs and HermesKit IDs
+/// never share the same namespace.
+enum ChatFlightID: Equatable, Hashable {
+    case hermes(TranscriptItem.ID)
+    case maus(String)
+}
+
+/// Owned by one mounted conversation. Transport and retry state stay in the backend.
 @MainActor @Observable
 final class HermesSendFlight {
     struct Source {
-        let itemID: TranscriptItem.ID
+        let target: ChatFlightID
+        var itemID: TranscriptItem.ID? {
+            if case let .hermes(id) = target { return id }
+            return nil
+        }
         let field: CGRect
         let editor: CGRect
         let image: NSImage
@@ -67,7 +78,17 @@ final class HermesSendFlight {
         // appending a bubble. Never project the draft as a second message.
         guard let snapshot, let last = chat.state.items.last, last.id != previous,
               case .user(let body) = last.content, body == submitted else { return }
-        active = Source(itemID: last.id, field: start, editor: text, image: snapshot)
+        active = Source(target: .hermes(last.id), field: start, editor: text, image: snapshot)
+    }
+
+    /// Capture the editor before the companion's optimistic row clears it.
+    /// Only a successful local reservation starts an animation.
+    func send(target: ChatFlightID, submit: () -> Bool) {
+        cancel()
+        let start = field, text = editor
+        let snapshot = capture()
+        guard submit(), let snapshot else { return }
+        active = Source(target: target, field: start, editor: text, image: snapshot)
     }
 
     private func capture() -> NSImage? {
@@ -125,13 +146,13 @@ private enum DestinationKey: PreferenceKey {
 /// The avatar, timestamp and controls stay in the transcript.
 private struct Destination<Content: View>: View {
     @Environment(HermesSendFlight.self) private var flight: HermesSendFlight?
-    let id: TranscriptItem.ID?
+    let id: ChatFlightID?
     let content: Content
     let shape: HermesBubbleShape
     let color: Color
 
     var body: some View {
-        let moving = id != nil && id == flight?.active?.itemID
+        let moving = id != nil && id == flight?.active?.target
         content
             .background(color, in: shape)
             .opacity(moving ? 0 : 1)
@@ -144,7 +165,7 @@ private struct Destination<Content: View>: View {
 /// Stay at the final footer position and fade in with the outgoing message.
 struct HermesMessageTime: View {
     let date: Date
-    let itemID: TranscriptItem.ID?
+    let target: ChatFlightID?
     @Environment(HermesSendFlight.self) private var flight: HermesSendFlight?
 
     var body: some View {
@@ -152,7 +173,7 @@ struct HermesMessageTime: View {
             .font(.system(size: 10.5).monospacedDigit())
             .foregroundStyle(.white.opacity(0.60))
             .fixedSize()
-        if let itemID, let source = flight?.active, source.itemID == itemID {
+        if let target, let source = flight?.active, source.target == target {
             TimelineView(.animation) { _ in
                 time.opacity(HermesFlightMotion(seconds: CACurrentMediaTime() - source.start).stampAlpha)
             }
@@ -186,7 +207,7 @@ extension View {
 
     func hermesFlightSource() -> some View { modifier(SourceBounds(editor: false)) }
     func hermesFlightEditor() -> some View { modifier(SourceBounds(editor: true)) }
-    func hermesFlightTarget(id: TranscriptItem.ID?, shape: HermesBubbleShape, color: Color) -> some View {
+    func hermesFlightTarget(id: ChatFlightID?, shape: HermesBubbleShape, color: Color) -> some View {
         Destination(id: id, content: self, shape: shape, color: color)
     }
 

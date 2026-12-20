@@ -16,6 +16,21 @@ final class MausBotStore {
     private(set) var bots: [MausBot] = []
     private(set) var selectedID: String?
     private(set) var messages: [MausMessage] = []
+    private var localEchoes: [String: [MausMessage]] = [:]
+    private struct EchoRecovery: Codable {
+        let id: String
+        let thread: String
+        let text: String
+        let replyTo: String?
+        let at: Double
+    }
+    private var expectingReply: Set<String> = []
+    var displayMessages: [MausMessage] {
+        let committed = Set(messages.compactMap(\.sendId))
+        return messages + (thread.flatMap { localEchoes[$0] } ?? []).filter {
+            $0.sendId.map { !committed.contains($0) } ?? true
+        }
+    }
     private(set) var hasMore = false
     private(set) var loading = false
     private(set) var sending = false
@@ -45,7 +60,8 @@ final class MausBotStore {
 
     var selected: MausBot? { bots.first { $0.id == selectedID } }
     var thread: String? { selected?.main }
-    var busy: Bool { turnID != nil || selected?.mainActivity == "working" }
+    var busy: Bool { sending || turnID != nil || selected?.mainActivity == "working" ||
+        thread.map { expectingReply.contains($0) } == true }
     var canSend: Bool { online && !sending && !uncertain && !loading && thread != nil && loadedThread == thread &&
         (!draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !files.isEmpty) }
     var gatewayID: String? { endpoint.map { "mausbot:" + $0.key } }
@@ -120,7 +136,8 @@ final class MausBotStore {
         generation = UUID(); visit = UUID(); mediaIdentity = UUID()
         connection?.cancel(); connection = nil; transport = nil
         endpoint = nil; sessionID = nil; paired = false; online = false; connecting = false
-        bots = []; selectedID = nil; messages = []; draft = ""; files = []; replyTo = nil; error = nil
+        bots = []; selectedID = nil; messages = []; localEchoes = [:]; expectingReply = []
+        draft = ""; files = []; replyTo = nil; error = nil
         loadedThread = nil; lastRead = nil; loading = false; hasMore = false; liveText = ""; liveItem = nil; turnID = nil
         sending = false; uncertain = false; pendingSend = nil; notified = []
         visible = false; focused = false
@@ -227,6 +244,22 @@ final class MausBotStore {
         draft = draftKey.flatMap { UserDefaults.standard.string(forKey: $0) } ?? ""
         files = draftKey.flatMap { fileDrafts[$0] } ?? []
         replyTo = draftKey.flatMap { replyDrafts[$0] }
+        if let draftKey, let data = UserDefaults.standard.data(forKey: draftKey + ".unconfirmed"),
+           let recovery = try? JSONDecoder().decode(EchoRecovery.self, from: data),
+           recovery.thread == thread {
+            if localEchoes[recovery.thread]?.contains(where: { $0.sendId == recovery.id }) != true {
+                localEchoes[recovery.thread, default: []].append(.provisional(id: recovery.id, text: recovery.text,
+                                                                             replyTo: recovery.replyTo, at: recovery.at))
+            }
+            pendingSend = (recovery.thread, recovery.id); uncertain = true
+            error = "Previous send is unconfirmed. Check history before trying again."
+        }
+    }
+    private func clearRecovery(_ id: String, thread: String) {
+        guard self.thread == thread, let key = draftKey,
+              let data = UserDefaults.standard.data(forKey: key + ".unconfirmed"),
+              let recovery = try? JSONDecoder().decode(EchoRecovery.self, from: data), recovery.id == id else { return }
+        UserDefaults.standard.removeObject(forKey: key + ".unconfirmed")
     }
     func addFiles(_ urls: [URL], expectedThread: String?, identity: UUID) {
         guard expectedThread == thread, identity == mediaIdentity, !sending else { return }
@@ -276,6 +309,7 @@ final class MausBotStore {
             guard ticket == visit, key == generation, !Task.isCancelled else { return }
             let old = older ? messages : []
             messages = merge(older ? page.messages + old : page.messages)
+            for row in page.messages { if let id = row.sendId { removeEcho(id, thread: thread) } }
             hasMore = page.hasMore == true
             loadedThread = thread
             if let pendingSend, pendingSend.thread == thread, messages.contains(where: { $0.sendId == pendingSend.id }) {
@@ -291,6 +325,11 @@ final class MausBotStore {
             else { positions[row.id] = result.count; result.append(row) }
         }
         return result
+    }
+    private func removeEcho(_ id: String, thread: String) {
+        localEchoes[thread]?.removeAll { $0.sendId == id }
+        if localEchoes[thread]?.isEmpty == true { localEchoes[thread] = nil }
+        clearRecovery(id, thread: thread)
     }
     private func append(_ row: MausMessage) { messages = merge(messages + [row]) }
 
@@ -320,6 +359,8 @@ final class MausBotStore {
         case "message", "message.patch":
             guard let row = frame.message, let id = frame.threadId else { return }
             let alreadyKnown = id == thread && messages.contains { $0.id == row.id }
+            if let sendId = row.sendId { removeEcho(sendId, thread: id) }
+            if row.turnTerminal == true || row.kind == "digest" { expectingReply.remove(id) }
             if id == thread {
                 let known = alreadyKnown
                 // An old patched card may not be loaded yet; do not insert it at the bottom.
@@ -336,7 +377,9 @@ final class MausBotStore {
             }
             if frame.kind == "message", !alreadyKnown, row.role == "bot", row.kind == "text" { notify(row, thread: id) }
         case "runtime":
-            guard let event = frame.event, event.threadId == thread else { return }
+            guard let event = frame.event else { return }
+            if event.type == "turn.completed" { expectingReply.remove(event.threadId) }
+            guard event.threadId == thread else { return }
             switch event.type {
             case "turn.started": turnID = event.turnId
             case "turn.completed": turnID = nil; liveText = ""; liveItem = nil
@@ -351,50 +394,85 @@ final class MausBotStore {
         default: break
         }
     }
-    func send() async {
-        guard canSend, let client = transport, let bot = selected, let thread = bot.main else { return }
+    /// Reserve a locally-visible text bubble immediately. The server's sendId
+    /// replaces that row when HTTP or SSE confirms it, regardless of arrival order.
+    @discardableResult func send(id: String = UUID().uuidString) -> Bool {
+        guard canSend, let client = transport, let bot = selected, let thread = bot.main else { return false }
         let key = generation, ticket = visit, text = draft, oldDraftKey = draftKey
         let attached = files, replying = replyTo?.id
-        let id = UUID().uuidString
-        sending = true; error = nil
-        defer { if generation == key { sending = false } }
-        var submitted = false
-        do {
-            let botID = try MausEndpoint.identifier(bot.id)
-            var parts = [text.trimmingCharacters(in: .whitespacesAndNewlines)]
-            for file in attached {
-                let uploaded = try await client.upload(file)
-                guard generation == key, visit == ticket else { return }
-                parts.append(uploaded.tag(for: file))
+        let immediate = attached.isEmpty
+        if immediate {
+            let at = Date().timeIntervalSince1970 * 1000
+            let row = MausMessage.provisional(id: id, text: text, replyTo: replying, at: at)
+            if let oldDraftKey, let recovery = try? JSONEncoder().encode(
+                EchoRecovery(id: id, thread: thread, text: text, replyTo: replying, at: at)) {
+                UserDefaults.standard.set(recovery, forKey: oldDraftKey + ".unconfirmed")
             }
-            var payload: [String: Any] = ["threadId": thread, "text": parts.filter { !$0.isEmpty }.joined(separator: "\n\n"), "sendId": id]
-            if let replying { payload["replyToId"] = replying }
-            pendingSend = (thread, id)
-            submitted = true
-            let receipt = try await client.json(MausReceipt.self, "/api/bots/\(botID)/messages", method: "POST", body: payload)
-            guard generation == key else { return }
-            pendingSend = nil
-            if visit == ticket && draft == text { files = []; replyTo = nil; editDraft("") }
-            else if let oldDraftKey, UserDefaults.standard.string(forKey: oldDraftKey) == text {
-                UserDefaults.standard.removeObject(forKey: oldDraftKey)
-                fileDrafts[oldDraftKey] = nil; replyDrafts[oldDraftKey] = nil
-            }
-            if let row = receipt.message, self.thread == thread { append(row) }
-        } catch {
-            guard generation == key else { return }
-            if !submitted { self.error = error.localizedDescription; return }
-            if pendingSend == nil {
-                if visit == ticket && draft == text { files = []; replyTo = nil; editDraft("") }
-                return
-            }
-            // Retain draft, but never automatically resend after an ambiguous network failure.
-            uncertain = true
-            self.error = "Send not confirmed. Refresh history before trying again."
-            await reload()
-            if !uncertain && visit == ticket && draft == text { files = []; replyTo = nil; editDraft("") }
+            localEchoes[thread, default: []].append(row)
+            replyTo = nil
+            editDraft("")
         }
+        sending = true; error = nil
+        Task {
+            defer { if generation == key { sending = false } }
+            guard generation == key, visit == ticket else { return }
+            var submitted = false
+            do {
+                let botID = try MausEndpoint.identifier(bot.id)
+                var parts = [text.trimmingCharacters(in: .whitespacesAndNewlines)]
+                for file in attached {
+                    let uploaded = try await client.upload(file)
+                    guard generation == key, visit == ticket else { return }
+                    parts.append(uploaded.tag(for: file))
+                }
+                var payload: [String: Any] = ["threadId": thread, "text": parts.filter { !$0.isEmpty }.joined(separator: "\n\n"), "sendId": id]
+                if let replying { payload["replyToId"] = replying }
+                pendingSend = (thread, id); expectingReply.insert(thread)
+                submitted = true
+                let receipt = try await client.json(MausReceipt.self, "/api/bots/\(botID)/messages", method: "POST", body: payload)
+                guard generation == key else { return }
+                pendingSend = nil
+                if let oldDraftKey { UserDefaults.standard.removeObject(forKey: oldDraftKey + ".unconfirmed") }
+                if !immediate {
+                    if visit == ticket && draft == text { files = []; replyTo = nil; editDraft("") }
+                    else if let oldDraftKey, UserDefaults.standard.string(forKey: oldDraftKey) == text {
+                        UserDefaults.standard.removeObject(forKey: oldDraftKey)
+                        fileDrafts[oldDraftKey] = nil; replyDrafts[oldDraftKey] = nil
+                    }
+                }
+                if let row = receipt.message {
+                    removeEcho(id, thread: thread)
+                    if self.thread == thread { append(row) }
+                }
+            } catch {
+                guard generation == key else { return }
+                if !submitted {
+                    if immediate { removeEcho(id, thread: thread); if visit == ticket && draft.isEmpty { editDraft(text) } }
+                    self.error = error.localizedDescription; return
+                }
+                if pendingSend == nil {
+                    if !immediate && visit == ticket && draft == text { files = []; replyTo = nil; editDraft("") }
+                    return
+                }
+                expectingReply.remove(thread)
+                // Leave the unconfirmed local bubble and never automatically resend.
+                uncertain = true
+                self.error = "Send not confirmed. Refresh history before trying again."
+                await reload()
+                if !uncertain && !immediate && visit == ticket && draft == text { files = []; replyTo = nil; editDraft("") }
+            }
+        }
+        return true
     }
-    func acknowledgeUncertain() { uncertain = false; pendingSend = nil; error = nil }
+    func acknowledgeUncertain() {
+        if let pending = pendingSend, pending.thread == thread,
+           let row = localEchoes[pending.thread]?.first(where: { $0.sendId == pending.id }) {
+            // Preserve a new draft. The unconfirmed message is still copyable from its bubble.
+            if draft.isEmpty, let text = row.text { editDraft(text); removeEcho(pending.id, thread: pending.thread) }
+        }
+        if let pending = pendingSend { clearRecovery(pending.id, thread: pending.thread) }
+        uncertain = false; pendingSend = nil; error = nil
+    }
     func stop() async {
         guard let client = transport, let bot = selected, let thread = bot.main, let turnID else { return }
         do {

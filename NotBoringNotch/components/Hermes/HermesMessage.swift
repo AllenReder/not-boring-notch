@@ -81,6 +81,29 @@ struct HermesBubble<Content: View>: View {
     @ViewBuilder let content: Content
 
     var body: some View {
+        TelegramMessageBubble(outgoing: outgoing, joined: joined, joinsNext: joinsNext,
+                              target: itemID.map(ChatFlightID.hermes), date: date,
+                              copySource: copySource, reactions: reactions,
+                              avatar: {
+            if let bot { HermesAvatar(bot: bot, size: HermesAppearance.shared.avatarSize) }
+            else { Color.clear }
+        }, content: { content })
+    }
+}
+
+/// Identical avatar, tail, timestamp, footer and animation geometry for both backends.
+struct TelegramMessageBubble<Avatar: View, Content: View>: View {
+    let outgoing: Bool
+    var joined = false
+    var joinsNext = false
+    var target: ChatFlightID?
+    var date: Date?
+    var copySource: String?
+    var reactions: String = ""
+    @ViewBuilder let avatar: Avatar
+    @ViewBuilder let content: Content
+
+    var body: some View {
         let appearance = HermesAppearance.shared
         let avatarColumn = outgoing ? 0 : appearance.avatarSize + 4
         let width = 528 * appearance.width / HermesChatLayout.defaultSize.width
@@ -90,8 +113,8 @@ struct HermesBubble<Content: View>: View {
                 // Align the avatar with the tail, not the timestamp.
                 HStack(alignment: .bottom, spacing: 4) {
                     if !outgoing {
-                        if let bot, !joinsNext {
-                            HermesAvatar(bot: bot, size: appearance.avatarSize)
+                        if !joinsNext {
+                            avatar.frame(width: appearance.avatarSize, height: appearance.avatarSize)
                         } else {
                             Color.clear.frame(width: appearance.avatarSize, height: 1)
                         }
@@ -104,7 +127,7 @@ struct HermesBubble<Content: View>: View {
                         if let copySource { CopyMarkdownButton(source: copySource) }
                         if !reactions.isEmpty { HermesReactions(symbols: reactions) }
                         if !outgoing { Spacer(minLength: 0) }
-                        if let date { HermesMessageTime(date: date, itemID: outgoing ? itemID : nil) }
+                        if let date { HermesMessageTime(date: date, target: outgoing ? target : nil) }
                     }
                     .padding(.leading, outgoing ? 0 : avatarColumn + HermesBubbleShape.tail + 5)
                     .padding(.trailing, outgoing ? HermesBubbleShape.tail + 6 : 10)
@@ -135,7 +158,7 @@ struct HermesBubble<Content: View>: View {
             .padding(outgoing ? .trailing : .leading, HermesBubbleShape.tail)
             .padding(.vertical, 10)
             .frame(minWidth: 46, minHeight: 35)
-            .hermesFlightTarget(id: outgoing ? itemID : nil, shape: shape, color: fill)
+            .hermesFlightTarget(id: outgoing ? target : nil, shape: shape, color: fill)
     }
 }
 
@@ -261,21 +284,10 @@ struct HermesMessage: View {
         case .member(let id, let text):
             message(text, title: id, source: .profile(id))
         case .activity(let steps):
-            if let last = steps.last {
-                DisclosureGroup {
-                    ForEach(steps) { step in
-                        HStack(alignment: .firstTextBaseline, spacing: 5) {
-                            Image(systemName: step.state == .failed ? "exclamationmark.circle" : "chevron.right")
-                            Text(step.name).fontWeight(.medium)
-                            Text(verbatim: step.summary ?? step.context).lineLimit(3).textSelection(.enabled)
-                        }.frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                } label: {
-                    Label(steps.count > 1 ? "\(last.name) · \(steps.count)" : last.name, systemImage: "wrench.and.screwdriver")
-                }
-                .font(.caption).foregroundStyle(.secondary)
-                .padding(.leading, HermesAppearance.shared.avatarSize + 9).padding(.top, 10)
-            }
+            TelegramActivityRow(steps: steps.map { step in
+                .init(id: String(describing: step.id), name: step.name,
+                      detail: step.summary ?? step.context, failed: step.state == .failed)
+            })
         case .notice(let text), .viewNotice(let text, _):
             notice(text)
         case .output(let text):
@@ -360,6 +372,36 @@ struct HermesMessage: View {
                     }
                 }
             }
+        }
+    }
+}
+
+/// A compact, collapsed tool list; one common presentation for both protocols.
+struct TelegramActivityStep: Identifiable {
+    let id: String
+    let name: String
+    let detail: String
+    let failed: Bool
+}
+struct TelegramActivityRow: View {
+    let steps: [TelegramActivityStep]
+    var title: String? = nil
+    @State private var expanded = false
+    var body: some View {
+        if let last = steps.last {
+            DisclosureGroup(isExpanded: $expanded) {
+                ForEach(steps) { step in
+                    HStack(alignment: .firstTextBaseline, spacing: 5) {
+                        Image(systemName: step.failed ? "exclamationmark.circle" : "chevron.right")
+                        Text(step.name).fontWeight(.medium)
+                        Text(verbatim: step.detail).lineLimit(3).textSelection(.enabled)
+                    }.frame(maxWidth: .infinity, alignment: .leading)
+                }
+            } label: {
+                Label(title ?? (steps.count > 1 ? "\(last.name) · \(steps.count)" : last.name), systemImage: "wrench.and.screwdriver")
+            }
+            .font(.caption).foregroundStyle(.secondary)
+            .padding(.leading, HermesAppearance.shared.avatarSize + 9).padding(.top, 10)
         }
     }
 }

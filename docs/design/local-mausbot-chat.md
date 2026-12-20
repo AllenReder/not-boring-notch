@@ -1,6 +1,11 @@
 # OpenMausBot chat backend (experimental)
 
-The personal build's existing Chat tab now has a backend picker under Settings → Chat.
+The personal build's existing Chat tab has a backend picker under Settings → Chat.
+The intended end state is one Telegram-style UI with two backend adapters. The
+composer, message bubble, footer and avatar geometry, collapsed tool disclosure,
+waiting indicator and text-send flight are shared; backend-specific identities
+and server payloads are translated at their adapter boundaries. Do not create a
+second visual implementation for a different backend.
 Hermes remains the default. Selecting OpenMausBot uses a separate device credential
 in Keychain and drafts namespaced by server, paired device, and bot. No changes to the
 MausBot server or Hermes gateway are required.
@@ -28,6 +33,7 @@ are supported; no relay-only pairing or arbitrary redirects.
   task happens to be selected in another client.
 - Check the first page and Load earlier messages, then send from Notch and the phone
   or desktop alternately. Compare message IDs and thread IDs, close and reopen the notch.
+- Verify a plain text message moves from the editor into one outgoing bubble; the optimistic row is replaced by the server sendId, not duplicated. Check the shared avatar + waiting bubble and that consecutive tool calls collapse into one disclosure, including before a digest arrives.
 - Check streamed replies, reply attachment playback, the closed-notch reply banner,
   and generic question/permission cards. Specialized cards and local computer approvals
   are to be completed in MausBot itself.

@@ -138,51 +138,95 @@ struct MausBotChatView: View {
     }
 
     private var history: some View {
-        let rows = MausMessage.visibleRows(store.messages)
+        let rows = MausChatRow.project(store.displayMessages)
         return ScrollViewReader { scroll in
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 4) {
+                LazyVStack(alignment: .leading, spacing: 0) {
                     if store.hasMore {
-                        Button("Load earlier messages") {
+                        Button {
                             let anchor = rows.first?.id
                             follow = false
                             Task {
                                 await store.reload(older: true)
                                 if let anchor { scroll.scrollTo(anchor, anchor: .top) }
                             }
-                        }.disabled(store.loading).frame(maxWidth: .infinity)
+                        } label: {
+                            Label("Load earlier messages", systemImage: "chevron.up")
+                                .font(.caption.weight(.medium)).foregroundStyle(.secondary)
+                                .padding(.horizontal, 12).padding(.vertical, 6)
+                                .background(.white.opacity(0.07), in: Capsule())
+                        }.buttonStyle(.plain).disabled(store.loading).frame(maxWidth: .infinity)
                     }
-                    ForEach(rows) { row in
-                        if row.kind == "digest" {
-                            MausToolSummary(row: row).id(row.id)
-                        } else if row.kind == "activity" {
-                            MausToolSummary(row: row).id(row.id)
-                        } else {
-                            MausMessageBubble(row: row, bot: store.selected).id(row.id)
-                        }
+                    ForEach(rows.enumerated(), id: \.element.id) { index, entry in
+                        let previous = index > 0 ? rows[index - 1] : nil
+                        let next = index + 1 < rows.count ? rows[index + 1] : nil
+                        transcriptRow(entry, previous: previous, next: next)
+                            .id(entry.id)
+                            .offset(y: entry.flightID == flight.active?.target ? 0 : flight.historyOffset)
+                            .onGeometryChange(for: CGFloat.self) { proxy in
+                                index >= rows.count - 2 ? proxy.frame(in: .named(FlightSpace.chat)).maxY : 0
+                            } action: { before, after in
+                                if let id = next?.flightID, flight.active?.target == id, before > 0 {
+                                    flight.moveHistory(by: before - after)
+                                }
+                            }
                     }
-                    if !store.liveText.isEmpty {
+                    if !store.liveText.isEmpty || store.busy {
                         MausBubble(outgoing: false, bot: store.selected, date: nil) {
-                            HermesMarkdown(source: store.liveText)
-                        }
+                            if !store.liveText.isEmpty {
+                                HermesMarkdown(source: store.liveText)
+                            } else {
+                                HermesWorkingStatus(status: nil)
+                            }
+                        }.offset(y: flight.historyOffset)
                     }
-                    if store.busy { HermesWorkingStatus(status: nil) }
                     Color.clear.frame(height: 1).id("maus-bottom")
-                }.padding(.horizontal, 12)
+                }.padding(.horizontal, 3).padding(.bottom, 6)
             }
-            .defaultScrollAnchor(.bottom)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(FlightSpace.chat)) } action: { flight.viewport = $0 }
+            .hermesFlightViewport()
+            .defaultScrollAnchor(.bottom, for: .alignment)
+            .defaultScrollAnchor(.bottom, for: .initialOffset)
+            .defaultScrollAnchor(follow && !flight.scrolling ? .bottom : nil, for: .sizeChanges)
+            .onScrollPhaseChange { _, phase, _ in
+                switch phase {
+                case .tracking, .interacting, .decelerating:
+                    flight.scrolling = true
+                    flight.cancel()
+                case .idle: flight.scrolling = false
+                default: break
+                }
+            }
             .onScrollGeometryChange(for: Bool.self) { geometry in
                 geometry.contentSize.height - geometry.visibleRect.maxY < 90
-            } action: { _, close in follow = close }
-            .onChange(of: store.messages.last?.id) { if follow { scroll.scrollTo("maus-bottom", anchor: .bottom) } }
+            } action: { _, close in
+                flight.nearBottom = close
+                if close || flight.scrolling { follow = close }
+            }
+            .onChange(of: rows.last?.id) { if follow { scroll.scrollTo("maus-bottom", anchor: .bottom) } }
             .onChange(of: store.liveText) { if follow { scroll.scrollTo("maus-bottom", anchor: .bottom) } }
-            .onChange(of: store.selectedID) { scroll.scrollTo("maus-bottom", anchor: .bottom) }
-            .overlay(alignment: .bottomTrailing) {
+            .onChange(of: store.selectedID) { flight.cancel(); scroll.scrollTo("maus-bottom", anchor: .bottom) }
+            .overlay(alignment: .bottom) {
                 if !follow {
                     Button { follow = true; scroll.scrollTo("maus-bottom", anchor: .bottom) } label: {
-                        Image(systemName: "arrow.down.circle.fill").font(.title2)
-                    }.buttonStyle(.plain).padding(8).help("Latest message")
+                        Label("Latest", systemImage: "arrow.down")
+                            .font(.caption.weight(.medium)).padding(.horizontal, 12).padding(.vertical, 7)
+                            .background(.regularMaterial, in: Capsule())
+                    }.buttonStyle(.plain).padding(.bottom, 4)
                 }
+            }
+        }
+    }
+
+    @ViewBuilder private func transcriptRow(_ entry: MausChatRow, previous: MausChatRow?, next: MausChatRow?) -> some View {
+        switch entry {
+        case .tools(let rows): MausToolSummary(rows: rows)
+        case .message(let row):
+            if row.kind == "digest" { MausToolSummary(rows: [row]) }
+            else {
+                MausMessageBubble(row: row, bot: store.selected,
+                                  joined: MausChatRow.groups(previous, entry), joinsNext: MausChatRow.groups(entry, next))
             }
         }
     }
@@ -296,7 +340,13 @@ struct MausBotChatView: View {
     private func submit() {
         guard store.canSend, !recorder.active else { return }
         follow = true
-        Task { await store.send() }
+        let id = UUID().uuidString
+        if store.files.isEmpty {
+            flight.send(target: .maus(id)) { store.send(id: id) }
+        } else {
+            flight.cancel()
+            store.send(id: id)
+        }
     }
 }
 
@@ -322,41 +372,52 @@ private struct MausBotAvatar: View {
     }
 }
 
+private extension MausChatRow {
+    var flightID: ChatFlightID? {
+        guard case let .message(row) = self, row.outgoing, let id = row.sendId else { return nil }
+        return .maus(id)
+    }
+    static func groups(_ first: Self?, _ second: Self?) -> Bool {
+        guard case let .message(a)? = first, case let .message(b)? = second,
+              a.kind == "text", b.kind == "text", a.role == b.role else { return false }
+        return HermesChatLayout.canGroup(a.at.map { Date(timeIntervalSince1970: $0 / 1000) },
+                                         b.at.map { Date(timeIntervalSince1970: $0 / 1000) })
+    }
+}
+
+/// Only the avatar loader differs: all geometry and animations live in the
+/// shared Telegram bubble already used by Hermes.
 private struct MausBubble<Content: View>: View {
     let outgoing: Bool
     let bot: MausBot?
     let date: Date?
+    var joined = false
+    var joinsNext = false
+    var target: ChatFlightID?
+    var copySource: String?
+    var reactions = ""
     @ViewBuilder let content: Content
     var body: some View {
-        let appearance = HermesAppearance.shared
-        let dark = !outgoing && appearance.agentNeedsDarkText
-        let fill = outgoing ? appearance.color.fill : appearance.agentFill
-        HStack(alignment: .bottom, spacing: 4) {
-            if outgoing { Spacer(minLength: 70) }
-            if !outgoing, let bot { MausBotAvatar(bot: bot, size: appearance.avatarSize) }
-            VStack(alignment: outgoing ? .trailing : .leading, spacing: 4) {
-                VStack(alignment: .leading, spacing: 8) { content }
-                    .font(.system(size: appearance.textSize))
-                    .foregroundStyle(dark ? Color.black : .white)
-                    .environment(\.hermesDarkInk, dark)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 10)
-                    .padding(outgoing ? .trailing : .leading, HermesBubbleShape.tail)
-                    .background(fill, in: HermesBubbleShape(outgoing: outgoing))
-                if let date { Text(date, style: .time).font(.caption2).foregroundStyle(.secondary).padding(.horizontal, 10) }
-            }
-            if !outgoing { Spacer(minLength: 45) }
-        }.frame(maxWidth: .infinity, alignment: outgoing ? .trailing : .leading).padding(.top, 7)
+        TelegramMessageBubble(outgoing: outgoing, joined: joined, joinsNext: joinsNext,
+                              target: target, date: date, copySource: copySource, reactions: reactions,
+                              avatar: {
+            if let bot { MausBotAvatar(bot: bot, size: HermesAppearance.shared.avatarSize) }
+            else { Color.clear }
+        }, content: { content })
     }
 }
 
 private struct MausMessageBubble: View {
     let row: MausMessage
     let bot: MausBot?
+    let joined: Bool
+    let joinsNext: Bool
     var body: some View {
         let parts = MausTranscript(text: row.text ?? "")
         let thread = MausBotStore.shared.thread, identity = MausBotStore.shared.mediaIdentity
-        MausBubble(outgoing: row.outgoing, bot: bot, date: row.at.map { Date(timeIntervalSince1970: $0 / 1000) }) {
+        MausBubble(outgoing: row.outgoing, bot: bot, date: row.at.map { Date(timeIntervalSince1970: $0 / 1000) },
+                   joined: joined, joinsNext: joinsNext, target: row.outgoing ? row.sendId.map(ChatFlightID.maus) : nil,
+                   copySource: row.text?.isEmpty == false ? row.text : nil, reactions: row.reactions?.map(\.emoji).joined(separator: " ") ?? "") {
             if let replyTo = row.replyToId {
                 let quoted = MausBotStore.shared.messages.first(where: { $0.id == replyTo })?.text ?? "Earlier message"
                 Label(quoted, systemImage: "arrowshape.turn.up.left").font(.caption).lineLimit(2)
@@ -372,13 +433,12 @@ private struct MausMessageBubble: View {
                 MausAttachmentView(attachment: attachment, messageID: row.id, thread: thread, identity: identity)
             }
             if let card = row.card { MausCardView(card: card, thread: MausBotStore.shared.thread, identity: MausBotStore.shared.mediaIdentity) }
-            if let reactions = row.reactions, !reactions.isEmpty { Text(reactions.map(\.emoji).joined(separator: " ")).font(.caption) }
             if (row.text ?? "").isEmpty && row.attachments?.isEmpty != false && row.card == nil {
                 Text("View this item in OpenMausBot").font(.caption).foregroundStyle(.secondary)
             }
         }.contextMenu {
             if let text = row.text { Button("Copy", systemImage: "doc.on.doc") { HermesMessageClipboard.copyMarkdown(text) } }
-            Button("Reply", systemImage: "arrowshape.turn.up.left") { MausBotStore.shared.reply(to: row) }
+            if !row.localEcho { Button("Reply", systemImage: "arrowshape.turn.up.left") { MausBotStore.shared.reply(to: row) } }
             if !row.outgoing {
                 ForEach(["👍", "👎", "❤️", "😂", "🎉", "👀"], id: \.self) { emoji in
                     Button(emoji) { Task { await MausBotStore.shared.react(emoji, to: row, thread: thread, identity: identity) } }
@@ -546,34 +606,25 @@ final class MausRecorder {
 /// The digest's plain-text fallback includes the reply preview; don't render that
 /// duplicate as if Cyrene had sent it.
 private struct MausToolSummary: View {
-    let row: MausMessage
-    @State private var expanded = false
-    private var count: Int {
-        row.digest?.toolCalls ?? row.digest?.tools.reduce(0) { $0 + $1.count } ?? (row.tool == nil ? 0 : 1)
-    }
+    let rows: [MausMessage]
     var body: some View {
-        if row.kind == "digest" {
-            DisclosureGroup(isExpanded: $expanded) {
-                if let digest = row.digest {
-                    ForEach(digest.tools) { tool in
-                        HStack(alignment: .firstTextBaseline, spacing: 5) {
-                            Image(systemName: tool.failed > 0 ? "exclamationmark.circle" : "checkmark")
-                            Text(verbatim: "\(tool.name) ×\(tool.count)").fontWeight(.medium)
-                            if let sample = tool.sample, !sample.isEmpty {
-                                Text(verbatim: sample).lineLimit(3).textSelection(.enabled)
-                            }
-                        }.frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                } else { Text("Tool details are unavailable.").font(.caption) }
-            } label: {
-                Label(count == 0 ? "What I did" : "What I did · \(count) tool calls", systemImage: "wrench.and.screwdriver")
+        if let digestRow = rows.first, digestRow.kind == "digest" {
+            let steps = digestRow.digest?.tools.map {
+                TelegramActivityStep(id: $0.name, name: "\($0.name) ×\($0.count)", detail: $0.sample ?? "", failed: $0.failed > 0)
+            } ?? []
+            let count = digestRow.digest?.toolCalls ?? digestRow.digest?.tools.reduce(0) { $0 + $1.count } ?? 0
+            if !steps.isEmpty {
+                TelegramActivityRow(steps: steps, title: "What I did · \(count) tool calls")
+            } else if count > 0 {
+                TelegramActivityRow(steps: [.init(id: digestRow.id, name: "Tool details unavailable", detail: "", failed: false)],
+                                    title: "What I did · \(count) tool calls")
             }
-            .font(.caption).foregroundStyle(.secondary)
-            .padding(.leading, HermesAppearance.shared.avatarSize + 9).padding(.vertical, 5)
-        } else if let tool = row.tool {
-            Label(tool.label ?? tool.name, systemImage: tool.ok == false ? "exclamationmark.circle" : "wrench.and.screwdriver")
-                .font(.caption).foregroundStyle(.secondary)
-                .padding(.leading, HermesAppearance.shared.avatarSize + 9).padding(.vertical, 4)
+        } else {
+            TelegramActivityRow(steps: rows.compactMap { row in
+                guard let tool = row.tool else { return nil }
+                return .init(id: row.id, name: tool.label ?? tool.name,
+                             detail: String((tool.summary ?? tool.input ?? "").prefix(400)), failed: tool.ok == false)
+            })
         }
     }
 }
