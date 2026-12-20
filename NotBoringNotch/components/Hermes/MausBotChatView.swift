@@ -85,7 +85,7 @@ struct MausBotChatView: View {
                     Text("Open or select this bot’s main conversation in MausBot first.").foregroundStyle(.secondary)
                     Spacer()
                 } else {
-                    history
+                    history.layoutPriority(0)
                     if let error = store.error { Text(error).font(.caption).foregroundStyle(.orange) }
                     if store.uncertain {
                         HStack {
@@ -96,14 +96,19 @@ struct MausBotChatView: View {
                             Button("Allow new send", role: .destructive) { store.acknowledgeUncertain() }
                         }
                     }
-                    composer
+                    composer.layoutPriority(1)
                 }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .padding(.top, 4)
         .environment(\.colorScheme, .dark)
-        .onChange(of: store.selectedID) { follow = true; recorder.cancel() }
+        .hermesSendOverlay(flight)
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { note in
+            guard let window = note.object as? NSWindow, flight.textView?.window === window else { return }
+            focusEditor()
+        }
+        .onChange(of: store.selectedID) { follow = true; recorder.cancel(); focusEditor() }
         .onDisappear { recorder.cancel() }
         .onChange(of: follow, initial: true) { _, value in store.setReadingLatest(value) }
         .background {
@@ -133,12 +138,13 @@ struct MausBotChatView: View {
     }
 
     private var history: some View {
-        ScrollViewReader { scroll in
+        let rows = MausMessage.visibleRows(store.messages)
+        return ScrollViewReader { scroll in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 4) {
                     if store.hasMore {
                         Button("Load earlier messages") {
-                            let anchor = store.messages.first(where: \.shown)?.id
+                            let anchor = rows.first?.id
                             follow = false
                             Task {
                                 await store.reload(older: true)
@@ -146,8 +152,14 @@ struct MausBotChatView: View {
                             }
                         }.disabled(store.loading).frame(maxWidth: .infinity)
                     }
-                    ForEach(store.messages.filter(\.shown)) { row in
-                        MausMessageBubble(row: row, bot: store.selected).id(row.id)
+                    ForEach(rows) { row in
+                        if row.kind == "digest" {
+                            MausToolSummary(row: row).id(row.id)
+                        } else if row.kind == "activity" {
+                            MausToolSummary(row: row).id(row.id)
+                        } else {
+                            MausMessageBubble(row: row, bot: store.selected).id(row.id)
+                        }
                     }
                     if !store.liveText.isEmpty {
                         MausBubble(outgoing: false, bot: store.selected, date: nil) {
@@ -198,35 +210,69 @@ struct MausBotChatView: View {
                 }.scrollIndicators(.hidden)
             }
             if let problem = recorder.problem { Text(problem).font(.caption).foregroundStyle(.orange) }
-            HStack(alignment: .bottom, spacing: 8) {
-            Button(action: pickFiles) { Image(systemName: "paperclip").font(.title3) }
-                .disabled(store.sending || recorder.active)
             if recorder.active {
-                Button("Finish recording", systemImage: "stop.circle") { recorder.finish() }
-                Button("Cancel recording", systemImage: "xmark.circle") { recorder.cancel() }.labelStyle(.iconOnly)
+                HStack(spacing: 8) {
+                    TelegramComposerIcon(symbol: "xmark", label: "Cancel recording", size: 32) { recorder.cancel() }
+                    Circle().fill(.red).frame(width: 8, height: 8)
+                    Text("Recording…").font(.callout)
+                    Spacer()
+                    TelegramComposerIcon(symbol: "checkmark", label: "Finish recording", size: 32) { recorder.finish() }
+                }.padding(5).composerGlass(in: .capsule)
             } else {
-                Button { recorder.start() } label: { Image(systemName: "mic").font(.title3) }
-                    .disabled(store.sending)
-            }
-
-            HermesEditor(text: Binding(get: { store.draft }, set: { store.editDraft($0) }),
-                         font: .systemFont(ofSize: HermesAppearance.shared.textSize),
-                         submit: submit, cycle: { store.cycle($0) }, onClose: onClose,
-                         paste: pasteFiles, commandKey: { _ in false })
-                .environment(flight)
-            if store.busy {
-                Button { Task { await store.stop() } } label: { Image(systemName: "stop.circle.fill").font(.title2) }
-                    .help("Stop current turn").disabled(!store.online || store.turnID == nil)
-            }
-            Button(action: submit) {
-                Image(systemName: "arrow.up.circle.fill").font(.title).foregroundStyle(store.canSend ? Color.accentColor : .gray)
-            }.disabled(!store.canSend || recorder.active)
+                input
             }
         }
-        .buttonStyle(.plain).padding(10)
-        .background(.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 18))
-        .padding([.horizontal, .bottom], 10)
+        .padding([.horizontal, .bottom], HermesChatLayout.composerInset)
+        .font(.system(size: 14))
+        .buttonStyle(.plain)
     }
+
+    private var input: some View {
+        let binding = Binding(get: { store.draft }, set: { store.editDraft($0) })
+        let expanded = !store.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !store.files.isEmpty
+        let inlineMic = expanded || store.busy
+        let color = HermesAppearance.shared.color
+        let accent = color == .blue ? Color(red: 40/255, green: 156/255, blue: 239/255) : color.fill
+        return TelegramComposerLayout(draft: binding.wrappedValue, name: store.selected?.name ?? "MausBot",
+                                      expanded: expanded, hasInline: inlineMic, flight: flight,
+                                      attachment: {
+            TelegramComposerIcon(symbol: "paperclip", label: "Attach files", action: pickFiles)
+                .composerGlass(in: .circle, interactive: true)
+                .disabled(store.sending)
+        }, editor: {
+            HermesEditor(text: binding, font: .systemFont(ofSize: HermesAppearance.shared.textSize),
+                         submit: submit, cycle: { store.cycle($0) }, onClose: onClose,
+                         paste: pasteFiles, commandKey: { _ in false })
+        }, inline: {
+            if inlineMic {
+                TelegramComposerIcon(symbol: "mic", label: "Record voice message", size: 32) { recorder.start() }
+                    .foregroundStyle(.white.opacity(0.8)).disabled(store.sending)
+            }
+        }, send: {
+            TelegramComposerSend(accent: accent, enabled: store.canSend, action: submit)
+        }, trailing: {
+            if !expanded {
+                if store.sending {
+                    ProgressView().controlSize(.small).frame(width: 40, height: 40).composerGlass(in: .circle)
+                } else if store.busy {
+                    TelegramComposerIcon(symbol: "stop.fill", label: "Stop reply") { Task { await store.stop() } }
+                        .composerGlass(in: .circle, interactive: true)
+                        .disabled(!store.online || store.turnID == nil)
+                } else {
+                    TelegramComposerIcon(symbol: "mic", label: "Record voice message") { recorder.start() }
+                        .composerGlass(in: .circle, interactive: true)
+                }
+            }
+        })
+    }
+
+    private func focusEditor() {
+        DispatchQueue.main.async {
+            guard let editor = flight.textView, let window = editor.window, window.isKeyWindow else { return }
+            window.makeFirstResponder(editor)
+        }
+    }
+
     private func pickFiles() {
         let thread = store.thread, identity = store.mediaIdentity
         let panel = NSOpenPanel()
@@ -493,5 +539,41 @@ final class MausRecorder {
         task?.cancel(); task = nil
         if let recorder { recorder.stop(); try? FileManager.default.removeItem(at: recorder.url) }
         recorder = nil; active = false
+    }
+}
+
+/// Tool evidence is a disclosure row in the transcript, never a bot text bubble.
+/// The digest's plain-text fallback includes the reply preview; don't render that
+/// duplicate as if Cyrene had sent it.
+private struct MausToolSummary: View {
+    let row: MausMessage
+    @State private var expanded = false
+    private var count: Int {
+        row.digest?.toolCalls ?? row.digest?.tools.reduce(0) { $0 + $1.count } ?? (row.tool == nil ? 0 : 1)
+    }
+    var body: some View {
+        if row.kind == "digest" {
+            DisclosureGroup(isExpanded: $expanded) {
+                if let digest = row.digest {
+                    ForEach(digest.tools) { tool in
+                        HStack(alignment: .firstTextBaseline, spacing: 5) {
+                            Image(systemName: tool.failed > 0 ? "exclamationmark.circle" : "checkmark")
+                            Text(verbatim: "\(tool.name) ×\(tool.count)").fontWeight(.medium)
+                            if let sample = tool.sample, !sample.isEmpty {
+                                Text(verbatim: sample).lineLimit(3).textSelection(.enabled)
+                            }
+                        }.frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                } else { Text("Tool details are unavailable.").font(.caption) }
+            } label: {
+                Label(count == 0 ? "What I did" : "What I did · \(count) tool calls", systemImage: "wrench.and.screwdriver")
+            }
+            .font(.caption).foregroundStyle(.secondary)
+            .padding(.leading, HermesAppearance.shared.avatarSize + 9).padding(.vertical, 5)
+        } else if let tool = row.tool {
+            Label(tool.label ?? tool.name, systemImage: tool.ok == false ? "exclamationmark.circle" : "wrench.and.screwdriver")
+                .font(.caption).foregroundStyle(.secondary)
+                .padding(.leading, HermesAppearance.shared.avatarSize + 9).padding(.vertical, 4)
+        }
     }
 }

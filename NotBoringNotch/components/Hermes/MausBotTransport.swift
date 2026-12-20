@@ -54,6 +54,27 @@ struct MausMessage: Decodable, Identifiable, Equatable {
         let approvalScope: String?
         var pending: Bool { requestId != nil && answered == nil && expired != true && dismissed != true && stopped != true }
     }
+    struct Digest: Decodable, Equatable {
+        struct Tool: Decodable, Equatable, Identifiable {
+            let name: String
+            let count: Int
+            let failed: Int
+            let sample: String?
+            var id: String { name }
+        }
+        let tools: [Tool]
+        let toolCalls: Int?
+        let durationMs: Double?
+        let toolsDropped: Int?
+    }
+    struct Tool: Decodable, Equatable {
+        let name: String
+        let label: String?
+        let ok: Bool?
+    }
+    let digest: Digest?
+    let tool: Tool?
+    let turnId: String?
     struct Reaction: Decodable, Equatable { let emoji: String; let by: String }
     let reactions: [Reaction]?
     let replyToId: String?
@@ -67,7 +88,18 @@ struct MausMessage: Decodable, Identifiable, Equatable {
     let attachments: [Attachment]?
     let card: Card?
     var outgoing: Bool { role == "user" }
-    var shown: Bool { kind != "activity" && kind != "screen" && kind != "compaction" }
+    var shown: Bool { kind != "screen" && kind != "compaction" && kind != "subagent" }
+
+    static func visibleRows(_ rows: [MausMessage]) -> [MausMessage] {
+        let digests = Set(rows.filter { $0.kind == "digest" }.compactMap(\.turnId))
+        return rows.filter { row in
+            guard row.shown else { return false }
+            if row.kind == "activity" {
+                return row.tool != nil && (row.turnId.map { !digests.contains($0) } ?? true)
+            }
+            return true
+        }
+    }
 }
 struct MausPage: Decodable {
     let messages: [MausMessage]

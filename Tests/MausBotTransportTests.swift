@@ -43,6 +43,17 @@ struct MausBotTransportTests {
         precondition(rendered.text == "caption" && rendered.files.first?.name == "A & B.png")
         let literal = MausTranscript(text: "```xml\n" + uploaded.tag(for: file) + "\n```")
         precondition(literal.files.isEmpty)
+        let digest = try JSONDecoder().decode(MausMessage.self, from: Data("""
+        {"id":"digest","role":"bot","kind":"digest","turnId":"turn","text":"[digest] duplicate reply",
+        "digest":{"tools":[{"name":"browser_read","count":3,"failed":0}],"toolCalls":3,"durationMs":400}}
+        """.utf8))
+        precondition(digest.kind == "digest" && digest.digest?.tools.first?.count == 3)
+        precondition(digest.turnId == "turn")
+        let activity = try JSONDecoder().decode(MausMessage.self, from: Data("""
+        {"id":"tool","role":"bot","kind":"activity","turnId":"turn","tool":{"name":"browser_read","ok":true}}
+        """.utf8))
+        precondition(MausMessage.visibleRows([activity, event.message!]).map(\.id) == ["tool", "m"])
+        precondition(MausMessage.visibleRows([activity, event.message!, digest]).map(\.id) == ["m", "digest"])
         print("MausBot transport fixtures passed")
     }
 }
