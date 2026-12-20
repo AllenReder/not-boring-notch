@@ -20,6 +20,8 @@ struct MausBot: Decodable, Identifiable, Equatable {
     let threadId: String
     let mainThreadId: String?
     let avatarUrl: String?
+    let replyStyle: String?
+    var conversational: Bool { replyStyle == "conversational" }
     let tasks: [Thread]?
     let busy: Bool?
     let activity: String?
@@ -32,7 +34,7 @@ struct MausBot: Decodable, Identifiable, Equatable {
         let incoming = tasks ?? []
         let ids = Set(incoming.map(\.threadId))
         return MausBot(id: id, name: name, threadId: threadId, mainThreadId: mainThreadId ?? previous.mainThreadId,
-                       avatarUrl: avatarUrl, tasks: incoming + (previous.tasks ?? []).filter { !ids.contains($0.threadId) },
+                       avatarUrl: avatarUrl, replyStyle: replyStyle, tasks: incoming + (previous.tasks ?? []).filter { !ids.contains($0.threadId) },
                        busy: busy, activity: activity, unread: unread)
     }
     var main: String? { mainThreadId.flatMap { $0.isEmpty ? nil : $0 } }
@@ -104,6 +106,12 @@ struct MausMessage: Decodable, Identifiable, Equatable {
     let attachments: [Attachment]?
     let card: Card?
     var outgoing: Bool { role == "user" }
+    func replySegments(_ visibleText: String, conversational: Bool) -> [String] {
+        guard conversational, role == "bot", kind == "text", replyToId == nil else {
+            return visibleText.isEmpty ? [] : [visibleText]
+        }
+        return MausReplyStyle.segments(visibleText)
+    }
     var localEcho: Bool { id.hasPrefix("local-send:") }
     var displayID: String { outgoing ? sendId.map { "send:" + $0 } ?? id : id }
 
@@ -391,21 +399,76 @@ enum MausCredentials {
     }
 }
 
+/// Match the conversational setting of the companion wire protocol. Splitting
+/// is presentation only: no synthetic server messages, IDs, or model context.
+/// Based on the behavior of OpenMausBot packages/phone-protocol/src/reply-style.ts.
+enum MausReplyStyle {
+    static func segments(_ text: String) -> [String] {
+        let source = text as NSString
+        var result: [(text: String, start: Int)] = []
+        var lines: [String] = [], start = 0, offset = 0
+        var fence = MausMarkdownFence()
+
+        func listOrTable(_ line: String) -> Bool {
+            line.range(of: #"^ {0,3}([-*+]\s|[0-9]{1,3}[.)]\s|\|)"#, options: .regularExpression) != nil
+        }
+        func flush() {
+            let block = lines.joined(separator: "\n")
+                .replacingOccurrences(of: #"[\s\uFEFF]+$"#, with: "", options: .regularExpression)
+            lines.removeAll(keepingCapacity: true)
+            guard !block.isEmpty else { return }
+            if let previous = result.last, listOrTable(block),
+               listOrTable(previous.text.components(separatedBy: "\n").last ?? "") {
+                let end = start + (block as NSString).length
+                result[result.count - 1].text = source.substring(with: NSRange(location: previous.start, length: end - previous.start))
+            } else {
+                result.append((block, start))
+            }
+        }
+        for line in source.components(separatedBy: "\n") {
+            if fence.contains(line) || !line.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                if lines.isEmpty { start = offset }
+                lines.append(line)
+            } else {
+                flush()
+            }
+            offset += (line as NSString).length + 1
+        }
+        flush()
+        return result.map(\.text)
+    }
+}
+
+/// Recognize Markdown fences, including longer fences with shorter delimiters
+/// inside. The attachment parser and visual splitter share this same boundary.
+private struct MausMarkdownFence {
+    private var opening: String?
+
+    mutating func contains(_ line: String) -> Bool {
+        let marker = line.range(of: #"^ {0,3}(`{3,}|~{3,})"#, options: .regularExpression)
+            .map { String(line[$0]).trimmingCharacters(in: .whitespaces) }
+        if let opening {
+            if let marker, marker.first == opening.first, marker.count >= opening.count,
+               line.trimmingCharacters(in: .whitespacesAndNewlines) == marker {
+                self.opening = nil
+            }
+            return true
+        }
+        self.opening = marker
+        return marker != nil
+    }
+}
+
 struct MausTranscript {
     let text: String
     let files: [MausMessage.Attachment]
     init(text: String) {
         let tag = try! NSRegularExpression(pattern: #"^\s*<attached-(image|file) path="([^"]+)" name="([^"]*)"\s*/>\s*$"#)
         var lines: [String] = [], attachments: [MausMessage.Attachment] = []
-        var fence: String?
+        var fence = MausMarkdownFence()
         for line in text.components(separatedBy: "\n") {
-            let trimmed = line.trimmingCharacters(in: .whitespaces)
-            if trimmed.hasPrefix("```") || trimmed.hasPrefix("~~~") {
-                let mark = String(trimmed.prefix(3))
-                if fence == mark { fence = nil } else if fence == nil { fence = mark }
-                lines.append(line); continue
-            }
-            if fence == nil, let match = tag.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)),
+            if fence.contains(line) { lines.append(line); continue }
+            if let match = tag.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)),
                let kindRange = Range(match.range(at: 1), in: line),
                let pathRange = Range(match.range(at: 2), in: line),
                let nameRange = Range(match.range(at: 3), in: line) {
@@ -416,7 +479,10 @@ struct MausTranscript {
                 attachments.append(.init(kind: audio ? "audio" : kind, path: path, mime: "", name: name, durationMs: nil, text: nil))
             } else { lines.append(line) }
         }
-        self.text = lines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+        // Strip surrounding blank lines without losing the leading indentation
+        // of an indented Markdown code block.
+        self.text = lines.drop(while: { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty })
+            .joined(separator: "\n").replacingOccurrences(of: #"[\s\uFEFF]+$"#, with: "", options: .regularExpression)
         self.files = attachments
     }
     private static func unescape(_ value: String) -> String {

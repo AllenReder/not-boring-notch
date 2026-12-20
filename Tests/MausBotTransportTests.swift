@@ -17,16 +17,44 @@ struct MausBotTransportTests {
         precondition(MausEndpoint.mediaRoute("/api/attachments/abc-123.mp3") == "/api/attachments/abc-123.mp3")
         precondition(MausEndpoint.mediaRoute("/api/attachments/password.txt") == nil)
         let roster = try JSONDecoder().decode(MausRoster.self, from: Data("""
-        {"cursor":"epoch:12","bots":[{"id":"b","name":"Bot","threadId":"other","mainThreadId":"main","avatarUrl":null,
+        {"cursor":"epoch:12","bots":[{"id":"b","name":"Bot","threadId":"other","mainThreadId":"main","avatarUrl":null,"replyStyle":"conversational",
         "tasks":[{"threadId":"main","busy":true,"activity":"working"}]}]}
         """.utf8))
-        precondition(roster.bots[0].main == "main")
+        precondition(roster.bots[0].main == "main" && roster.bots[0].conversational)
         precondition(roster.bots[0].mainActivity == "working")
         let event = try JSONDecoder().decode(MausEvent.self, from: Data("""
         {"kind":"message","threadId":"main","message":{"id":"m","role":"bot","kind":"text","text":"hello",
         "attachments":[{"kind":"audio","path":"abc-123.mp3","mime":"audio/mpeg","durationMs":2300,"text":"hello"}]}}
         """.utf8))
         precondition(event.message?.attachments?.first?.kind == "audio")
+        // Match the companion's conversational UI: same history record, different
+        // rendered segments; never split an outgoing or quoted message.
+        let words = "找到啦。\n\n- 第一项\n\n- 第二项\n\n再试试？"
+        let expected = ["找到啦。", "- 第一项\n\n- 第二项", "再试试？"]
+        precondition(event.message!.replySegments(words, conversational: true) == expected)
+        precondition(event.message!.replySegments(words, conversational: false) == [words])
+        precondition(MausMessage.provisional(id: "send", text: words, replyTo: nil, at: 0)
+            .replySegments(words, conversational: true) == [words])
+        let quoted = try JSONDecoder().decode(MausMessage.self, from: Data("""
+        {"id":"quoted","role":"bot","kind":"text","replyToId":"m","text":"reply"}
+        """.utf8))
+        precondition(quoted.replySegments(words, conversational: true) == [words])
+        precondition(MausReplyStyle.segments("one\nnext") == ["one\nnext"])
+        precondition(MausReplyStyle.segments("  \n\n ") == [])
+        precondition(MausReplyStyle.segments("Here.\n\n\nNext.") == ["Here.", "Next."])
+        let code = "```ts\nconst a = 1;\n\nconst b = 2;\n```"
+        precondition(MausReplyStyle.segments("Here.\n\n" + code + "\n\nDone.") == ["Here.", code, "Done."])
+        let unclosed = "```py\nx = 1\n\ny = 2"
+        precondition(MausReplyStyle.segments("Done.\n\n" + unclosed) == ["Done.", unclosed])
+        let longFence = "````md\n```\n\ncode\n````"
+        precondition(MausReplyStyle.segments(longFence + "\n\nNext.") == [longFence, "Next."])
+        let table = "| A | B |\n\n| -- | -- |\n\n| 1 | 2 |"
+        precondition(MausReplyStyle.segments(table + "\n\nDone") == [table, "Done"])
+        let indented = "    npm test"
+        precondition(MausReplyStyle.segments("Run:\n\n" + indented + "\n\nDone?") == ["Run:", indented, "Done?"])
+        precondition(MausTranscript(text: indented).text == indented)
+        let unicodeList = "- 🌸 昔涟  \n\n\n- 第二项"
+        precondition(MausReplyStyle.segments(unicodeList + "\n\nFinish") == [unicodeList, "Finish"])
         let delta = try JSONDecoder().decode(MausEvent.self, from: Data("""
         {"kind":"runtime","event":{"type":"content.delta","threadId":"main","streamKind":"assistant_text","delta":"hi","itemId":"i"}}
         """.utf8))
@@ -80,6 +108,11 @@ struct MausBotTransportTests {
         {"id":"b","name":"Bot","threadId":"other","mainThreadId":"main","tasks":[{"threadId":"other","busy":false,"unread":true}]}
         """.utf8))
         precondition(partial.mergingTasks(from: roster.bots[0]).mainActivity == "working")
+        precondition(!partial.conversational, "Absent style is default")
+        let updatedStyle = try JSONDecoder().decode(MausBot.self, from: Data("""
+        {"id":"b","name":"Bot","threadId":"other","mainThreadId":"main","replyStyle":"default"}
+        """.utf8))
+        precondition(!updatedStyle.mergingTasks(from: roster.bots[0]).conversational)
         let pending = try JSONDecoder().decode(MausMessage.self, from: Data("""
         {"id":"pending","role":"bot","kind":"options","card":{"title":"approve","subtitle":"test","options":["Allow"],"requestId":"r1","requestType":"permission"}}
         """.utf8))

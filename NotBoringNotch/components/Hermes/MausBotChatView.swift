@@ -147,9 +147,19 @@ struct MausBotChatView: View {
                         onFollowing: store.setReadingLatest,
                         row: { entry, previous, next in transcriptRow(entry, previous: previous, next: next) },
                         live: {
-            MausBubble(outgoing: false, bot: store.selected, date: nil) {
-                if !store.liveText.isEmpty { HermesMarkdown(source: store.liveText) }
-                else { HermesWorkingStatus(status: nil) }
+            if !store.liveText.isEmpty {
+                let segments = store.selected?.conversational == true
+                    ? MausReplyStyle.segments(store.liveText) : [store.liveText]
+                ForEach(segments.indices, id: \.self) { index in
+                    MausBubble(outgoing: false, bot: store.selected, date: nil,
+                               joined: index > 0, joinsNext: index < segments.count - 1) {
+                        HermesMarkdown(source: segments[index])
+                    }
+                }
+            } else {
+                MausBubble(outgoing: false, bot: store.selected, date: nil) {
+                    HermesWorkingStatus(status: nil)
+                }
             }
         }, empty: {
             if store.displayMessages.isEmpty && !store.busy {
@@ -351,8 +361,14 @@ private struct MausMessageBubble: View {
     let joined: Bool
     let joinsNext: Bool
     private enum Part {
-        case quote(String), text(String), media(MausMessage.Attachment), card(MausMessage.Card), unavailable
-        var separate: Bool { if case .media(let attachment) = self { return attachment.kind == "audio" }; return false }
+        case quote(String), text(String, separate: Bool), media(MausMessage.Attachment), card(MausMessage.Card), unavailable
+        var separate: Bool {
+            switch self {
+            case .text(_, let separate): separate
+            case .media(let attachment): attachment.kind == "audio"
+            default: false
+            }
+        }
     }
     private var projected: [[Part]] {
         let parsed = MausTranscript(text: row.text ?? "")
@@ -362,7 +378,8 @@ private struct MausMessageBubble: View {
             parts.append(.quote(MausBotStore.shared.messages.first(where: { $0.id == replyTo })?.text ?? "Earlier message"))
         }
         if row.outgoing { parts += attachments.map(Part.media) }
-        if !parsed.text.isEmpty { parts.append(.text(parsed.text)) }
+        let segments = row.replySegments(parsed.text, conversational: bot?.conversational == true)
+        parts += segments.map { .text($0, separate: segments.count > 1) }
         if !row.outgoing { parts += attachments.map(Part.media) }
         if let card = row.card { parts.append(.card(card)) }
         if parts.isEmpty { parts.append(.unavailable) }
@@ -382,7 +399,7 @@ private struct MausMessageBubble: View {
                     ForEach(Array(groups[index].enumerated()), id: \.offset) { _, part in
                         switch part {
                         case .quote(let words): Label(words, systemImage: "arrowshape.turn.up.left").font(.caption).lineLimit(2)
-                        case .text(let words): HermesMarkdown(source: words, outgoing: row.outgoing)
+                        case .text(let words, _): HermesMarkdown(source: words, outgoing: row.outgoing)
                         case .media(let attachment):
                             MausAttachmentView(attachment: attachment, messageID: row.id, thread: thread, identity: identity)
                         case .card(let card):
