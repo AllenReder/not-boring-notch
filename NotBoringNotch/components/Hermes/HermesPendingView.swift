@@ -5,7 +5,6 @@ import SwiftUI
 struct HermesPendingView: View {
     let chat: ChatThread
     private let store = HermesChatStore.shared
-    @State private var expanded = false
     @State private var discard: QueuedMessage?
 
     private var count: Int { chat.approvals.count + chat.questions.count }
@@ -73,35 +72,17 @@ struct HermesPendingView: View {
             .font(.caption)
             .foregroundStyle(.orange)
         }
-        if count > 0 {
-            DisclosureGroup(isExpanded: $expanded) {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 10) {
-                        ForEach(chat.approvals) { prompt in
-                            approval(prompt)
-                            Divider()
-                        }
-                        ForEach(chat.questions) { prompt in
-                            HermesQuestions(prompt: prompt) { answers in
-                                store.answer(chat, request: .question(prompt.id)) { chat.answer(prompt, with: answers) }
-                            }
-                            Divider()
-                        }
-                    }
-                    .padding(.trailing, 6)
-                    .disabled(!chat.canSend || !store.model.link.isOnline)
-                }
-                .frame(maxHeight: 135)
-            } label: {
-                Button { expanded.toggle() } label: {
-                    Label("Waiting for you (\(count))", systemImage: "hand.raised.fill")
-                        .fontWeight(.medium)
-                        .foregroundStyle(.orange)
-                }
-                .buttonStyle(.plain)
+        TelegramPendingPanel(count: count, enabled: chat.canSend && store.model.link.isOnline) {
+            ForEach(chat.approvals) { prompt in
+                approval(prompt)
+                Divider()
             }
-            .padding(8)
-            .background(.orange.opacity(0.09), in: RoundedRectangle(cornerRadius: 10))
+            ForEach(chat.questions) { prompt in
+                HermesQuestions(prompt: prompt) { answers in
+                    store.answer(chat, request: .question(prompt.id)) { chat.answer(prompt, with: answers) }
+                }
+                Divider()
+            }
         }
         if !chat.secrets.isEmpty || !chat.vaultPrompts.isEmpty || chat.connection != nil {
             Text("Open Usual Bot to finish this secure request.")
@@ -193,5 +174,30 @@ private struct HermesQuestions: View {
         }
         Button("Send answers") { submit(answers) }
             .disabled(!prompt.questions.allSatisfy { answers[$0.id]?.isEmpty == false })
+    }
+}
+
+
+/// Both backends display live requests in one collapsed, height-bounded panel.
+struct TelegramPendingPanel<Content: View>: View {
+    let count: Int
+    let enabled: Bool
+    @ViewBuilder let content: Content
+    @State private var expanded = false
+    var body: some View {
+        if count > 0 {
+            DisclosureGroup(isExpanded: $expanded) {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 10) { content }
+                        .padding(.trailing, 6)
+                        .disabled(!enabled)
+                }.frame(maxHeight: 135)
+            } label: {
+                Button { expanded.toggle() } label: {
+                    Label("Waiting for you (\(count))", systemImage: "hand.raised.fill")
+                        .fontWeight(.medium).foregroundStyle(.orange)
+                }.buttonStyle(.plain)
+            }.padding(8).background(.orange.opacity(0.09), in: RoundedRectangle(cornerRadius: 10))
+        }
     }
 }

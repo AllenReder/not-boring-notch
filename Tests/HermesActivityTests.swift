@@ -15,14 +15,15 @@ struct HermesActivityTests {
             payload: Data(#"{"hook_event_name":"UserPromptSubmit","session_id":"default"}"#.utf8),
             headers: [:])!
         store.apply(coding, now: now)
-        precondition(store.summary.hermesBotIDs.isEmpty && store.summary.working == 1)
+        precondition(store.summary.chatPortraits.isEmpty && store.summary.working == 1)
         let running = work.session(.working(tool: nil), previous: nil, now: now)
         let pending = other.session(.waiting(.approval(tool: nil)), previous: nil, now: now)
         store.replaceHermesSessions([running, pending])
         precondition(store.summary.working == 2 && store.summary.waiting == 1)
-        precondition(store.summary.leftMarkKinds == [.codex] && store.summary.hermesWaiting == 1)
-        precondition(store.summary.hermesBotIDs == ["research", "default"],
+        precondition(store.summary.leftMarkKinds == [.codex] && store.summary.chatWaiting == 1)
+        precondition(store.summary.chatPortraits.map(\.destination) == [other.destination, work.destination],
                      "Only Bot portraits appear, with waiting chats first")
+        precondition(store.summary.chatPortraits.map(\.isWorking) == [false, true])
         precondition(store.ordered.first?.jumpTarget == other.destination)
         precondition(store.sessions[coding.key]?.agent == .codex)
         let later = now.addingTimeInterval(60)
@@ -34,21 +35,24 @@ struct HermesActivityTests {
         precondition(store.sessions[running.key] == running, "A long Bot turn survives hook cleanup")
         store.replaceHermesSessions([])
         precondition(store.sessions.count == 1 && store.sessions[coding.key] != nil)
-        precondition(store.summary.hermesBotIDs.isEmpty && store.summary.isEmpty)
+        precondition(store.summary.chatPortraits.isEmpty && store.summary.isEmpty)
         var onlyBots = AgentStore()
         onlyBots.replaceHermesSessions([running])
         precondition(!onlyBots.needsSweep)
-        precondition(onlyBots.summary.hermesBotIDs == ["default"])
-        precondition(onlyBots.summary.leftMarkKinds.isEmpty && onlyBots.summary.hermesWaiting == 0)
+        precondition(onlyBots.summary.chatPortraits.map(\.destination) == [work.destination])
+        let maus = HermesActivity(gatewayID: "mausbot:https://example.com", botID: "default", name: "Cyrene")
+        onlyBots.replaceHermesSessions([maus.session(.working(tool: nil), previous: running, now: later)])
+        precondition(onlyBots.summary.chatPortraits == [.init(destination: maus.destination, name: "Cyrene", isWorking: true)])
+        precondition(onlyBots.summary.leftMarkKinds.isEmpty && onlyBots.summary.chatWaiting == 0)
         let extras = ["a", "b", "c", "d"].map { id in
             HermesActivity(gatewayID: "work", botID: id, name: id)
                 .session(.working(tool: nil), previous: nil, now: later)
         }
         onlyBots.replaceHermesSessions([running] + extras.reversed())
-        precondition(onlyBots.summary.hermesBotIDs == ["a", "b", "c"])
+        precondition(onlyBots.summary.chatPortraits.map(\.destination) == ["a", "b", "c"].map { .hermes(gatewayID: "work", botID: $0) })
         precondition(onlyBots.summary.working == 5, "Portrait limit does not change session counts")
         onlyBots.replaceHermesSessions([work.session(.idle, previous: running, now: later)])
-        precondition(onlyBots.summary.hermesBotIDs.isEmpty)
+        precondition(onlyBots.summary.chatPortraits.isEmpty)
 
         var history = HermesAlertHistory()
         let reply = HermesAlertHistory.Event.reply(session: "bot-chat", turn: 1, item: 2, previewHash: 42)

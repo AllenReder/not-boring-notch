@@ -133,9 +133,9 @@ struct ClosedNotchArbiterTests {
     }
 
     static func testHermesSharesTheMusicCover() {
-        let bots = AgentSummary(working: 2, kinds: [.hermes], hermesBotIDs: ["atlas", "forge"])
+        let bots = AgentSummary(working: 2, kinds: [.hermes], chatPortraits: ["atlas", "forge"].map { .init(destination: .hermes(gatewayID: "test", botID: $0), name: $0, isWorking: true) })
         let coding = AgentSummary(working: 1, kinds: [.codex])
-        let mixed = AgentSummary(working: 2, kinds: [.codex, .hermes], hermesBotIDs: ["atlas"])
+        let mixed = AgentSummary(working: 2, kinds: [.codex, .hermes], chatPortraits: [.init(destination: .hermes(gatewayID: "test", botID: "atlas"), name: "Atlas", isWorking: true)])
         var s = playing
         s.agents = .working
         let compact = ClosedNotchArbiter.resolve(s)

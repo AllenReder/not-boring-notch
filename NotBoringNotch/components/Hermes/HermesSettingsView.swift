@@ -21,7 +21,7 @@ enum HermesSettingsPage: String, CaseIterable {
         case .bots: ["Bot order", "Default bot", "Pin", "Hide bot", "Hidden bots", "Agents"]
         case .notifications: ["Show active bots on the notch", "Replies and completed tasks", "Approvals and questions",
                               "Show reply previews", "Muted bots", "Reply banner duration"]
-        case .appearance: ["Chat appearance", "Chat width", "Chat height", "Hide top avatar bar", "Message text size",
+        case .appearance: ["Chat appearance", "Chat width", "Maximum chat height", "Hide top avatar bar", "Message text size",
                            "Message avatar size", "Sent bubble color", "Agent bubble color", "Working indicator"]
         }
     }
@@ -46,12 +46,12 @@ struct HermesSettingsView: View {
     init(query: String) {
         self.query = query
         _page = State(initialValue: HermesSettingsPage.matching(query)
-            ?? (HermesChatStore.shared.gatewayID == nil ? .general : .bots))
+            ?? (ChatCoordinator.shared.gatewayID == nil ? .general : .bots))
     }
 
     var body: some View {
         VStack(spacing: 0) {
-            Picker("Hermes Settings", selection: $page) {
+            Picker("Chat Settings", selection: $page) {
                 ForEach(HermesSettingsPage.allCases, id: \.self) { tab in
                     Text(LocalizedStringKey(tab.rawValue)).tag(tab)
                 }
@@ -64,7 +64,10 @@ struct HermesSettingsView: View {
 
             Form {
                 switch page {
-                case .general: general
+                case .general:
+                    if ChatCoordinator.shared.provider == .hermes { general }
+                    else { MausBotSettings() }
+                    shortcuts
                 case .bots: HermesBotOrderSettings()
                 case .notifications: HermesNotificationSettings()
                 case .appearance: HermesAppearanceSettings()
@@ -73,14 +76,14 @@ struct HermesSettingsView: View {
             .formStyle(.grouped)
             .id(page)
         }
-        .navigationTitle("Hermes")
+        .navigationTitle(ChatCoordinator.shared.provider.rawValue)
         .onReceive(NotificationCenter.default.publisher(for: .showHermesSettings)) { _ in
-            if store.gatewayID == nil { page = .general }
+            if ChatCoordinator.shared.gatewayID == nil { page = .general }
         }
         .onChange(of: query) {
             if let match = HermesSettingsPage.matching(query) { page = match }
         }
-        .onChange(of: store.gatewayID) { _, gateway in
+        .onChange(of: ChatCoordinator.shared.gatewayID) { _, gateway in
             if gateway == nil { page = .general }
         }
     }
@@ -139,8 +142,11 @@ struct HermesSettingsView: View {
             HermesUnverifiedDrafts(gateway: gateway, drafts: model.drafts)
                 .id(gateway)
         }
+    }
+
+    private var shortcuts: some View {
         Section {
-            KeyboardShortcuts.Recorder("Toggle Hermes Chat", name: .toggleHermesChat)
+            KeyboardShortcuts.Recorder("Toggle Chat", name: .toggleHermesChat)
             LabeledContent("Select a bot by position", value: "⌘1 – ⌘9")
             LabeledContent("Next / previous bot", value: "Tab / ⇧Tab")
             LabeledContent("Send / new line", value: "↩ / ⇧↩")

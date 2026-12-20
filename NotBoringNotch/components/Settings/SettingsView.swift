@@ -77,7 +77,7 @@ struct SettingsView: View {
         Page(id: "Launcher", title: "Launcher", icon: "magnifyingglass", terms: [
             "Applications", "Keyboard shortcuts",
         ]),
-        Page(id: "Hermes", title: "Hermes", icon: "bubble.left.and.text.bubble.right",
+        Page(id: "Hermes", title: "Chat", icon: "bubble.left.and.text.bubble.right",
              terms: HermesSettingsPage.allCases.flatMap { [$0.rawValue] + $0.terms }),
         Page(id: "Performance", title: "Performance", icon: "speedometer", terms: [
             "Stats", "CPU", "GPU", "Memory", "Network", "Disk", "Temperature",
@@ -148,7 +148,7 @@ struct SettingsView: View {
                     case "Launcher":
                         LauncherSettings()
                     case "Hermes":
-                        HermesSettingsView(query: query)
+                        ChatBackendSettings(query: query)
                     case "Performance":
                         PerformanceSettings()
                     case "Extensions":

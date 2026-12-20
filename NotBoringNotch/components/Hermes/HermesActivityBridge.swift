@@ -17,25 +17,36 @@ final class HermesActivityBridge: ObservableObject {
     private var subscriptions = Set<AnyCancellable>()
     private var allowed = false
 
+    private static var backend: HermesNotificationPreferences.Backend {
+        ChatCoordinator.shared.provider == .hermes ? .hermes : .mausbot
+    }
+
     @Published var preferences: HermesNotificationPreferences {
         didSet {
             guard preferences != oldValue else { return }
-            preferences.save(to: store.demo ? nil : .standard)
+            preferences.save(to: store.demo ? nil : .standard, backend: Self.backend)
             channel.updateNotifications(preferences.applying)
             refresh()
         }
     }
 
     private init() {
-        preferences = .load(from: HermesChatStore.shared.demo ? nil : .standard)
+        preferences = .load(from: HermesChatStore.shared.demo ? nil : .standard, backend: Self.backend)
     }
 
     func start() {
         guard subscriptions.isEmpty else { return }
         store.model.agentAlerted = { [weak self] in self?.received($1, from: $0) }
-        store.model.alertWithdrawn = { [weak self] in self?.channel.clearHermesAlerts(requestID: $0) }
-        store.model.alertsCleared = { [weak self] in self?.channel.clearHermesAlerts(botID: $0) }
+        store.model.alertWithdrawn = { [weak self] in
+            guard ChatCoordinator.shared.provider == .hermes else { return }
+            self?.channel.clearHermesAlerts(requestID: $0)
+        }
+        store.model.alertsCleared = { [weak self] in
+            guard ChatCoordinator.shared.provider == .hermes else { return }
+            self?.channel.clearHermesAlerts(botID: $0)
+        }
         store.onRename = { [weak self] old, new, gateway in
+            guard ChatCoordinator.shared.provider == .hermes else { return }
             self?.preferences.moveMute(from: old, to: new, on: gateway)
         }
 
@@ -55,6 +66,13 @@ final class HermesActivityBridge: ObservableObject {
 
     @discardableResult
     func open(gatewayID: String, botID: String, on model: NotchViewModel) -> Bool {
+        if ChatCoordinator.shared.provider == .mausBot {
+            let maus = MausBotStore.shared
+            guard allowed, !coordinator.screenLocked, maus.gatewayID == gatewayID, maus.bots.contains(where: { $0.id == botID }) else { return false }
+            coordinator.select(.chat, on: model)
+            maus.select(botID, explicit: true)
+            return true
+        }
         guard allowed, !coordinator.screenLocked, store.gatewayID == gatewayID,
               store.allBots.contains(where: { $0.id == botID }) else { return false }
         coordinator.select(.chat, on: model)
@@ -70,7 +88,17 @@ final class HermesActivityBridge: ObservableObject {
         }
     }
 
+    func refreshBackend() {
+        preferences = .load(from: store.demo ? nil : .standard, backend: Self.backend)
+        refresh()
+    }
+
     private func refresh() {
+        guard ChatCoordinator.shared.provider == .hermes else {
+            if allowed { MausBotStore.shared.refreshActivity() }
+            else { channel.replaceHermesSessions([]) }
+            return
+        }
         let current = store.gatewayID
         if gatewayID != current {
             HermesVoiceClip.stopCurrent()
@@ -103,7 +131,7 @@ final class HermesActivityBridge: ObservableObject {
     }
 
     private func received(_ alert: AgentAlert, from contact: HermesKit.Contact) {
-        guard allowed, !coordinator.screenLocked, contact.kind == .agent,
+        guard ChatCoordinator.shared.provider == .hermes, allowed, !coordinator.screenLocked, contact.kind == .agent,
               let current = store.gatewayID else { return }
         if current != gatewayID { refresh() }
         let bot = HermesActivity(gatewayID: current, botID: contact.id, name: contact.name)

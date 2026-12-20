@@ -21,6 +21,17 @@ private struct NotchSurface: Equatable {
     let size: CGSize
 }
 
+// A plain frame inherits the surface's single geometry animation even with a
+// scoped transaction. Interpolate the horizontal aperture independently.
+private struct NotchWidth: AnimatableModifier {
+    var animatableData: CGFloat
+    let open: Bool
+
+    func body(content: Content) -> some View {
+        content.frame(width: open ? max(0, animatableData) : nil)
+    }
+}
+
 @MainActor
 struct ContentView: View {
     @EnvironmentObject var vm: NotchViewModel
@@ -37,6 +48,7 @@ struct ContentView: View {
     @State private var isHovering: Bool = false
     @State private var anyDropDebounceTask: Task<Void, Never>?
 
+    @State private var closedSurfaceWidth: CGFloat?
     @State private var gestureProgress: CGFloat = .zero
 
     @State private var haptics: Bool = false
@@ -175,6 +187,12 @@ struct ContentView: View {
 
     var body: some View {
         let chatOpen = vm.notchState == .open && vm.currentView == .chat && !coordinator.screenLocked
+        let isOpen = vm.notchState == .open
+        let surface = vm.notchSize
+        let previewing = chatOpen && !vm.chatExpanded && !vm.presentingChatPanel
+        let speed = min(2, max(0.5, openSpeed))
+        let closeAnimation = Animation.spring(response: 0.45, dampingFraction: 1, blendDuration: 0)
+        let widthAnimation = Animation.spring(response: 0.32 / speed, dampingFraction: 0.86)
         // Calculate scale based on gesture progress only
         let gestureScale: CGFloat = {
             guard gestureProgress != 0 else { return 1.0 }
@@ -188,12 +206,16 @@ struct ContentView: View {
                     .frame(alignment: .top)
                     .padding(.horizontal, wallInset)
                     .padding([.horizontal, .bottom], contentInset)
-                    // Clip the mounted chat from below. The transcript keeps its
-                    // scroll position and the text editor keeps the draft and selection.
-                    .frame(height: chatOpen ? vm.chatSize.height - vm.bottomClearance : nil,
-                           alignment: .top)
-                    .frame(height: chatOpen ? vm.notchSize.height - vm.bottomClearance : nil,
-                           alignment: .top)
+                    .frame(height: chatOpen ? surface.height - vm.bottomClearance : nil, alignment: .top)
+                    .overlay(alignment: .top) { chatLayer(open: chatOpen, surface: surface) }
+                    // Keep the content at its destination width while the surface
+                    // opens, so text and bubble measurements don't reflow each frame.
+                    .frame(width: vm.notchState == .open ? surface.width : nil)
+                    .animation(reduceMotion ? nil : (vm.notchState == .open ? widthAnimation : closeAnimation)) {
+                        $0.modifier(NotchWidth(animatableData: vm.notchState == .open
+                            ? surface.width : (closedSurfaceWidth ?? vm.closedNotchSize.width),
+                            open: vm.notchState == .open))
+                    }
                     .allowsHitTesting(!vm.presentingChatPanel)
                     .background {
                         let ambientColor = (musicManager.isPlaying && Defaults[.playerColorTinting]) ? musicManager.avgColor.map { Color(nsColor: $0) } : nil
@@ -219,16 +241,17 @@ struct ContentView: View {
                     .padding(.bottom, vm.bottomClearance)
                 
                 mainLayout
-                    .frame(
-                        width: vm.notchState == .open ? vm.notchSize.width : nil,
-                        height: vm.notchState == .open ? vm.notchSize.height : nil
-                    )
-                    .background {
-                        GeometryReader { geo in
-                            Color.clear.onChange(of: geo.size, initial: true) { _, size in
-                                vm.surfaceChanged?(size)
-                            }
-                        }
+                    .frame(height: vm.notchState == .open ? surface.height : nil, alignment: .top)
+                    .environment(\.chatPreview, previewing)
+                    .measureChatPreview(\.surface, when: previewing)
+                    .onPreferenceChange(ChatPreviewMetrics.self) { vm.measureChat($0) }
+                    // The panel hit region uses the destination while open.
+                    // Avoid rechecking the pointer on every width interpolation.
+                    .onGeometryChange(for: CGSize.self) { proxy in
+                        isOpen ? surface : proxy.size
+                    } action: { size in
+                        if !isOpen && size.width > 0 { closedSurfaceWidth = size.width }
+                        vm.surfaceChanged?(size)
                     }
                     .mask {
                         Rectangle()
@@ -238,14 +261,13 @@ struct ContentView: View {
                             .animation(.easeOut(duration: 0.12), value: vm.menuInsets)
                     }
                     .conditionalModifier(true) { view in
-                        let openAnimation = Animation.spring(response: 0.42 / min(2, max(0.5, openSpeed)), dampingFraction: 0.8, blendDuration: 0)
-                        let closeAnimation = Animation.spring(response: 0.45, dampingFraction: 1.0, blendDuration: 0)
+                        let openAnimation = Animation.spring(response: (chatOpen ? 0.49 : 0.42) / speed, dampingFraction: 0.88)
                         let resizing = chatOpen && vm.attachmentPicker.isActive ? Animation.easeInOut(duration: 0.24) : openAnimation
                         
                         return view
                             .animation(
-                                chatOpen && reduceMotion ? nil : (vm.notchState == .open ? resizing : closeAnimation),
-                                value: NotchSurface(isOpen: vm.notchState == .open, size: vm.notchSize)
+                                reduceMotion ? nil : (vm.notchState == .open ? resizing : closeAnimation),
+                                value: NotchSurface(isOpen: vm.notchState == .open, size: surface)
                             )
                             .animation(.smooth, value: gestureProgress)
                     }
@@ -359,7 +381,10 @@ struct ContentView: View {
         .environment(\.agentMarkNamespace, agentMarkNamespace)
         .onChange(of: chatOpen) { _, open in
             // A closing tab can remain mounted until its exit animation ends.
-            if !open { vm.attachmentPicker.cancel() }
+            if !open {
+                vm.attachmentPicker.cancel()
+                vm.resetChatPreview()
+            }
         }
         .onChange(of: vm.anyDropZoneTargeting) { _, isTargeted in
             anyDropDebounceTask?.cancel()
@@ -389,10 +414,45 @@ struct ContentView: View {
         }
     }
 
-    @ViewBuilder
-    func NotchLayout() -> some View {
+    private func chatLayer(open: Bool, surface: CGSize) -> some View {
         let keyboard = coordinator.tabs.keyboard
         let chatVisit = keyboard.flatMap { $0.tab == .chat && vm.owns($0) ? $0 : nil }
+        let top = vm.notchHeaderHeight + 8
+        let size = open && vm.presentingChatPanel ? vm.chatSize : (open ? surface : .zero)
+        return ZStack {
+            // Only retain the previous screen's chat while completely closed.
+            // A new keyboard visit always gets a fresh focus handler and editor.
+            if !coordinator.screenLocked && (chatVisit != nil || (vm.notchState == .closed && keyboard == nil)) {
+                PortableChatSlot(active: chatVisit != nil) {
+                    if let chatVisit, vm.owns(chatVisit) { vm.close() }
+                }
+                .background {
+                    if chatVisit != nil && !vm.chatExpanded && !vm.presentingChatPanel {
+                        ChatScrollTrigger { vm.expandChat() }
+                    }
+                }
+                .environment(vm.attachmentPicker)
+                .environment(vm.imagePreview)
+                .opacity(vm.presentingChatPanel ? 0 : 1)
+                .accessibilityHidden(vm.presentingChatPanel || chatVisit == nil)
+                .background {
+                    if let chatVisit {
+                        Color.clear
+                            .modifier(KeyboardNotchTab(visit: chatVisit))
+                            .id(ObjectIdentifier(chatVisit))
+                    }
+                }
+                .transition(.identity)
+            }
+        }
+        .chatReveal(size: CGSize(width: max(0, size.width - 2 * (wallInset + contentInset)),
+                                 height: max(0, size.height - top - contentInset - vm.bottomClearance)),
+                    surfaceHeight: surface.height)
+        .padding(.top, top)
+    }
+
+    @ViewBuilder
+    func NotchLayout() -> some View {
         VStack(alignment: .leading, spacing: vm.notchState == .open ? nil : 0) {
             VStack(alignment: .leading) {
                 if coordinator.helloAnimationRunning {
@@ -541,25 +601,6 @@ struct ContentView: View {
                 .zIndex(1)
                 .allowsHitTesting(vm.notchState == .open)
                 .opacity(gestureProgress != 0 ? 1.0 - min(abs(gestureProgress) * 0.1, 0.3) : 1.0)
-            }
-            // Only retain the previous screen's chat while completely closed.
-            // A new keyboard visit always gets a fresh focus handler and editor.
-            if !coordinator.screenLocked && (chatVisit != nil || (vm.notchState == .closed && keyboard == nil)) {
-                HermesChatSlot(active: chatVisit != nil) {
-                    if let chatVisit, vm.owns(chatVisit) { vm.close() }
-                }
-                .environment(vm.attachmentPicker)
-                .environment(vm.imagePreview)
-                .opacity(vm.presentingChatPanel ? 0 : 1)
-                .accessibilityHidden(vm.presentingChatPanel || chatVisit == nil)
-                .background {
-                    if let chatVisit {
-                        Color.clear
-                            .modifier(KeyboardNotchTab(visit: chatVisit))
-                            .id(ObjectIdentifier(chatVisit))
-                    }
-                }
-                .transition(.identity)
             }
         }
         .onDrop(of: [.fileURL, .url, .utf8PlainText, .plainText, .data], delegate: GeneralDropTargetDelegate(isTargeted: $vm.generalDropTargeting))
@@ -896,4 +937,33 @@ struct GeneralDropTargetDelegate: DropDelegate {
     return ContentView()
         .environmentObject(vm)
         .frame(width: vm.notchSize.width, height: vm.notchSize.height)
+}
+
+/// Observe the first vertical wheel movement even when the recent messages
+/// fit without scrolling. Leave the event intact for the native scroll view.
+private struct ChatScrollTrigger: NSViewRepresentable {
+    let expand: () -> Void
+
+    func makeNSView(context: Context) -> Observer {
+        let view = Observer()
+        view.monitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak view] event in
+            guard let view, let window = view.window, event.window === window,
+                  event.momentumPhase.isEmpty,
+                  abs(event.scrollingDeltaY) > max(0.2, abs(event.scrollingDeltaX)),
+                  view.visibleRect.contains(view.convert(event.locationInWindow, from: nil)) else { return event }
+            expand()
+            return event
+        }
+        return view
+    }
+
+    func updateNSView(_ view: Observer, context: Context) {}
+    static func dismantleNSView(_ view: Observer, coordinator: ()) {
+        if let monitor = view.monitor { NSEvent.removeMonitor(monitor) }
+    }
+
+    final class Observer: NSView {
+        var monitor: Any?
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    }
 }

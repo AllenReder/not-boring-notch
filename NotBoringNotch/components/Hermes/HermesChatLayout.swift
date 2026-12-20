@@ -19,6 +19,12 @@ enum HermesChatLayout {
                       height: min(height, floor(screen.height * 0.8)))
     }
 
+    // Measure the controls separately so a taller editor or pending question
+    // doesn't displace the entire conversation. Cap long replies in preview.
+    static func previewHeight(controls: CGFloat, recent: CGFloat) -> CGFloat {
+        ceil(controls + (recent > 0 ? min(210, recent + 6) : 125))
+    }
+
     /// Leave only the top controls visible while the file picker owns the keyboard.
     /// No minimum chat height applies to this temporary state.
     static func pickerSize(expanded: CGSize, header: CGFloat, bottomClearance: CGFloat) -> CGSize {

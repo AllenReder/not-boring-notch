@@ -70,6 +70,40 @@ struct HermesMediaFile: Hashable {
     }
 }
 
+/// A media renderer knows only the owning source, its lifetime and how to read
+/// bytes. Authentication, gateway paths and attachment ownership stay in adapters.
+struct ChatMediaSource {
+    enum ID: Hashable {
+        case hermes(HermesMediaFile)
+        case maus(account: UUID, thread: String, message: String, path: String)
+    }
+    let id: ID
+    let path: String
+    let webConsentPath: String?
+    let isCurrent: @MainActor () -> Bool
+    let data: @MainActor () async throws -> Data
+}
+
+extension HermesMediaFile {
+    @MainActor func source(sent: Data? = nil) -> ChatMediaSource {
+        ChatMediaSource(id: .hermes(self), path: path,
+                        webConsentPath: HermesMediaParts.webURL(path) == nil ? nil : path,
+                        isCurrent: { self.isCurrent },
+                        data: {
+            guard self.isCurrent else { throw GatewayError.disconnected }
+            if let sent { return sent }
+            let media = HermesChatStore.shared.model.media
+            if let url = HermesMediaParts.webURL(path) {
+                guard !media.isDemo else { throw GatewayError.disconnected }
+                let temporary = try await HermesMediaLoader.webFile(url)
+                defer { try? FileManager.default.removeItem(at: temporary) }
+                return try Data(contentsOf: temporary, options: .mappedIfSafe)
+            }
+            return try await media.file(at: path, profile: profile, sessionID: sessionID)
+        })
+    }
+}
+
 struct HermesMediaContent<Words: View>: View {
     let parts: [HermesMediaParts]
     let transcripts: [String: String]
@@ -93,13 +127,11 @@ struct HermesMediaContent<Words: View>: View {
                             let file = HermesMediaFile(gateway: gateway, botID: chat.contactID, profile: profile,
                                                        sessionID: sessionID, path: path)
                             if case .image = part {
-                                HermesMediaConsent(path: path) {
-                                    HermesMediaImage(file: file, sent: chat.sentImages[path])
-                                }
-                                .id(file)
+                                ChatMediaImage(source: file.source(sent: chat.sentImages[path]))
+                                    .id(file)
                             } else {
-                                let key = HermesVoiceClip.Key(file: file, messageID: item.id, rowID: item.rowID)
-                                HermesMediaVoice(key: key, transcript: transcripts[path])
+                                let key = HermesVoiceClip.Key.hermes(file: file, messageID: item.id, rowID: item.rowID)
+                                ChatMediaVoice(key: key, source: file.source(), transcript: transcripts[path])
                                     .id(key)
                             }
                         } else {
@@ -182,23 +214,36 @@ enum HermesMediaLoader {
     }
 }
 
-private struct HermesMediaImage: View {
-    let file: HermesMediaFile
-    let sent: Data?
+struct ChatMediaImage: View {
+    let source: ChatMediaSource
     private struct Loaded {
         let thumbnail: CGImage
         let original: HermesImageAsset
     }
 
     @Environment(HermesImagePreview.self) private var preview
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var commands = HermesImageCommands()
     @State private var hovering = false
     @State private var image: Loaded?
     @State private var expanded = false
+    @State private var expansion: CGFloat = 0
+    @State private var resizeTask: Task<Void, Never>?
     @State private var failed = false
     @State private var attempt = 0
 
     var body: some View {
+        HermesMediaConsent(path: source.webConsentPath ?? "", available: image != nil) {
+            content.task(id: source.isCurrent() ? attempt : nil) { await load() }
+        }
+        .onDisappear {
+            resizeTask?.cancel()
+            resizeTask = nil
+            expansion = expanded ? 1 : 0
+        }
+    }
+
+    private var content: some View {
         Group {
             if let image {
                 photo(image)
@@ -216,33 +261,21 @@ private struct HermesMediaImage: View {
                     .overlay { ProgressView().controlSize(.small) }
             }
         }
-        // A cached transcript may outlive a close. Resume unfinished work on reopen.
-        .task(id: file.isCurrent ? attempt : nil) {
-            guard image == nil, file.isCurrent else { return }
-            let path = file.path
-            failed = false
-            let media = HermesChatStore.shared.model.media
-            do {
-                let data: Data
-                if let sent {
-                    data = sent
-                } else if let url = HermesMediaParts.webURL(path) {
-                    guard !media.isDemo else { throw GatewayError.disconnected }
-                    let file = try await HermesMediaLoader.webFile(url)
-                    defer { try? FileManager.default.removeItem(at: file) }
-                    data = try Data(contentsOf: file, options: .mappedIfSafe)
-                } else {
-                    data = try await media.file(at: path, profile: file.profile, sessionID: file.sessionID)
-                }
-                try Task.checkCancellation()
-                guard let decoded = await HermesMediaLoader.thumbnail(data),
-                      let original = HermesImageAsset(data: data, path: path) else { throw GatewayError.invalidResponse }
-                try Task.checkCancellation()
-                guard file.isCurrent else { return }
-                image = Loaded(thumbnail: decoded, original: original)
-            } catch {
-                if !Task.isCancelled { failed = true }
-            }
+    }
+
+    private func load() async {
+        guard image == nil, source.isCurrent() else { return }
+        failed = false
+        do {
+            let data = try await source.data()
+            try Task.checkCancellation()
+            guard let decoded = await HermesMediaLoader.thumbnail(data),
+                  let original = HermesImageAsset(data: data, path: source.path) else { throw GatewayError.invalidResponse }
+            try Task.checkCancellation()
+            guard source.isCurrent() else { return }
+            image = Loaded(thumbnail: decoded, original: original)
+        } catch {
+            if !Task.isCancelled { failed = true }
         }
     }
 
@@ -250,7 +283,9 @@ private struct HermesMediaImage: View {
         let image = loaded.thumbnail
         let asset = loaded.original
         let size = CGSize(width: image.width, height: image.height)
-        let scale = min((expanded ? 450 : 272) / size.width, (expanded ? 350 : 180) / size.height, 1)
+        let collapsedScale = min(272 / size.width, 180 / size.height, 1)
+        let expandedScale = min(450 / size.width, 350 / size.height, 1)
+        let scale = collapsedScale + (expandedScale - collapsedScale) * expansion
         let visible = hovering || commands.receipt != nil || commands.saving
         let shape = RoundedRectangle(cornerRadius: 12)
         return Image(decorative: image, scale: 1)
@@ -292,6 +327,36 @@ private struct HermesMediaImage: View {
     }
 
     private func toggle() {
-        withAnimation(.snappy) { expanded.toggle() }
+        resizeTask?.cancel()
+        expanded.toggle()
+        let from = expansion
+        let to: CGFloat = expanded ? 1 : 0
+        guard !reduceMotion, from != to else {
+            resizeTask = nil
+            commitExpansion(to)
+            return
+        }
+
+        // Animate the image's actual layout size, not the surrounding chat.
+        // Each frame commits with a non-animated transaction so the scroll
+        // view can follow its bottom anchor without a competing animation.
+        // A second click reverses smoothly from the currently displayed size.
+        resizeTask = Task { @MainActor in
+            let start = ProcessInfo.processInfo.systemUptime
+            let duration = 0.26 * Double(abs(to - from))
+            while !Task.isCancelled {
+                let progress = min(1, (ProcessInfo.processInfo.systemUptime - start) / duration)
+                let eased = CGFloat(progress * progress * (3 - 2 * progress))
+                commitExpansion(from + (to - from) * eased)
+                if progress == 1 { resizeTask = nil; return }
+                do { try await Task.sleep(for: .milliseconds(16)) } catch { return }
+            }
+        }
+    }
+
+    private func commitExpansion(_ value: CGFloat) {
+        var transaction = Transaction(animation: nil)
+        transaction.disablesAnimations = true
+        withTransaction(transaction) { expansion = value }
     }
 }

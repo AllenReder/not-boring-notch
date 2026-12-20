@@ -238,99 +238,31 @@ private struct HermesSideQuestions: View {
 }
 
 private struct HermesHistory: View {
-    private static func atEnd(_ geometry: ScrollGeometry) -> Bool {
-        geometry.contentSize.height <= geometry.containerSize.height ||
-            geometry.visibleRect.maxY >= geometry.contentSize.height - 12
-    }
-
     let chat: ChatThread
     let bot: HermesKit.Contact
-    @Environment(HermesSendFlight.self) private var flight
     @State private var history = HermesHistoryWindow()
-    @State private var following = true
-    @State private var position = ScrollPosition(edge: .bottom)
-    @State private var pageAnchor: TranscriptItem.ID?
-    @State private var scrolling = false
-    @State private var bottomAtGestureStart: CGFloat?
 
     var body: some View {
         let state = chat.state
         let items = state.items
         let start = history.start(for: items.count)
-        let lastPair = items.count - 2
-        ScrollView {
-            // Keep the changing bubble out of the lazy history. AppKit needs
-            // its measured height even when one user row fills the lazy stack.
-            VStack(alignment: .leading, spacing: 0) {
-                if start > 0 {
-                    Button {
-                        let anchor = items[start].id
-                        following = false
-                        pageAnchor = anchor
-                        history.loadEarlier(count: items.count)
-                        position.scrollTo(id: anchor, anchor: .top)
-                    } label: {
-                        Label("Load earlier messages", systemImage: "chevron.up")
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(.secondary)
-                            .padding(.horizontal, 12).padding(.vertical, 6)
-                            .background(.white.opacity(0.07), in: Capsule())
-                    }
-                    .buttonStyle(.plain)
-                    .frame(maxWidth: .infinity)
-                    .padding(.top, 4).padding(.bottom, 6)
-                }
-                LazyVStack(alignment: .leading, spacing: 0) {
-                    ForEach(items[start...].enumerated(), id: \.element.id) { offset, item in
-                        let index = start + offset
-                        let next = index + 1 < items.count ? items[index + 1] : nil
-                        HermesMessage(item: item, previous: index > start ? items[index - 1] : nil,
-                                      next: next, chat: chat, bot: bot)
-                            .background {
-                                if pageAnchor == item.id {
-                                    PageAnchor(id: item.id, pending: $pageAnchor)
-                                        .allowsHitTesting(false)
-                                }
-                            }
-                            .offset(y: item.id == flight.active?.itemID ? 0 : flight.historyOffset)
-                            .onGeometryChange(for: CGFloat.self) { proxy in
-                                index >= lastPair ? proxy.frame(in: .named(FlightSpace.chat)).maxY : 0
-                            } action: { before, after in
-                                if let next, flight.active?.itemID == next.id, before > 0 {
-                                    flight.moveHistory(by: before - after)
-                                }
-                            }
-                    }
-                }
-                .scrollTargetLayout()
-                if !state.draft.isEmpty || state.isRunning {
-                    HermesBubble(bot: bot, outgoing: false) {
-                        if !state.draft.isEmpty {
-                            // Lazy stacks may reuse the previous reply's measured
-                            // content before the next asynchronous parse finishes.
-                            HermesStreamingMarkdown(chat: chat)
-                                .id(chat.turnsEnded)
-                        } else {
-                            HermesWorkingStatus(status: state.live.status)
-                        }
-                    }
-                    .offset(y: flight.historyOffset)
-                    .background {
-                        LiveReplyAnchor { following && !scrolling }
-                            .allowsHitTesting(false)
-                    }
-                    // Lazy history re-estimates its height while a reader scrolls.
-                    // Only growth of the live reply should request a move to the end.
-                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { previous, current in
-                        if following && !scrolling && current > previous { position.scrollTo(edge: .bottom) }
-                    }
+        TelegramHistory(rows: Array(items[start...]), session: chat.storedSessionID,
+                        sendRevision: String(chat.sends), hasEarlier: start > 0, loadingEarlier: false,
+                        hasLive: !state.draft.isEmpty || state.isRunning,
+                        flightID: { .hermes($0.id) },
+                        loadEarlier: { history.loadEarlier(count: items.count) },
+                        onFollowing: { if !$0 { history.pin(count: items.count) } },
+                        row: { item, previous, next in
+            HermesMessage(item: item, previous: previous, next: next, chat: chat, bot: bot)
+        }, live: {
+            HermesBubble(bot: bot, outgoing: false) {
+                if !state.draft.isEmpty {
+                    HermesStreamingMarkdown(chat: chat).id(chat.turnsEnded)
+                } else {
+                    HermesWorkingStatus(status: state.live.status)
                 }
             }
-            .padding(.horizontal, 3)
-            .padding(.bottom, 6)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .overlay {
+        }, empty: {
             if items.isEmpty, !state.isRunning {
                 switch chat.phase {
                 case .loading: ProgressView("Opening chat…")
@@ -343,7 +275,192 @@ private struct HermesHistory: View {
                 case .failed: EmptyView()
                 }
             }
+        })
+        .onChange(of: chat.storedSessionID) { history.reset() }
+        .onChange(of: items.isEmpty) { _, empty in if empty { history.reset() } }
+    }
+}
+
+/// Keep this effect mounted even while closed. Only the transform interpolates:
+/// the editor and scroll document lay out at their destination size once.
+private struct ChatReveal: GeometryEffect {
+    let height: CGFloat
+    var animatableData: CGFloat
+
+    init(height: CGFloat) {
+        self.height = height
+        animatableData = height
+    }
+
+    func effectValue(size: CGSize) -> ProjectionTransform {
+        ProjectionTransform(CGAffineTransform(translationX: 0, y: animatableData - height))
+    }
+}
+
+extension View {
+    func chatReveal(size: CGSize, surfaceHeight: CGFloat) -> some View {
+        frame(width: size.width, height: size.height)
+            // Keep a constant center even when the closed slot has zero width.
+            // Both frames must be inside the non-animated layout transaction.
+            .frame(width: HermesChatLayout.maximum.width)
+            .transaction(value: size) { $0.animation = nil }
+            .modifier(ChatReveal(height: surfaceHeight))
+            .clipped()
+    }
+}
+
+// Collected in one layout pass so resizing the viewport never counts as
+// a change in the height of the editor, bot bar or other controls.
+struct ChatPreviewMetrics: PreferenceKey, Equatable {
+    var surface: CGFloat = 0
+    var viewport: CGFloat = 0
+    var recent: CGFloat = 0
+    var hasMessages = false
+    static let defaultValue = Self()
+
+    static func reduce(value: inout Self, nextValue: () -> Self) {
+        let next = nextValue()
+        value.surface += next.surface
+        value.viewport += next.viewport
+        value.recent += next.recent
+        value.hasMessages = value.hasMessages || next.hasMessages
+    }
+
+    var height: CGFloat? {
+        // During a lazy-stack update the last rows can briefly be absent.
+        // Keep the previous target until their measurements are available.
+        guard viewport > 0, surface > viewport, !hasMessages || recent > 0 else { return nil }
+        return HermesChatLayout.previewHeight(controls: surface - viewport, recent: recent)
+    }
+}
+
+extension EnvironmentValues {
+    @Entry var chatPreview = false
+}
+
+extension View {
+    func measureChatPreview(_ metric: WritableKeyPath<ChatPreviewMetrics, CGFloat>, when enabled: Bool) -> some View {
+        background {
+            if enabled {
+                GeometryReader { proxy in
+                    let value = ChatPreviewMetrics.measuring(metric, height: proxy.size.height)
+                    Color.clear.preference(key: ChatPreviewMetrics.self, value: value)
+                }
+            }
         }
+    }
+}
+
+private extension ChatPreviewMetrics {
+    static func measuring(_ metric: WritableKeyPath<Self, CGFloat>, height: CGFloat) -> Self {
+        var result = Self()
+        result[keyPath: metric] = height
+        return result
+    }
+}
+
+/// The single scroll document for both chat backends. The adapter supplies
+/// currently projected rows and the next page; AppKit anchor preservation,
+/// follow behavior and send-flight geometry have no backend-specific branches.
+struct TelegramHistory<Row: Identifiable, RowContent: View, LiveContent: View, EmptyContent: View>: View where Row.ID: Sendable {
+    let rows: [Row]
+    let session: String?
+    let sendRevision: String
+    let hasEarlier: Bool
+    let loadingEarlier: Bool
+    let hasLive: Bool
+    let flightID: (Row) -> ChatFlightID?
+    let loadEarlier: () async -> Void
+    let onFollowing: (Bool) -> Void
+    @ViewBuilder let row: (Row, Row?, Row?) -> RowContent
+    @ViewBuilder let live: () -> LiveContent
+    @ViewBuilder let empty: () -> EmptyContent
+    @Environment(HermesSendFlight.self) private var flight
+    @Environment(\.chatPreview) private var previewing
+    @State private var following = true
+    @State private var position = ScrollPosition(edge: .bottom)
+    @State private var pageAnchor: Row.ID?
+    @State private var scrolling = false
+    @State private var bottomAtGestureStart: CGFloat?
+    @State private var pageTask: Task<Void, Never>?
+
+    private static func atEnd(_ geometry: ScrollGeometry) -> Bool {
+        geometry.contentSize.height <= geometry.containerSize.height ||
+            geometry.visibleRect.maxY >= geometry.contentSize.height - 12
+    }
+
+    var body: some View {
+        let lastPair = rows.count - 2
+        ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+                if hasEarlier {
+                    Button {
+                        guard let anchor = rows.first?.id, !loadingEarlier else { return }
+                        following = false
+                        pageAnchor = anchor
+                        pageTask?.cancel()
+                        pageTask = Task {
+                            await loadEarlier()
+                            guard !Task.isCancelled, pageAnchor == anchor else { return }
+                            position.scrollTo(id: anchor, anchor: .top)
+                        }
+                    } label: {
+                        Label("Load earlier messages", systemImage: "chevron.up")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 12).padding(.vertical, 6)
+                            .background(.white.opacity(0.07), in: Capsule())
+                    }
+                    .buttonStyle(.plain).disabled(loadingEarlier)
+                    .frame(maxWidth: .infinity)
+                    .padding(.top, 4).padding(.bottom, 6)
+                }
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    ForEach(rows.enumerated(), id: \.element.id) { index, item in
+                        let next = index + 1 < rows.count ? rows[index + 1] : nil
+                        // A single message can produce several bubbles (including
+                        // nested code scroll views). Give the lazy stack one stable
+                        // child and one measured height per message ID.
+                        VStack(alignment: .leading, spacing: 0) {
+                            row(item, index > 0 ? rows[index - 1] : nil, next)
+                        }
+                            .fixedSize(horizontal: false, vertical: true)
+                            .measureChatPreview(\.recent, when: previewing && index >= lastPair + (hasLive ? 1 : 0))
+                            .background {
+                                if pageAnchor == item.id { PageAnchor(id: item.id, pending: $pageAnchor).allowsHitTesting(false) }
+                            }
+                            .offset(y: flightID(item) == flight.active?.target ? 0 : flight.historyOffset)
+                            .onGeometryChange(for: CGFloat.self) { proxy in
+                                index >= lastPair ? proxy.frame(in: .named(FlightSpace.chat)).maxY : 0
+                            } action: { before, after in
+                                if let next, let id = flightID(next), flight.active?.target == id, before > 0 {
+                                    flight.moveHistory(by: before - after)
+                                }
+                            }
+                    }
+                }
+                .scrollTargetLayout()
+                if hasLive {
+                    VStack(alignment: .leading, spacing: 0) { live() }
+                        .fixedSize(horizontal: false, vertical: true)
+                        .measureChatPreview(\.recent, when: previewing)
+                        .offset(y: flight.historyOffset)
+                        .background {
+                            LiveReplyAnchor { following && !scrolling }.allowsHitTesting(false)
+                        }
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { previous, current in
+                            if following && !scrolling && current > previous { position.scrollTo(edge: .bottom) }
+                        }
+                }
+            }
+            .padding(.horizontal, 3).padding(.bottom, 6)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .measureChatPreview(\.viewport, when: previewing)
+        .transformPreference(ChatPreviewMetrics.self) { metrics in
+            metrics.hasMessages = previewing && (!rows.isEmpty || hasLive)
+        }
+        .overlay { empty() }
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(FlightSpace.chat)) } action: { flight.viewport = $0 }
         .hermesFlightViewport()
         .scrollPosition($position)
@@ -354,21 +471,15 @@ private struct HermesHistory: View {
             switch phase {
             case .tracking, .interacting, .decelerating:
                 pageAnchor = nil
-                if !scrolling {
-                    bottomAtGestureStart = Self.atEnd(context.geometry) ? context.geometry.visibleRect.maxY : nil
-                }
+                if !scrolling { bottomAtGestureStart = Self.atEnd(context.geometry) ? context.geometry.visibleRect.maxY : nil }
                 flight.scrolling = true
                 flight.cancel()
                 scrolling = true
             case .idle:
                 if scrolling {
                     following = Self.atEnd(context.geometry)
-                    // Lazy history can grow its estimated range during a wheel event.
-                    // Scrolling down past the old end still means "stay at latest".
                     if !following, let bottomAtGestureStart,
-                       context.geometry.visibleRect.maxY > bottomAtGestureStart {
-                        jumpToLatest()
-                    }
+                       context.geometry.visibleRect.maxY > bottomAtGestureStart { jumpToLatest() }
                 }
                 bottomAtGestureStart = nil
                 flight.scrolling = false
@@ -376,30 +487,31 @@ private struct HermesHistory: View {
             default: break
             }
         }
+        // Lazy row estimates can leave the preview a few points short of
+        // the bottom even within the normal 12 pt follow tolerance.
+        .onScrollGeometryChange(for: CGFloat.self) { geometry in
+            previewing ? max(0, geometry.contentSize.height - geometry.visibleRect.maxY) : 0
+        } action: { _, gap in
+            if gap > 1, previewing, following, !scrolling, pageAnchor == nil {
+                position.scrollTo(edge: .bottom)
+            }
+        }
         .onScrollGeometryChange(for: Bool.self) { Self.atEnd($0) } action: { _, atEnd in
             flight.nearBottom = atEnd
             if atEnd || scrolling { following = atEnd }
         }
-        .onChange(of: following) { _, latest in
-            if !latest { history.pin(count: items.count) }
+        .onChange(of: following, initial: true) { _, latest in onFollowing(latest) }
+        .onChange(of: previewing) { _, showing in
+            if showing { resetPosition() }
+            else { flight.cancel() } // The captured editor and destination no longer share a viewport.
         }
-        .onChange(of: chat.storedSessionID) {
-            pageAnchor = nil
-            history.reset()
+        .onChange(of: session) { resetPosition() }
+        .onChange(of: rows.isEmpty) { _, empty in if empty { resetPosition() } }
+        .onChange(of: sendRevision) { jumpToLatest() }
+        .onChange(of: rows.last?.id) {
+            if let active = flight.active, rows.last.flatMap(flightID) != active.target { flight.cancel() }
         }
-        .onChange(of: items.isEmpty) { _, empty in
-            guard empty else { return }
-            history.reset()
-            // Clearing the transcript invalidates the old document's wheel phase.
-            flight.scrolling = false
-            scrolling = false
-            bottomAtGestureStart = nil
-            jumpToLatest()
-        }
-        .onChange(of: chat.sends) { jumpToLatest() }
-        .onChange(of: items.last?.id) {
-            if let active = flight.active, items.last?.id != active.itemID { flight.cancel() }
-        }
+        .onDisappear { pageTask?.cancel() }
         .overlay(alignment: .bottom) {
             if !following {
                 Button { jumpToLatest() } label: {
@@ -413,18 +525,27 @@ private struct HermesHistory: View {
         }
     }
 
+    private func resetPosition() {
+        pageTask?.cancel()
+        pageAnchor = nil
+        flight.scrolling = false
+        flight.cancel()
+        scrolling = false
+        bottomAtGestureStart = nil
+        jumpToLatest()
+    }
+
     private func jumpToLatest() {
         pageAnchor = nil
         following = true
         position.scrollTo(edge: .bottom)
     }
 }
-
 /// SwiftUI can bring the requested ID into view at the bottom when rows are
 /// prepended. Measure the actual row after AppKit commits the new document.
-private struct PageAnchor: NSViewRepresentable {
-    let id: TranscriptItem.ID
-    @Binding var pending: TranscriptItem.ID?
+private struct PageAnchor<ID: Hashable>: NSViewRepresentable {
+    let id: ID
+    @Binding var pending: ID?
 
     func makeNSView(context: Context) -> NSView { NSView() }
 

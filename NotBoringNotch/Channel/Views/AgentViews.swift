@@ -76,9 +76,8 @@ struct AgentMark: View {
     var body: some View {
         // Completed turns leave the active list before their banners appear.
         // Use the notification's own destination, even if another chat is now selected.
-        if kind == .hermes, case let .hermes(gatewayID, botID) = destination,
-           let bot = HermesChatStore.shared.bot(for: botID, on: gatewayID) {
-            HermesAvatar(bot: bot, size: 18)
+        if kind == .hermes, let destination, case .hermes = destination {
+            ChatBotPortrait(destination: destination, size: 18)
         } else {
             kind.mark
                 .renderingMode(kind.markTint == nil ? .original : .template)
@@ -212,8 +211,8 @@ struct AgentMarkStack: View {
 }
 
 /// Resolve the active sessions, independently of which Bot the user last selected.
-private struct HermesReplyAvatars: View {
-    let ids: [String]
+private struct ChatReplyAvatars: View {
+    let portraits: [ChatAgentPortrait]
     let size: CGFloat
     static let overlap: CGFloat = 6
     static let compactSize: CGFloat = 20
@@ -223,15 +222,13 @@ private struct HermesReplyAvatars: View {
     }
 
     var body: some View {
-        let contacts = HermesChatStore.shared.allBots
         HStack(spacing: -Self.overlap) {
-            ForEach(ids, id: \.self) { id in
-                if let bot = contacts.first(where: { $0.id == id }) {
-                    HermesAvatar(bot: bot, size: size)
-                        .background(Circle().fill(.black).padding(-1))
-                        .accessibilityElement(children: .ignore)
-                        .accessibilityLabel(Text(verbatim: bot.name))
-                }
+            ForEach(portraits) { portrait in
+                ChatBotPortrait(destination: portrait.destination, size: size)
+                    .background(Circle().fill(.black).padding(-1))
+                    .modifier(AgentBreathing(isActive: portrait.isWorking))
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(Text(verbatim: portrait.name))
             }
         }
     }
@@ -248,8 +245,8 @@ struct AgentCompactView: View {
     static func wingWidth(for summary: AgentSummary) -> CGFloat {
         // padding(8) + marks + padding(8)
         let leftNeeded = 16 + AgentMarkStack.width(for: summary.leftMarkKinds.count)
-        if !summary.hermesBotIDs.isEmpty {
-            return max(leftNeeded, 16 + HermesReplyAvatars.width(for: summary.hermesBotIDs.count))
+        if !summary.chatPortraits.isEmpty {
+            return max(leftNeeded, 16 + ChatReplyAvatars.width(for: summary.chatPortraits.count))
         }
         let labels = [summary.waitingLabel, summary.workingLabel].compactMap { $0 }
         let text = labels.map { ScrollableBannerText.measureWidth($0, weight: .semibold) }.reduce(0, +)
@@ -268,7 +265,7 @@ struct AgentCompactView: View {
                 .overlay(alignment: .leading) {
                     if !summary.leftMarkKinds.isEmpty {
                         AgentMarkStack(kinds: summary.leftMarkKinds, isBreathing: summary.working > 0,
-                                       isWaiting: summary.waiting > summary.hermesWaiting)
+                                       isWaiting: summary.waiting > summary.chatWaiting)
                             .padding(.leading, 8)
                     }
                 }
@@ -279,12 +276,12 @@ struct AgentCompactView: View {
                 .frame(width: vm.closedNotchGap)
 
             Group {
-                if summary.hermesBotIDs.isEmpty {
+                if summary.chatPortraits.isEmpty {
                     count.padding(.trailing, 10)
                 } else {
-                    HermesReplyAvatars(ids: summary.hermesBotIDs, size: HermesReplyAvatars.compactSize)
+                    ChatReplyAvatars(portraits: summary.chatPortraits, size: ChatReplyAvatars.compactSize)
                         .overlay(alignment: .bottomTrailing) {
-                            if summary.hermesWaiting > 0 { AgentBadgeDot(color: agentAttentionColor) }
+                            if summary.chatWaiting > 0 { AgentBadgeDot(color: agentAttentionColor) }
                         }
                         .padding(.trailing, 8)
                 }
@@ -324,8 +321,8 @@ struct AgentMinimalView: View {
     private var count: Int { summary.working + summary.waiting }
 
     var body: some View {
-        if let id = summary.hermesBotIDs.first {
-            HermesReplyAvatars(ids: [id], size: 18)
+        if let portrait = summary.chatPortraits.first {
+            ChatReplyAvatars(portraits: [portrait], size: 18)
                 .agentMarkMatch(.hermes)
         } else if let kind = summary.leadKind {
             AgentMark(kind: kind)

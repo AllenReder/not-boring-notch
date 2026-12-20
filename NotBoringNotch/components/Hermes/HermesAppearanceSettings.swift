@@ -61,7 +61,7 @@ struct HermesAppearanceSettings: View {
         Section {
             preview
             slider("Chat width", $appearance.width, range: HermesChatLayout.widthRange, step: 20)
-            slider("Chat height", $appearance.height, range: HermesChatLayout.heightRange, step: 20)
+            slider("Maximum chat height", $appearance.height, range: HermesChatLayout.heightRange, step: 20)
             Toggle(isOn: $appearance.hideBotBar) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Hide top avatar bar")

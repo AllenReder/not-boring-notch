@@ -6,7 +6,7 @@ extension EnvironmentValues {
     @Entry var hermesBubbleFill: Color = .clear
 }
 
-struct HermesMediaVoice: View {
+struct ChatMediaVoice: View {
     private static let width: CGFloat = 270
     private static let buttonSize: CGFloat = 34
     private static let controlSpacing: CGFloat = 10
@@ -14,14 +14,16 @@ struct HermesMediaVoice: View {
     @Environment(\.hermesBubbleFill) private var bubbleFill
 
     let key: HermesVoiceClip.Key
+    let source: ChatMediaSource
     let transcript: String?
     @State private var clip: HermesVoiceClip?
     @State private var loadFailed = false
     @State private var attempt = 0
     @State private var showingTranscript = false
 
-    init(key: HermesVoiceClip.Key, transcript: String?) {
+    init(key: HermesVoiceClip.Key, source: ChatMediaSource, transcript: String?) {
         self.key = key
+        self.source = source
         self.transcript = transcript
         _clip = State(initialValue: HermesVoiceClip.active(for: key))
     }
@@ -31,8 +33,8 @@ struct HermesMediaVoice: View {
 
     var body: some View {
         // Reusing the current clip never makes a new request to a web host.
-        HermesMediaConsent(path: key.file.path, available: clip != nil) {
-            controls.task(id: key.file.isCurrent ? attempt : nil) { await load() }
+        HermesMediaConsent(path: source.webConsentPath ?? "", available: clip != nil) {
+            controls.task(id: source.isCurrent() ? attempt : nil) { await load() }
         }
     }
 
@@ -151,25 +153,22 @@ struct HermesMediaVoice: View {
     }
 
     private func load() async {
-        let file = key.file
-        guard clip == nil, file.isCurrent else { return }
+        guard clip == nil, source.isCurrent() else { return }
         loadFailed = false
-        let media = HermesChatStore.shared.model.media
         do {
-            let url: URL
-            let remote = HermesMediaParts.webURL(file.path)
-            if let remote {
-                guard !media.isDemo else { throw GatewayError.disconnected }
-                url = try await HermesMediaLoader.webFile(remote)
-            } else {
-                url = try await media.localFile(at: file.path, profile: file.profile, sessionID: file.sessionID)
-            }
-            defer { if remote != nil { try? FileManager.default.removeItem(at: url) } }
+            let bytes = try await source.data()
             try Task.checkCancellation()
+            // Decode exactly the retrieved bytes, with an ephemeral file only
+            // for the bounded waveform sampler. The player owns its data.
+            let ext = (source.path as NSString).pathExtension.lowercased()
+            let suffix = ["wav", "mp3", "m4a", "aac", "ogg", "opus", "flac"].contains(ext) ? ext : "m4a"
+            let url = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString).appendingPathExtension(suffix)
+            defer { try? FileManager.default.removeItem(at: url) }
+            try bytes.write(to: url, options: .withoutOverwriting)
             let waveform = await Self.waveform(url)
             try Task.checkCancellation()
-            guard file.isCurrent else { return }
-            let player = try AVAudioPlayer(contentsOf: url)
+            guard source.isCurrent() else { return }
+            let player = try AVAudioPlayer(data: bytes)
             guard player.duration.isFinite, player.duration > 0 else { throw GatewayError.invalidResponse }
             clip = HermesVoiceClip(key: key, player: player, levels: waveform)
         } catch {

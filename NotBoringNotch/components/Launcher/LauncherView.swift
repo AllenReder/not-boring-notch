@@ -43,9 +43,7 @@ struct LauncherView: View {
     }
 
     private var results: Results {
-        if let search = HermesLauncher(query: query, bots: HermesChatStore.shared.launcherBots.map {
-            HermesLauncher.Bot(id: $0.id, name: $0.name, profile: $0.details?.profile ?? $0.id)
-        }) {
+        if let search = HermesLauncher(query: query, bots: ChatCoordinator.shared.launcherBots) {
             return .bots(search)
         }
         return .apps(LauncherList(apps: model.apps, recents: recentApps, query: query, metrics: metrics))
@@ -164,8 +162,8 @@ struct LauncherView: View {
     private func botRows(_ search: HermesLauncher) -> some View {
         if search.matches.isEmpty {
             Group {
-                if HermesChatStore.shared.gatewayID == nil {
-                    Button("Sign in to Hermes…") {
+                if ChatCoordinator.shared.gatewayID == nil {
+                    Button("Open Chat Settings…") {
                         guard vm.owns(visit) else { return }
                         vm.close()
                         SettingsWindowController.shared.showHermesSettings()
@@ -270,9 +268,7 @@ struct LauncherView: View {
     }
 
     private func compose(to bot: HermesLauncher.Bot, draft: String) {
-        let store = HermesChatStore.shared
-        guard vm.owns(visit), store.launcherBots.contains(where: { $0.id == bot.id }) else { return }
-        store.select(bot.id, prefill: draft)
+        guard vm.owns(visit), ChatCoordinator.shared.compose(to: bot, draft: draft) else { return }
         coordinator.select(.chat, on: vm)
     }
 

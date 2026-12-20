@@ -5,17 +5,20 @@ import Observation
 /// paused) also survives the bubble, so closing the notch needs no background UI.
 @MainActor @Observable
 final class HermesVoiceClip: NSObject, AVAudioPlayerDelegate {
-    struct Key: Hashable {
-        let file: HermesMediaFile
-        let messageID: Int
-        let rowID: Int?
+    enum Key: Hashable {
+        case hermes(file: HermesMediaFile, messageID: Int, rowID: Int?)
+        case maus(ChatMediaSource.ID)
 
-        // History can be re-indexed on reconnect. Live messages only have a local
-        // ID until the gateway supplies its stored row.
+        // Hermes history can be re-indexed; the companion exposes stable message IDs.
         func matches(_ other: Key) -> Bool {
-            guard file == other.file else { return false }
-            if let rowID, let stored = other.rowID { return rowID == stored }
-            return messageID == other.messageID
+            switch (self, other) {
+            case let (.hermes(file, message, row), .hermes(otherFile, otherMessage, otherRow)):
+                guard file == otherFile else { return false }
+                if let row, let otherRow { return row == otherRow }
+                return message == otherMessage
+            case let (.maus(id), .maus(otherID)): return id == otherID
+            default: return false
+            }
         }
     }
 

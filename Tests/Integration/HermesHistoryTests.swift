@@ -15,6 +15,38 @@ struct HermesHistoryMarker: NSViewRepresentable {
     func updateNSView(_ view: Marker, context: Context) { view.messageID = id }
 }
 
+@Observable private final class PreviewState {
+    var open = false
+    var active = true
+    var height: CGFloat = 260
+    var measurements = 0
+}
+
+private struct PreviewHost: View {
+    let preview: PreviewState
+    let size: CGSize
+    var body: some View {
+        let height = preview.open ? (preview.active ? preview.height : size.height) : 0
+        ZStack {
+            if preview.open {
+                HermesChatView(onClose: { fatalError("Unexpected close") })
+                    .environment(HermesAttachmentPicker()).environment(HermesImagePreview())
+                    .environment(\.chatPreview, preview.active)
+                    .transition(.identity)
+            }
+        }
+            .chatReveal(size: CGSize(width: preview.open ? size.width : 0, height: height), surfaceHeight: height)
+            .measureChatPreview(\.surface, when: preview.active)
+            .onPreferenceChange(ChatPreviewMetrics.self) { metrics in
+                guard preview.active, let height = metrics.height else { return }
+                preview.measurements += 1
+                preview.height = height
+            }
+            .animation(.spring(response: 0.49, dampingFraction: 0.88), value: height)
+            .frame(width: size.width, height: size.height, alignment: .top)
+    }
+}
+
 /// Exercise the live scroll view and its real paging button without reading the desktop.
 @MainActor
 enum HermesHistoryTests {
@@ -40,9 +72,8 @@ enum HermesHistoryTests {
         let size = CGSize(width: 706, height: 630)
         let window = NSWindow(contentRect: .init(origin: .zero, size: size), styleMask: .borderless,
                               backing: .buffered, defer: false)
-        let host = NSHostingView(rootView: HermesChatView(onClose: { fatalError("Unexpected close") })
-            .environment(HermesAttachmentPicker()).environment(HermesImagePreview())
-            .frame(width: size.width, height: size.height))
+        let preview = PreviewState()
+        let host = NSHostingView(rootView: PreviewHost(preview: preview, size: size))
         window.alphaValue = 0
         window.ignoresMouseEvents = true
         window.contentView = host
@@ -74,18 +105,28 @@ enum HermesHistoryTests {
         func transcript() -> NSScrollView? {
             descendants(host).compactMap { $0 as? NSScrollView }.first { $0.bounds.width >= size.width - 1 }
         }
+        host.layoutSubtreeIfNeeded()
+        try await Task.sleep(for: .milliseconds(50))
+        preview.open = true
         try await wait { (transcript()?.documentView?.bounds.height ?? 0) > size.height }
         guard let scroll = transcript(), let document = scroll.documentView else { fatalError("Missing history") }
 
-        func visibleRows(in scroll: NSScrollView) -> [Int] {
+        func visibleRows(in scroll: NSScrollView, minimumHeight: CGFloat = 1) -> [Int] {
             guard let document = scroll.documentView else { return [] }
             let viewport = scroll.documentVisibleRect
             return descendants(document).compactMap { view -> (Int, CGFloat)? in
                 guard let marker = view as? HermesHistoryMarker.Marker, !marker.isHiddenOrHasHiddenAncestor,
                       let id = marker.messageID, let row = rows[id] else { return nil }
                 let bounds = document.convert(view.bounds, from: view)
-                return viewport.intersection(bounds).height > 1 ? (row, bounds.minY) : nil
+                return viewport.intersection(bounds).height > minimumHeight ? (row, bounds.minY) : nil
             }.sorted { $0.1 < $1.1 }.map(\.0)
+        }
+
+        func showsRecentPair() -> Bool {
+            // Classic scrollers can expose a sliver of the prior footer as
+            // the lazy document settles. Allow only the 6 pt bottom inset.
+            let gap = document.bounds.maxY - scroll.documentVisibleRect.maxY
+            return abs(gap) <= 6 && visibleRows(in: scroll, minimumHeight: 6) == [54, 55]
         }
 
         let locked = (CGSessionCopyCurrentDictionary() as? [String: Any])?["CGSSessionScreenIsLocked"] as? Bool == true
@@ -115,7 +156,24 @@ enum HermesHistoryTests {
         func atLatest() -> Bool {
             document.bounds.maxY - scroll.documentVisibleRect.maxY <= 12 && visibleRows(in: scroll).last == 55
         }
+        for _ in 0..<12 {
+            let frame = scroll.convert(scroll.bounds, to: host)
+            precondition(abs(frame.midX - host.bounds.midX) < 1 && abs(frame.width - size.width) < 1,
+                         "Transcript drifted during reveal: \(frame)")
+            try await Task.sleep(for: .milliseconds(16))
+        }
         try await wait(atLatest)
+        try await wait { preview.measurements > 0 && showsRecentPair() }
+        try await Task.sleep(for: .milliseconds(350))
+        precondition(preview.measurements < 12 && showsRecentPair())
+        let bottom = scroll.convert(scroll.bounds, to: nil).minY
+        preview.active = false
+        try await wait { atLatest() && visibleRows(in: scroll).count > 2 }
+        // The scroll document is already full size while its presentation moves.
+        let expandedHeight = scroll.bounds.height
+        try await Task.sleep(for: .milliseconds(550))
+        precondition(abs(scroll.bounds.height - expandedHeight) < 1 && atLatest())
+        precondition(scroll.convert(scroll.bounds, to: nil).minY < bottom - 100)
         for first in [36, 16] {
             try await scrollToEdge(top: true)
             try await wait { scroll.documentVisibleRect.minY <= 1 && visibleRows(in: scroll).first == first }
@@ -136,6 +194,101 @@ enum HermesHistoryTests {
         try await wait { scroll.documentVisibleRect.minY <= 1 && visibleRows(in: scroll).first == 1 }
         try await scrollToEdge(top: false)
         try await wait(atLatest)
-        print("Passed: 55 messages, two history loads, anchored rows 36 and 16, first and latest messages")
+        preview.active = true
+        try await wait { showsRecentPair() }
+        print("Passed: recent pair, expansion, reopen, 55 messages, two history loads, anchored rows 36 and 16, first and latest messages")
+    }
+}
+
+/// Match a companion reply that starts live and commits as several bubbles
+/// under one message ID. Measure the rendered frames, including the code view.
+private struct SegmentedHistory: View {
+    struct Row: Identifiable { let id: Int }
+    @Observable final class State {
+        var sent = false
+        var committed = false
+        var expanded = false
+    }
+
+    let state: State
+    @SwiftUI.State private var flight = HermesSendFlight()
+
+    private var reply: some View {
+        let parts = ["Here is the script", "```\n" + (1...10).map { "Line " + String($0) }.joined(separator: "\n") + "\n```",
+                     "A second bubble after the code block.\nThis must stay below the last line."]
+        return ForEach(parts.indices, id: \.self) { index in
+            HermesBubble(bot: nil, outgoing: false, joined: index > 0, joinsNext: index < 2) {
+                HermesMarkdown(source: parts[index])
+            }
+            .background(HermesHistoryMarker(id: index))
+        }
+    }
+
+    var body: some View {
+        let height: CGFloat = state.expanded ? 620 : 160
+        TelegramHistory(rows: (1...(state.committed ? 52 : state.sent ? 51 : 50)).map(Row.init),
+                        session: "segmented", sendRevision: String(state.sent),
+                        hasEarlier: false, loadingEarlier: false, hasLive: state.sent && !state.committed,
+                        flightID: { _ in nil }, loadEarlier: {}, onFollowing: { _ in },
+                        row: { item, _, _ in
+            if item.id == 52 { reply }
+            else { HermesBubble(bot: nil, outgoing: true) { Text("Message \(item.id)") } }
+        }, live: { reply }, empty: { EmptyView() })
+        .environment(\.chatPreview, !state.expanded)
+        .hermesSendOverlay(flight)
+        .chatReveal(size: CGSize(width: 706, height: height), surfaceHeight: height)
+        .animation(.spring(response: 0.49, dampingFraction: 0.88), value: height)
+        .frame(width: 706, height: 620, alignment: .top)
+    }
+}
+
+extension HermesHistoryTests {
+    static func checkSegmentedReply() async throws {
+        let state = SegmentedHistory.State()
+        let host = NSHostingView(rootView: SegmentedHistory(state: state))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 706, height: 620),
+                              styleMask: .borderless, backing: .buffered, defer: false)
+        window.alphaValue = 0
+        window.ignoresMouseEvents = true
+        window.contentView = host
+        window.orderFrontRegardless()
+        defer { window.orderOut(nil); window.contentView = nil }
+
+        func markers(_ view: NSView) -> [HermesHistoryMarker.Marker] {
+            if let marker = view as? HermesHistoryMarker.Marker { return [marker] }
+            return view.subviews.flatMap { markers($0) }
+        }
+        try await Task.sleep(for: .milliseconds(150))
+        state.sent = true
+        try await Task.sleep(for: .milliseconds(120))
+        guard let transcript = markers(host).first?.enclosingScrollView else {
+            preconditionFailure("Missing streaming reply")
+        }
+        func wheel(_ phase: Int64, _ delta: Int32) {
+            let event = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1,
+                                wheel1: delta, wheel2: 0, wheel3: 0)!
+            event.setIntegerValueField(.scrollWheelEventScrollPhase, value: phase)
+            transcript.scrollWheel(with: NSEvent(cgEvent: event)!)
+        }
+        wheel(1, 0)
+        wheel(2, 18)
+        state.expanded = true
+        var samples = 0
+        for step in 0..<40 {
+            if step == 4 { state.committed = true }
+            if step < 8 { wheel(2, 8) }
+            if step == 8 { wheel(4, 0) }
+            try await Task.sleep(for: .milliseconds(16))
+            host.layoutSubtreeIfNeeded()
+            let frames = markers(host).filter { !$0.isHiddenOrHasHiddenAncestor }
+                .sorted { ($0.messageID ?? -1) < ($1.messageID ?? -1) }
+                .map { $0.convert($0.bounds, to: host) }
+            guard frames.count == 3 else { continue }
+            precondition(frames[1].height > 150 && frames[0].maxY <= frames[1].minY + 1 &&
+                         frames[1].maxY <= frames[2].minY + 1, "Overlapping reply bubbles: \(frames)")
+            samples += 1
+        }
+        precondition(samples >= 10, "Missing reply after expansion")
+        print("Passed: segmented live reply, code block and following bubble stay separate on expansion")
     }
 }

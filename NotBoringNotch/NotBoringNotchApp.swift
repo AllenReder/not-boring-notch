@@ -73,7 +73,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             DistributedNotificationCenter.default().removeObserver(observer)
             screenUnlockedObserver = nil
         }
-        HermesChatStore.shared.save()
+        if ChatCoordinator.shared.provider == .hermes { HermesChatStore.shared.save() }
         MusicManager.shared.destroy()
         NotchChannel.shared.stop()
         cleanupDragDetectors()
@@ -420,7 +420,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             await XPCHelperClient.shared.t3HasPendingRequests(lookup)
         }
         NotchChannel.shared.start()
-        HermesChatStore.shared.start()
+        ChatCoordinator.shared.start()
         HermesActivityBridge.shared.start()
 
         if !HermesChatStore.shared.demo {

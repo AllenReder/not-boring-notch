@@ -1,9 +1,8 @@
-import HermesKit
 import SwiftUI
 import UniformTypeIdentifiers
 
 struct HermesBotOrderSettings: View {
-    private let store = HermesChatStore.shared
+    private let store = ChatCoordinator.shared
 
     var body: some View {
         let bots = store.allBots
@@ -12,7 +11,7 @@ struct HermesBotOrderSettings: View {
                 .id(gateway)
         } else if store.gatewayID == nil {
             Section {
-                Label("Sign in on the General tab to organize your bots.", systemImage: "person.crop.circle")
+                Label("Connect on the General tab to organize your bots.", systemImage: "person.crop.circle")
                     .foregroundStyle(.secondary)
             }
         } else {
@@ -36,7 +35,7 @@ private struct BotDrag: Codable, Transferable {
 
 private struct BotOrderEditor: View {
     let gateway: String
-    let bots: [HermesKit.Contact]
+    let bots: [ChatSettingsBot]
     let order: HermesBotOrder
     @State private var editor = UUID()
     @State private var target: String?
@@ -51,7 +50,7 @@ private struct BotOrderEditor: View {
             )) {
                 Text("Last used bot").tag(String?.none)
                 ForEach(visible) { bot in
-                    Text(verbatim: "\(bot.name) · @\(bot.details?.profile ?? bot.id)").tag(Optional(bot.id))
+                    Text(verbatim: "\(bot.name) · @\(bot.handle)").tag(Optional(bot.id))
                 }
             }
         }
@@ -84,7 +83,7 @@ private struct BotOrderEditor: View {
         }
     }
 
-    private func row(_ bot: HermesKit.Contact, at index: Int, in visible: [HermesKit.Contact]) -> some View {
+    private func row(_ bot: ChatSettingsBot, at index: Int, in visible: [ChatSettingsBot]) -> some View {
         let pinned = order.pinned.contains(bot.id)
         return HStack(spacing: 10) {
             HStack(spacing: 10) {
@@ -146,12 +145,12 @@ private struct BotOrderEditor: View {
         }
     }
 
-    private func identity(_ bot: HermesKit.Contact) -> some View {
+    private func identity(_ bot: ChatSettingsBot) -> some View {
         HStack(spacing: 10) {
-            HermesAvatar(bot: bot, size: 30)
+            ChatBotPortrait(destination: .hermes(gatewayID: gateway, botID: bot.id), size: 30)
             VStack(alignment: .leading, spacing: 1) {
                 Text(verbatim: bot.name).fontWeight(.medium)
-                Text(verbatim: "@" + (bot.details?.profile ?? bot.id))
+                Text(verbatim: "@" + (bot.handle))
                     .font(.caption).foregroundStyle(.secondary)
             }.lineLimit(1)
             Spacer(minLength: 0)
@@ -159,12 +158,12 @@ private struct BotOrderEditor: View {
     }
 
     private func update(_ edit: (inout HermesBotOrder) -> Void) {
-        var value = HermesChatStore.shared.botOrder
+        var value = ChatCoordinator.shared.botOrder
         edit(&value)
-        withAnimation(.snappy) { HermesChatStore.shared.setBotOrder(value, for: gateway) }
+        withAnimation(.snappy) { ChatCoordinator.shared.setBotOrder(value, for: gateway) }
     }
 
-    private func toggleHidden(_ bot: HermesKit.Contact) {
+    private func toggleHidden(_ bot: ChatSettingsBot) {
         update { $0.toggleHidden(bot.id, in: bots.map(\.id)) }
     }
 

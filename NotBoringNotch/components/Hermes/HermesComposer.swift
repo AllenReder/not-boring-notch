@@ -22,7 +22,7 @@ final class HermesAttachmentPicker {
 
     func begin(for chat: ChatThread, canPresent: @escaping () -> Bool,
                present: @escaping (NSOpenPanel) -> Void) {
-        guard !isActive, !HermesVoiceRecorder.requestingPermission,
+        guard !isActive, !ChatVoiceRecorder.requestingPermission,
               HermesVoiceDraft.forChat(chat).canAttach else { return }
         let request = Request(chat)
         // ContentView supplies the surface animation. Even constructing an open
@@ -80,7 +80,7 @@ struct HermesComposer: View {
         return color == .blue ? Color(red: 40/255, green: 156/255, blue: 239/255) : color.fill
     }
     private var files: HermesVoiceDraft { .forChat(chat) }
-    @State private var recorder = HermesVoiceRecorder()
+    @State private var recorder = ChatVoiceRecorder()
     @State private var discardEarlier = false
     @State private var player: AVAudioPlayer?
     @Environment(HermesAttachmentPicker.self) private var picker
@@ -318,73 +318,32 @@ struct HermesComposer: View {
         let showCommands = action == .voice && acceptsCommands && draft.wrappedValue.isEmpty
         // Keep recording available for a captioned note while typing or waiting for a reply.
         let inlineMic = (expanded || action == .stop) && files.voiceNote == nil
-        // When several lines disappear, the outer stack already relocates the
-        // editor. A second vertical interpolation here detaches it from the buttons.
-        let collapsesLines = (flight.active?.field.height ?? 0) > 41
-        let motion: Animation = expanded
-            ? .timingCurve(0.35, 1.35, 0.5, 1, duration: 0.5)
-            : .easeOut(duration: 0.22)
-        return HStack(alignment: .bottom, spacing: 10) {
+        return TelegramComposerLayout(draft: draft.wrappedValue, name: bot.name, expanded: expanded,
+                                      hasInline: inlineMic || showCommands, flight: flight,
+                                      attachment: {
             icon("paperclip", "Attach images", size: 40, action: chooseImages)
                 .composerGlass(in: .circle, interactive: true)
                 .disabled(!files.canAttach)
+        }, editor: {
             HermesEditor(text: draft, font: .systemFont(ofSize: HermesAppearance.shared.textSize),
                          submit: { submit() }, cycle: store.cycle, onClose: onClose, paste: paste,
                          commandKey: handleCommandKey)
-                .hermesFlightEditor()
-                .overlay(alignment: .topLeading) {
-                    if draft.wrappedValue.isEmpty {
-                        Text("Message \(bot.name)")
-                            .font(.system(size: HermesAppearance.shared.textSize))
-                            .foregroundStyle(.secondary)
-                            .padding(.top, 4)
-                            .allowsHitTesting(false)
-                            .lineLimit(1)
-                            .transition(.asymmetric(insertion: .opacity, removal: .identity))
-                    }
-                }
-                .accessibilityLabel("Message \(bot.name)")
-                .padding(.vertical, 4)
-                .padding(.leading, 14)
-                .padding(.trailing, (expanded ? 50 : 14) + (inlineMic || showCommands ? 32 : 0))
-                .frame(maxWidth: .infinity, minHeight: 40)
-                .contentShape(.rect(cornerRadius: 20))
-                .composerGlass(in: .rect(cornerRadius: 20, style: .circular))
-                .hermesFlightSource()
-                // Keep the controls in a single foreground layer above the glass.
-                .overlay(alignment: .bottomTrailing) {
-                    HStack(spacing: 4) {
-                        if showCommands {
-                            commandButton
-                        } else if inlineMic {
-                            microphone(size: 32)
-                                .foregroundStyle(.white.opacity(0.8))
-                                .modifier(HermesGlassPress())
-                        }
-                        if expanded {
-                            sendButton
-                                .transition(.scale(scale: 0.65, anchor: .trailing).combined(with: .opacity))
-                        }
-                    }
-                    .padding(.bottom, 4)
-                    .padding(.trailing, expanded ? 4 : 6)
-                }
-                .modifier(HermesGlassPress(field: true, editableText: !draft.wrappedValue.isEmpty,
-                                           controlsWidth: expanded ? 86 : (inlineMic || showCommands ? 42 : 0)))
-                // Grow over the 40 pt voice control and its 10 pt gap without replacing the editor.
-                .padding(.trailing, expanded ? 0 : 50)
-                .animation(reduceMotion || collapsesLines ? nil : motion, value: expanded)
-                .overlay(alignment: .bottomTrailing) {
-                    trailingControl(action)
-                        .animation(reduceMotion ? nil : .easeOut(duration: 0.08), value: action)
-                }
-        }
+        }, inline: {
+            if showCommands { commandButton }
+            else if inlineMic {
+                microphone(size: 32)
+                    .foregroundStyle(.white.opacity(0.8))
+                    .modifier(HermesGlassPress())
+            }
+        }, send: { sendButton }, trailing: { trailingControl(action) })
     }
 
     private func microphone(size: CGFloat) -> some View {
         icon("mic", "Record voice message", size: size) {
             HermesVoiceClip.pauseCurrent()
-            recorder.start(into: files)
+            guard files.canAttach, files.voiceNote == nil else { return }
+            let draft = files
+            recorder.start(format: .m4a) { data, duration in draft.addVoiceNote(data: data, duration: duration) }
         }
         .disabled(!files.canAttach)
     }
@@ -407,25 +366,9 @@ struct HermesComposer: View {
     }
 
     private var sendButton: some View {
-        Button {
+        TelegramComposerSend(accent: accent, enabled: canSend || !matches.isEmpty) {
             if !handleCommandKey(36) { submit() }
-        } label: {
-            Image(systemName: "paperplane.fill")
-                .font(.system(size: 17, weight: .medium))
-                .foregroundStyle(.white)
-                .frame(width: 40, height: 32)
-                .background {
-                    Capsule().fill(accent.opacity(0.9))
-                        .glassEffect(.regular.tint(accent).interactive(), in: .capsule)
-                        .allowsHitTesting(false)
-                }
-                .overlay(Capsule().strokeBorder(.white.opacity(0.17), lineWidth: 0.7))
-                .contentShape(Capsule())
         }
-        .modifier(HermesGlassPress())
-        .disabled(!canSend && matches.isEmpty)
-        .accessibilityLabel("Send")
-        .help("Send")
     }
 
     private func icon(_ symbol: String, _ label: LocalizedStringKey, size: CGFloat = 30,
@@ -441,23 +384,7 @@ struct HermesComposer: View {
     }
 
     private var recording: some View {
-        HStack(spacing: 10) {
-            icon("xmark", "Discard recording") { recorder.cancel() }
-            Circle().fill(.red).frame(width: 8, height: 8)
-            Text(HermesVoiceRecorder.clock(recorder.seconds)).monospacedDigit()
-            Canvas { context, size in
-                let samples = recorder.levels.suffix(Int(size.width / 4))
-                for (index, sample) in samples.enumerated() {
-                    let height = max(3, sample * size.height)
-                    let rect = CGRect(x: CGFloat(index) * 4, y: (size.height-height)/2, width: 2.5, height: height)
-                    context.fill(Path(roundedRect: rect, cornerRadius: 1.25), with: .color(.white.opacity(0.84)))
-                }
-            }
-            .frame(height: 24)
-            .background(Color.white.opacity(0.15).frame(height: 1))
-            icon("stop.fill", "Finish recording") { recorder.finish(into: files) }
-                .background(.red, in: Circle())
-        }
+        TelegramRecordingBar(recorder: recorder)
     }
 
     private var previews: some View {
@@ -466,13 +393,13 @@ struct HermesComposer: View {
                 ForEach(files.attachments) { item in
                     HStack(spacing: 4) {
                         if let thumbnail = files.thumbnails[item.id] {
-                            HermesDraftImage(attachment: item, thumbnail: thumbnail)
+                            ChatDraftImage(data: item.data, name: item.name, thumbnail: thumbnail)
                         } else if VoiceNote.isVoiceNote(item.name) {
                             icon(player == nil ? "play.fill" : "stop.fill",
                                  player == nil ? "Play recording" : "Stop playback") { preview(item) }
                                 .foregroundStyle(accent)
                             Image(systemName: "waveform")
-                            Text(HermesVoiceRecorder.clock(files.duration))
+                            Text(ChatVoiceRecorder.clock(files.duration))
                                 .monospacedDigit()
                                 .padding(.horizontal, 4)
                         }
@@ -557,14 +484,15 @@ struct HermesComposer: View {
 
 /// A draft uses the same bytes that will be sent, even when the original
 /// file was pasted or converted to another format during import.
-private struct HermesDraftImage: View {
-    let attachment: Attachment
+struct ChatDraftImage: View {
+    let data: Data
+    let name: String
     let thumbnail: NSImage
     @Environment(HermesImagePreview.self) private var preview
     @State private var commands = HermesImageCommands()
 
     private var asset: HermesImageAsset? {
-        HermesImageAsset(data: attachment.data, path: attachment.name)
+        HermesImageAsset(data: data, path: name)
     }
 
     var body: some View {
@@ -573,9 +501,9 @@ private struct HermesDraftImage: View {
             .clipShape(RoundedRectangle(cornerRadius: 9))
             .contentShape(Rectangle())
             .onTapGesture(count: 2) { open() }
-            .accessibilityLabel(Text(verbatim: attachment.name))
+            .accessibilityLabel(Text(verbatim: name))
             .accessibilityAction { open() }
-            .help(Text(verbatim: attachment.name))
+            .help(Text(verbatim: name))
             .contextMenu {
                 if let asset {
                     HermesImageMenu(asset: asset, commands: commands, preview: preview)
@@ -598,7 +526,111 @@ private struct HermesDraftImage: View {
     }
 }
 
-private extension View {
+/// Shared Telegram-style composer geometry. Backend-specific state and callbacks
+/// stay with the caller; both backends use the same editable AppKit field.
+struct TelegramComposerLayout<Attachment: View, Editor: View, Inline: View, Send: View, Trailing: View>: View {
+    let draft: String
+    let name: String
+    let expanded: Bool
+    let hasInline: Bool
+    let flight: HermesSendFlight
+    @ViewBuilder let attachment: Attachment
+    @ViewBuilder let editor: Editor
+    @ViewBuilder let inline: Inline
+    @ViewBuilder let send: Send
+    @ViewBuilder let trailing: Trailing
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        let collapsesLines = (flight.active?.field.height ?? 0) > 41
+        let motion: Animation = expanded
+            ? .timingCurve(0.35, 1.35, 0.5, 1, duration: 0.5)
+            : .easeOut(duration: 0.22)
+        HStack(alignment: .bottom, spacing: 10) {
+            attachment
+            editor
+                .hermesFlightEditor()
+                .overlay(alignment: .topLeading) {
+                    if draft.isEmpty {
+                        Text("Message \(name)")
+                            .font(.system(size: HermesAppearance.shared.textSize))
+                            .foregroundStyle(.secondary)
+                            .padding(.top, 4)
+                            .allowsHitTesting(false)
+                            .lineLimit(1)
+                            .transition(.asymmetric(insertion: .opacity, removal: .identity))
+                    }
+                }
+                .accessibilityLabel("Message \(name)")
+                .padding(.vertical, 4)
+                .padding(.leading, 14)
+                .padding(.trailing, (expanded ? 50 : 14) + (hasInline ? 32 : 0))
+                .frame(maxWidth: .infinity, minHeight: 40)
+                .contentShape(.rect(cornerRadius: 20))
+                .composerGlass(in: .rect(cornerRadius: 20, style: .circular))
+                .hermesFlightSource()
+                .overlay(alignment: .bottomTrailing) {
+                    HStack(spacing: 4) {
+                        if hasInline { inline }
+                        if expanded {
+                            send.transition(.scale(scale: 0.65, anchor: .trailing).combined(with: .opacity))
+                        }
+                    }
+                    .padding(.bottom, 4)
+                    .padding(.trailing, expanded ? 4 : 6)
+                }
+                .modifier(HermesGlassPress(field: true, editableText: !draft.isEmpty,
+                                           controlsWidth: expanded ? 86 : (hasInline ? 42 : 0)))
+                .padding(.trailing, expanded ? 0 : 50)
+                .animation(reduceMotion || collapsesLines ? nil : motion, value: expanded)
+                .overlay(alignment: .bottomTrailing) { trailing }
+        }
+        .environment(flight)
+    }
+}
+
+struct TelegramComposerIcon: View {
+    let symbol: String
+    let label: LocalizedStringKey
+    var size: CGFloat = 40
+    let action: () -> Void
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: size == 40 ? 19 : 16, weight: .medium))
+                .frame(width: size, height: size)
+                .contentShape(Circle())
+        }.help(Text(label)).accessibilityLabel(Text(label)).focusable(false)
+    }
+}
+
+struct TelegramComposerSend: View {
+    let accent: Color
+    let enabled: Bool
+    let action: () -> Void
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: "paperplane.fill")
+                .font(.system(size: 17, weight: .medium))
+                .foregroundStyle(.white)
+                .frame(width: 40, height: 32)
+                .background {
+                    Capsule().fill(accent.opacity(0.9))
+                        .glassEffect(.regular.tint(accent).interactive(), in: .capsule)
+                        .allowsHitTesting(false)
+                }
+                .overlay(Capsule().strokeBorder(.white.opacity(0.17), lineWidth: 0.7))
+                .contentShape(Capsule())
+        }
+        .modifier(HermesGlassPress())
+        .disabled(!enabled)
+        .accessibilityLabel("Send")
+        .help("Send")
+        .focusable(false)
+    }
+}
+
+extension View {
     func composerGlass<S: InsettableShape>(in shape: S, interactive: Bool = false) -> some View {
         // An AppKit text view and a sibling glass container can composite above
         // SwiftUI overlays. Only the backdrop belongs in the glass surface.
@@ -677,7 +709,7 @@ struct HermesGlassTransform {
     }
 }
 
-private struct HermesEditor: NSViewRepresentable {
+struct HermesEditor: NSViewRepresentable {
     @Binding var text: String
     @Environment(HermesSendFlight.self) private var flight
     let font: NSFont
@@ -692,7 +724,7 @@ private struct HermesEditor: NSViewRepresentable {
         scroll.drawsBackground = false
         scroll.hasVerticalScroller = true
         scroll.autohidesScrollers = true
-        let editor = Editor()
+        let editor = Editor(frame: NSRect(x: 0, y: 0, width: 100, height: 25))
         editor.font = font
         editor.textColor = .white
         editor.insertionPointColor = .white
@@ -751,6 +783,14 @@ private struct HermesEditor: NSViewRepresentable {
         var edited: ((String) -> Void)?
         var attachFrom: ((NSPasteboard) -> Bool)?
 
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+        override func mouseDown(with event: NSEvent) {
+            if let window, !window.isKeyWindow, window.canBecomeKey { window.makeKey() }
+            window?.makeFirstResponder(self)
+            super.mouseDown(with: event)
+        }
+
         override func paste(_ sender: Any?) {
             if attachFrom?(.general) != true { super.paste(sender) }
         }
@@ -793,6 +833,31 @@ private struct HermesEditor: NSViewRepresentable {
             case 48: cycle?(event.modifierFlags.contains(.shift))
             default: super.keyDown(with: event)
             }
+        }
+    }
+}
+
+
+/// The original Telegram-style recording waveform and control row.
+struct TelegramRecordingBar: View {
+    let recorder: ChatVoiceRecorder
+    var body: some View {
+        HStack(spacing: 10) {
+            TelegramComposerIcon(symbol: "xmark", label: "Discard recording", size: 30) { recorder.cancel() }
+            Circle().fill(.red).frame(width: 8, height: 8)
+            Text(ChatVoiceRecorder.clock(recorder.seconds)).monospacedDigit()
+            Canvas { context, size in
+                let samples = recorder.levels.suffix(Int(size.width / 4))
+                for (index, sample) in samples.enumerated() {
+                    let height = max(3, sample * size.height)
+                    let rect = CGRect(x: CGFloat(index) * 4, y: (size.height-height)/2, width: 2.5, height: height)
+                    context.fill(Path(roundedRect: rect, cornerRadius: 1.25), with: .color(.white.opacity(0.84)))
+                }
+            }
+            .frame(height: 24)
+            .background(Color.white.opacity(0.15).frame(height: 1))
+            TelegramComposerIcon(symbol: "stop.fill", label: "Finish recording", size: 30) { recorder.finish() }
+                .background(.red, in: Circle())
         }
     }
 }

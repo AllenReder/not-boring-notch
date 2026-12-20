@@ -172,14 +172,17 @@ struct AgentStore: Equatable {
             case .working: summary.working += 1
             case .waiting:
                 summary.waiting += 1
-                if session.agent == .hermes { summary.hermesWaiting += 1 }
+                if session.agent == .hermes { summary.chatWaiting += 1 }
             }
             perKind[session.agent, default: 0] += 1
         }
         if perKind[.hermes] != nil {
-            summary.hermesBotIDs = ordered.lazy
+            summary.chatPortraits = Array(ordered.lazy
                 .filter { $0.agent == .hermes && $0.phase != .idle }
-                .prefix(3).map(\.sessionID)
+                .compactMap { session -> ChatAgentPortrait? in
+                    guard let target = session.jumpTarget else { return nil }
+                    return .init(destination: target, name: session.title, isWorking: session.phase.isWorking)
+                }.prefix(3))
         }
         summary.kinds = AgentKind.allCases.filter { perKind[$0] != nil }
         // `max(by:)` keeps the first of equals.

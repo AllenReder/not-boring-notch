@@ -20,6 +20,8 @@ struct HermesChatDemo {
         let app = NSApplication.shared
         app.setActivationPolicy(.prohibited)
         checkBubbleFooters()
+        try await checkSharedComposer()
+        if ProcessInfo.processInfo.environment["NOTCH_COMPOSER_ONLY"] == "1" { return }
         let store = HermesChatStore.shared
         precondition(store.demo)
         store.start()
@@ -234,6 +236,7 @@ struct HermesChatDemo {
         precondition(store.thread === chat && !chat.state.isRunning && chat.state.items.count >= count + 2)
         try await checkLiveReplies(in: window, host: host, chat: chat)
         try await HermesHistoryTests.run()
+        try await HermesHistoryTests.checkSegmentedReply()
         try await checkReopening(store: store, chat: chat)
         if let path = ProcessInfo.processInfo.environment["NOTCH_DEMO_SCREENSHOT"] {
             // Use a fresh view for the short documentation fixture. Its lazy row
@@ -552,6 +555,13 @@ struct HermesChatDemo {
         }
         flight.cancel()
         precondition(flight.active == nil && flight.historyOffset == 0)
+        flight.send(target: .maus("fixture-send")) { false }
+        precondition(flight.active == nil, "Refused companion send cannot animate")
+        flight.send(target: .maus("fixture-send")) { true }
+        if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            precondition(flight.active?.target == .maus("fixture-send"))
+        }
+        flight.cancel()
     }
 
     /// Measure the rendered transcript. The model receives every delta even when a
@@ -667,6 +677,98 @@ struct HermesChatDemo {
         try await wait(host) { panels(host).count == 1 }
         precondition(panels(host).count == 1)
         print("Passed: streaming Markdown, scrolling through long history, following the latest word and /btw answers")
+    }
+
+    /// Exercise the shared Telegram composer with the same editable binding and
+    /// controls used by the MausBot backend, without an account or network.
+    @MainActor @Observable
+    final class ComposerDraft {
+        private(set) var text = ""
+        var sends = 0
+        var echo: String?
+        let flight = HermesSendFlight()
+        func edit(_ value: String) { text = value }
+        func submit() {
+            flight.send(target: .maus("fixture-row")) {
+                guard !text.isEmpty else { return false }
+                echo = text; edit(""); sends += 1
+                return true
+            }
+        }
+    }
+
+    private struct ComposerFixture: View {
+        let draft: ComposerDraft
+        var body: some View {
+            let flight = draft.flight
+            VStack {
+                ScrollView {
+                    if let echo = draft.echo {
+                        TelegramMessageBubble(outgoing: true, target: .maus("fixture-row"), date: Date(),
+                                              avatar: { Color.clear }, content: { Text(echo) })
+                        TelegramMessageBubble(outgoing: false, avatar: {
+                            Circle().fill(.blue)
+                        }, content: { HermesWorkingStatus(status: nil) })
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(FlightSpace.chat)) } action: { flight.viewport = $0 }
+                .hermesFlightViewport()
+                TelegramComposerLayout(draft: draft.text, name: "MausBot", expanded: !draft.text.isEmpty,
+                                       hasInline: !draft.text.isEmpty, flight: flight,
+                                       attachment: {
+                    TelegramComposerIcon(symbol: "paperclip", label: "Attach files") {}
+                        .composerGlass(in: .circle)
+                }, editor: {
+                    HermesEditor(text: Binding(get: { draft.text }, set: { draft.edit($0) }),
+                                 font: .systemFont(ofSize: 14),
+                                 submit: { draft.submit() }, cycle: { _ in }, onClose: {},
+                                 paste: { _ in false }, commandKey: { _ in false })
+                }, inline: {
+                    TelegramComposerIcon(symbol: "mic", label: "Record", size: 32) {}
+                }, send: {
+                    TelegramComposerSend(accent: .blue, enabled: !draft.text.isEmpty) { draft.submit() }
+                }, trailing: {
+                    if draft.text.isEmpty { TelegramComposerIcon(symbol: "mic", label: "Record") {} }
+                })
+            }.hermesSendOverlay(flight).frame(width: 700, height: 250).background(.black)
+        }
+    }
+
+    @MainActor
+    private static func checkSharedComposer() async throws {
+        let draft = ComposerDraft()
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 700, height: 250),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        let host = NSHostingView(rootView: ComposerFixture(draft: draft))
+        window.contentView = host
+        window.alphaValue = 0
+        window.orderFrontRegardless()
+        defer { window.orderOut(nil) }
+        try await wait(host) { findEditor(host) != nil }
+        guard let editor = findEditor(host) else { fatalError("Shared composer editor missing") }
+        precondition(editor.bounds.width > 100 && editor.bounds.height >= 20)
+        precondition(window.makeFirstResponder(editor))
+        editor.insertText("hello", replacementRange: editor.selectedRange())
+        try await wait(host) { draft.text == "hello" }
+        precondition(draft.text == "hello")
+        editor.insertText(" 昔涟", replacementRange: editor.selectedRange())
+        try await wait(host) { draft.text == "hello 昔涟" }
+        precondition(draft.text == "hello 昔涟")
+        precondition(findEditor(host) === editor, "Send control must not replace the text editor")
+        editor.keyDown(with: NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [.shift],
+            timestamp: 0, windowNumber: window.windowNumber, context: nil, characters: "\r",
+            charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36)!)
+        precondition(draft.text.hasSuffix("\n") && draft.sends == 0)
+        try await wait(host) { !draft.flight.field.isEmpty && !draft.flight.editor.isEmpty && !draft.flight.viewport.isEmpty }
+        editor.keyDown(with: NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+            timestamp: 0, windowNumber: window.windowNumber, context: nil, characters: "\r",
+            charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36)!)
+        precondition(draft.sends == 1 && draft.text.isEmpty && draft.echo?.hasPrefix("hello 昔涟") == true)
+        if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            precondition(draft.flight.active?.target == .maus("fixture-row"), "Companion send must use the shared flight")
+        }
+        print("Passed: shared Telegram composer input, control expansion, Chinese text, Shift-Return, Return and companion send flight")
     }
 
     @MainActor

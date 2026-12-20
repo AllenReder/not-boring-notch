@@ -41,7 +41,7 @@ struct HermesAvatar: View {
 /// Each visible message can show the same picture. Cache by contents so replacing a photo or
 /// switching to a different gateway with the same profile name never reuses a stale portrait.
 @MainActor
-private enum AvatarImages {
+enum AvatarImages {
     private static let photos: NSCache<NSData, NSImage> = {
         let cache = NSCache<NSData, NSImage>()
         cache.countLimit = 48

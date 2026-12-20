@@ -1,9 +1,8 @@
-import HermesKit
 import SwiftUI
 
 struct HermesNotificationSettings: View {
     @ObservedObject private var bridge = HermesActivityBridge.shared
-    private let store = HermesChatStore.shared
+    private let store = ChatCoordinator.shared
     @State private var expanded = false
 
     var body: some View {
@@ -32,7 +31,7 @@ struct HermesNotificationSettings: View {
         }
     }
 
-    private func mutedBots(gateway: String, bots: [HermesKit.Contact]) -> some View {
+    private func mutedBots(gateway: String, bots: [ChatSettingsBot]) -> some View {
         let count = bots.filter { bridge.preferences.isMuted($0.id, on: gateway) }.count
         return DisclosureGroup(isExpanded: $expanded) {
             ForEach(bots) { bot in
@@ -41,9 +40,9 @@ struct HermesNotificationSettings: View {
                     set: { bridge.preferences.setMuted($0, for: bot.id, on: gateway) }
                 )) {
                     HStack(spacing: 8) {
-                        HermesAvatar(bot: bot, size: 24)
+                        ChatBotPortrait(destination: .hermes(gatewayID: gateway, botID: bot.id), size: 24)
                         Text(verbatim: bot.name).lineLimit(1)
-                        Text(verbatim: "@" + (bot.details?.profile ?? bot.id))
+                        Text(verbatim: "@" + (bot.handle))
                             .font(.caption).foregroundStyle(.secondary).lineLimit(1)
                     }
                 }

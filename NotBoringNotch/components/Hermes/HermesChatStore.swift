@@ -2,7 +2,7 @@ import Foundation
 import HermesKit
 import Observation
 
-/// The connection lives as long as the app. Hiding the notch only changes which chat is read.
+/// The connection stays active while Hermes is selected. Hiding the notch only changes which chat is read.
 @MainActor @Observable
 final class HermesChatStore {
     static let shared = HermesChatStore()
@@ -92,7 +92,15 @@ final class HermesChatStore {
         }
     }
 
+    func pause() {
+        setVisible(false)
+        guard !demo else { return }
+        model.cancelSignIn()
+        model.setForeground(false)
+    }
+
     func start() {
+        if !demo { model.setForeground(true) }
         guard !started else { return }
         started = true
         if !demo { Task { await model.restore() } }
