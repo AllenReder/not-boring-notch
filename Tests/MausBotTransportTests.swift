@@ -128,6 +128,48 @@ struct MausBotTransportTests {
         precondition(pending.card?.displayTitle(botName: "小星") == "approve")
         precondition(MausMessage.pendingCards([pending]).count == 1)
         precondition(MausMessage.pendingCards([pending, answered]).isEmpty)
+        let applied = #"""
+        {"title":"Update “构建提醒”?","subtitle":"Instructions: long private text","options":[],
+         "requestId":"r","autoApplied":true,"answered":"allow","dismissed":true,
+         "routineRequest":{"operation":{"action":"update"},"undo":{"name":"构建提醒",
+         "schedule":{"type":"interval","everyMinutes":10}}}}
+        """#
+        func receipt(_ json: String) throws -> String? {
+            let card = try JSONDecoder().decode(MausMessage.Card.self, from: Data(json.utf8))
+            return card.receipt(botName: "Atlas", chinese: true)
+        }
+        let summary = try receipt(applied)
+        precondition(summary == "Atlas 更改了自动化：构建提醒，每 10 分钟")
+        for replacement in [#""held":"Waiting""#, #""requestType":"question""#, #""expired":true"#] {
+            let hidden = try receipt(applied.replacingOccurrences(of: #""autoApplied":true"#, with: #""autoApplied":true,"# + replacement))
+            precondition(hidden == nil)
+        }
+        let manual = try receipt(applied.replacingOccurrences(of: #""autoApplied":true"#, with: #""autoApplied":false"#))
+        let undone = try receipt(applied.replacingOccurrences(of: #""dismissed":true"#, with: #""undone":true"#))
+        precondition(manual == nil && undone?.hasSuffix("已撤销") == true)
+        precondition(pending.card?.receipt(botName: "Bot", chinese: false) == nil)
+        func option(_ fields: String) throws -> MausMessage.Card {
+            let json = #"{"title":"Review","subtitle":"Full details","options":["A"],\#(fields)}"#
+            return try JSONDecoder().decode(MausMessage.Card.self, from: Data(json.utf8))
+        }
+        let changes = [
+            (#""skillRequest":{"action":"disable","name":"Search"}"#, "Atlas 停用了技能：Search"),
+            (#""modelRequest":{"selection":{"model":"demo"},"botId":"b","targetBotId":"t","targetName":"Tea"}"#, "Atlas 更改了默认模型：@Tea · demo"),
+            (#""webhookRequest":{"operation":{"action":"create","webhook":{"name":"Build"}}}"#, "Atlas 创建了自动化：Build"),
+            (#""appSettingRequest":{"label":"Voice"}"#, "Atlas 更改了设置：Voice"),
+            (#""waitRequest":{"settled":"expired","label":"Build"}"#, "Atlas 等待超时：Build")
+        ]
+        for (fields, expected) in changes {
+            let card = try option(#""autoApplied":true,"answered":"allow","# + fields)
+            precondition(card.receipt(botName: "Atlas", chinese: true) == expected)
+        }
+        let denied = try option(#""requestType":"permission","answered":"deny""#)
+        precondition(denied.decisionSummary(chinese: true) == "已拒绝 · Review")
+        precondition(answered.card?.decisionSummary(chinese: false) == "Allowed · approve")
+        let fixed = try option(#""requestType":"question","fixedOptions":true,"answered":"allow""#)
+        precondition(!fixed.acceptsFreeText && fixed.decisionSummary(chinese: true) == nil)
+        let free = try option(#""requestType":"question","requestId":"q""#)
+        precondition(free.acceptsFreeText && free.pending)
         print("MausBot transport fixtures passed")
     }
 }
