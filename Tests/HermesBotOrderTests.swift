@@ -5,6 +5,22 @@ import Foundation
 struct HermesBotOrderTests {
     static func main() throws {
         let roster = ["atlas", "forge", "ops", "scribe"]
+        let legacy = Data(#"{"order":["ops"],"pinned":["ops"],"hidden":["forge"],"defaultID":"ops"}"#.utf8)
+        var choices = try JSONDecoder().decode(HermesBotOrder.self, from: legacy)
+        precondition(choices.defaultID == "ops" && choices.pinned == ["ops"])
+        precondition(choices.showsAvatar("ops") && choices.allowsAlert("ops", request: false))
+        precondition(!choices.showsAvatar("forge") && !choices.allowsAlert("forge", request: true))
+        choices.toggleAvatar("ops")
+        precondition(!choices.showsAvatar("ops") && choices.allowsAlert("ops", request: false))
+        choices.togglePreviews("ops")
+        precondition(!choices.allowsAlert("ops", request: false) && choices.allowsAlert("ops", request: true))
+        choices.toggleHidden("ops", in: roster)
+        precondition(!choices.allowsAlert("ops", request: true))
+        choices.toggleHidden("ops", in: roster)
+        let persisted = try JSONDecoder().decode(HermesBotOrder.self, from: JSONEncoder().encode(choices))
+        let moved = persisted.followingRenames { $0 == "ops" ? "new" : $0 }
+        precondition(!moved.showsAvatar("new") && !moved.allowsAlert("new", request: false))
+        precondition(moved.showsAvatar("ops") && moved.allowsAlert("ops", request: false))
         var order = HermesBotOrder()
         precondition(order.arranged(roster) == roster)
         order.togglePin("ops")

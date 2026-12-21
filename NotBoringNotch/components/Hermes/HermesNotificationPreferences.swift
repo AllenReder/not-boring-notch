@@ -55,13 +55,13 @@ struct HermesNotificationPreferences: Codable, Equatable {
 
     /// Apply the same rules at delivery and to the visible banner, waiting queue and Inbox
     /// when a setting changes. A redacted reply stays redacted after previews are restored.
-    func applying(to notification: ChannelNotification) -> ChannelNotification? {
+    func applying(to notification: ChannelNotification, order: HermesBotOrder = .init()) -> ChannelNotification? {
         guard case let .hermes(gatewayID, botID) = notification.open else { return notification }
         guard !isMuted(botID, on: gatewayID) else { return nil }
         if case .agent(.hermes, .waiting) = notification.icon {
-            return notifyRequests ? notification : nil
+            return notifyRequests && order.allowsAlert(botID, request: true) ? notification : nil
         }
-        guard notifyReplies else { return nil }
+        guard notifyReplies, order.allowsAlert(botID, request: false) else { return nil }
         var reply = notification
         if !showPreviews {
             reply.body = nil

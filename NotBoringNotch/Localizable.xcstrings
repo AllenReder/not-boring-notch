@@ -672,13 +672,112 @@
         }
       }
     },
-    "Drag to reorder. Pinned bots come first. Hiding a bot removes it from Chat and Launcher on this Mac without muting it." : {
+    "Manage bots" : {
       "extractionState" : "manual",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "拖动调整顺序，置顶的 Bot 排在最前面。隐藏后，Bot 会从本机聊天和启动器中移除，仍可收到通知。"
+            "value" : "管理 Bot"
+          }
+        }
+      }
+    },
+    "Open chat" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "打开聊天"
+          }
+        }
+      }
+    },
+    "Reply banners" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "回复预览横幅"
+          }
+        }
+      }
+    },
+    "Turn off reply banners" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "关闭回复预览横幅"
+          }
+        }
+      }
+    },
+    "Turn on reply banners" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "开启回复预览横幅"
+          }
+        }
+      }
+    },
+    "Show avatar in chat bar" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在聊天栏显示头像"
+          }
+        }
+      }
+    },
+    "Hide avatar in chat bar" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在聊天栏隐藏头像"
+          }
+        }
+      }
+    },
+    "On" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "开"
+          }
+        }
+      }
+    },
+    "Drag to reorder. Turn off reply banners or hide just the avatar. Hidden bots disappear from Chat and Launcher and send no alerts on this Mac." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "拖动调整顺序。可单独关闭回复预览横幅或隐藏头像。隐藏 Bot 后，本机聊天和启动器不再显示它，也不会收到它的提醒。"
+          }
+        }
+      }
+    },
+    "Show hidden bot" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "恢复显示 Bot"
           }
         }
       }

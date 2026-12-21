@@ -45,7 +45,6 @@ final class HermesChatStore {
     private struct Focus {
         let gateway: String
         let id: String
-        let temporarilyShown: Bool
     }
     private var focus: Focus?
 
@@ -143,11 +142,11 @@ final class HermesChatStore {
         }
         if recipients[gateway] == old { remember(new, gatewayID: gateway) }
         if let focus, focus.gateway == gateway, focus.id == old {
-            self.focus = Focus(gateway: gateway, id: new, temporarilyShown: focus.temporarilyShown)
+            self.focus = Focus(gateway: gateway, id: new)
         }
     }
 
-    /// Settings and notifications include Bots hidden from the local shortcuts.
+    /// Settings include hidden bots so they can be restored.
     var allBots: [HermesKit.Contact] {
         guard gatewayID != nil else { return [] }
         let contacts = model.sidebarContacts.filter { $0.kind == .agent }
@@ -157,17 +156,9 @@ final class HermesChatStore {
         return order.arranged(contacts.map(\.id)).compactMap { byID[$0] }
     }
 
-    var launcherBots: [HermesKit.Contact] {
+    var bots: [HermesKit.Contact] {
         let hidden = botOrder.hidden
         return allBots.filter { !hidden.contains($0.id) }
-    }
-
-    var bots: [HermesKit.Contact] {
-        // An explicit notification may open a hidden Bot. Append its tab so the
-        // regular shortcuts stay put until the user switches away or closes Chat.
-        let hidden = botOrder.hidden
-        let extra = focus?.gateway == gatewayID && focus?.temporarilyShown == true ? focus?.id : nil
-        return allBots.filter { !hidden.contains($0.id) || $0.id == extra }
     }
 
     func bot(for id: String, on gateway: String) -> HermesKit.Contact? {
@@ -210,20 +201,10 @@ final class HermesChatStore {
 
     func select(_ id: String, prefill: String = "") {
         guard let gatewayID, bots.contains(where: { $0.id == id }) else { return }
-        focus = Focus(gateway: gatewayID, id: id, temporarilyShown: botOrder.hidden.contains(id))
-        if !botOrder.hidden.contains(id) { remember(id, gatewayID: gatewayID) }
+        focus = Focus(gateway: gatewayID, id: id)
+        remember(id, gatewayID: gatewayID)
         if !prefill.isEmpty { appendDraft(prefill, to: id) }
         refreshChat()
-    }
-
-    func selectFromNotification(_ id: String) {
-        guard let gatewayID, bot(for: id, on: gatewayID) != nil else { return }
-        if botOrder.hidden.contains(id) {
-            focus = Focus(gateway: gatewayID, id: id, temporarilyShown: true)
-            refreshChat()
-        } else {
-            select(id)
-        }
     }
 
     func cycle(backwards: Bool) {
@@ -269,12 +250,8 @@ final class HermesChatStore {
             displayedThread = nil
             return
         }
-        if !botOrder.hidden.contains(contact.id) {
-            if focus?.id != contact.id || focus?.temporarilyShown == true {
-                focus = Focus(gateway: gatewayID, id: contact.id, temporarilyShown: false)
-            }
-            remember(contact.id, gatewayID: gatewayID)
-        }
+        if focus?.id != contact.id { focus = Focus(gateway: gatewayID, id: contact.id) }
+        remember(contact.id, gatewayID: gatewayID)
         let chat = model.thread(for: contact)
         let changed = displayedThread !== chat
         displayedThread = chat

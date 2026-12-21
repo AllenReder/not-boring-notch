@@ -8,6 +8,30 @@ struct HermesBotOrder: Codable, Equatable {
     private(set) var hidden: Set<String> = []
     private(set) var defaultID: String?
 
+    private var previewsOff: Set<String> = []
+    private var avatarsOff: Set<String> = []
+
+    init() {}
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        order = try values.decode([String].self, forKey: .order)
+        pinned = try values.decode(Set<String>.self, forKey: .pinned)
+        hidden = try values.decode(Set<String>.self, forKey: .hidden)
+        defaultID = try values.decodeIfPresent(String.self, forKey: .defaultID)
+        previewsOff = try values.decodeIfPresent(Set<String>.self, forKey: .previewsOff) ?? []
+        avatarsOff = try values.decodeIfPresent(Set<String>.self, forKey: .avatarsOff) ?? []
+    }
+
+    func showsAvatar(_ id: String) -> Bool { !hidden.contains(id) && !avatarsOff.contains(id) }
+
+    func allowsAlert(_ id: String, request: Bool) -> Bool {
+        !hidden.contains(id) && (request || !previewsOff.contains(id))
+    }
+
+    mutating func togglePreviews(_ id: String) { previewsOff.formSymmetricDifference([id]) }
+    mutating func toggleAvatar(_ id: String) { avatarsOff.formSymmetricDifference([id]) }
+
     func arranged(_ roster: [String]) -> [String] {
         var remaining = Set(roster)
         let known = order.filter { remaining.remove($0) != nil }
@@ -54,6 +78,8 @@ struct HermesBotOrder: Codable, Equatable {
         result.order = order.map(currentID)
         result.hidden = Set(hidden.map(currentID))
         result.pinned = Set(pinned.map(currentID)).subtracting(result.hidden)
+        result.previewsOff = Set(previewsOff.map(currentID))
+        result.avatarsOff = Set(avatarsOff.map(currentID))
         result.defaultID = defaultID.map(currentID)
         return result
     }

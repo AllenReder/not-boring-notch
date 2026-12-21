@@ -155,11 +155,12 @@ struct HermesChatDemo {
         // The same key changes recipient as rows move or disappear in local settings.
         var local = HermesBotOrder()
         local.move(order[1], to: order[0], in: order)
+        local.toggleAvatar(order[1])
         store.setBotOrder(local, for: gateway)
         host.layoutSubtreeIfNeeded()
         pressDigit("1", code: 18)
         try await wait(host) { store.thread === chat }
-        precondition(store.thread === chat, "Command-1 follows the local order")
+        precondition(store.thread === chat, "Command-1 follows the local order even with the avatar off")
         local.toggleHidden(order[1], in: order)
         local.togglePin(order[2])
         store.setBotOrder(local, for: gateway)

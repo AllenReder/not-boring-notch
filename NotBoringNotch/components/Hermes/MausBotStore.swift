@@ -80,14 +80,14 @@ final class MausBotStore {
         let byID = Dictionary(bots.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         return botOrder.arranged(bots.map(\.id)).compactMap { byID[$0] }
     }
-    var launcherBots: [MausBot] { orderedBots.filter { !botOrder.hidden.contains($0.id) } }
-    var tabs: [MausBot] { orderedBots.filter { !botOrder.hidden.contains($0.id) || $0.id == selectedID } }
+    var visibleBots: [MausBot] { orderedBots.filter { !botOrder.hidden.contains($0.id) } }
 
     func setBotOrder(_ order: HermesBotOrder) {
         guard let selectionKey else { return }
         botOrder = order
         UserDefaults.standard.set(try? JSONEncoder().encode(order), forKey: selectionKey + ".order")
-        if let selectedID, order.hidden.contains(selectedID), let first = launcherBots.first { select(first.id) }
+        if let selectedID, !order.hidden.contains(selectedID) { return }
+        if let first = preferredBot { select(first.id) }
     }
 
     var selected: MausBot? { bots.first { $0.id == selectedID } }
@@ -233,9 +233,9 @@ final class MausBotStore {
 
     private var preferredBot: MausBot? {
         let preferred = botOrder.defaultID ?? selectionKey.flatMap { UserDefaults.standard.string(forKey: $0) }
-        let visibleBots = launcherBots
-        return visibleBots.first { $0.id == preferred && $0.main != nil }
-            ?? visibleBots.first { $0.main != nil } ?? visibleBots.first
+        let available = visibleBots
+        return available.first { $0.id == preferred && $0.main != nil }
+            ?? available.first { $0.main != nil } ?? available.first
     }
 
     private func applyRoster(_ roster: MausRoster) {
@@ -252,7 +252,7 @@ final class MausBotStore {
         bots = values
         if selected == nil {
             saveDraft()
-            selectedID = preferredBot?.id ?? values.first?.id
+            selectedID = preferredBot?.id
             restoreDraft()
         }
         if oldThread != thread { resetHistory() }
@@ -263,17 +263,17 @@ final class MausBotStore {
         loadedThread = nil; lastRead = nil; loading = false; historyError = nil
     }
     func select(_ id: String, prefill: String = "", explicit: Bool = false) {
-        guard bots.contains(where: { $0.id == id }) else { return }
+        guard !botOrder.hidden.contains(id), bots.contains(where: { $0.id == id }) else { return }
         if explicit { explicitSelection = true }
         if selectedID != id {
             saveDraft(); selectedID = id; resetHistory(); restoreDraft()
-            if let selectionKey, !botOrder.hidden.contains(id) { UserDefaults.standard.set(id, forKey: selectionKey) }
+            if let selectionKey { UserDefaults.standard.set(id, forKey: selectionKey) }
             Task { await reload() }
         }
         if !prefill.isEmpty { editDraft(HermesChatPolicy.appending(prefill, to: draft)) }
     }
     func cycle(_ reverse: Bool) {
-        if let id = HermesChatPolicy.cycle(in: tabs.map(\.id), from: selectedID, backwards: reverse) {
+        if let id = HermesChatPolicy.cycle(in: visibleBots.map(\.id), from: selectedID, backwards: reverse) {
             select(id)
         }
     }
@@ -618,7 +618,7 @@ final class MausBotStore {
         }
         let preferences = HermesActivityBridge.shared.preferences
         let now = Date()
-        let active = bots.compactMap { bot -> AgentSession? in
+        let active = visibleBots.compactMap { bot -> AgentSession? in
             guard preferences.showsActivity(for: bot.id, on: gatewayID) else { return nil }
             let phase: AgentPhase
             switch bot.mainActivity {
@@ -637,7 +637,7 @@ final class MausBotStore {
               notified.insert("request:" + requestID).inserted else { return }
         let activity = HermesActivity(gatewayID: gatewayID, botID: bot.id, name: bot.name)
         let notice = activity.notice(badge: .waiting, subtitle: "Needs your attention", preview: nil, requestID: requestID)
-        if let filtered = HermesActivityBridge.shared.preferences.applying(to: notice) { NotchChannel.shared.deliver(filtered) }
+        HermesActivityBridge.shared.deliver(notice)
     }
     func download(_ path: String, message: String, thread: String, identity: UUID) async throws -> Data {
         guard mediaIdentity == identity, self.thread == thread, let transport else { throw MausError.invalidRoute }
@@ -652,10 +652,9 @@ final class MausBotStore {
         else { return }
         // Use the existing transient banner queue and local privacy preferences.
         let activity = HermesActivity(gatewayID: gatewayID, botID: bot.id, name: bot.name)
-        let notice = activity.notice(badge: .finished, subtitle: "New reply", preview: message.text)
+        var notice = activity.notice(badge: .finished, subtitle: "New reply", preview: message.text)
         let prefs = HermesActivityBridge.shared.preferences
-        guard var filtered = prefs.applying(to: notice) else { return }
-        if prefs.showPreviews {
+        if prefs.showPreviews, botOrder.allowsAlert(bot.id, request: false) {
             let parsed = MausTranscript(text: message.text ?? "")
             let segments = message.replySegments(parsed.text, conversational: bot.conversational)
             var kinds = segments.map { ChannelNotification.ReplyPart.Kind.text(String($0.prefix(160))) }
@@ -666,11 +665,11 @@ final class MausBotStore {
                 default: kinds.append(.file(attachment.name ?? "File"))
                 }
             }
-            filtered.setReplyParts(kinds.enumerated().map { index, kind in
+            notice.setReplyParts(kinds.enumerated().map { index, kind in
                 .init(owner: .maus(account: mediaIdentity, thread: thread),
                       id: .init(message: message.id, index: index), kind: kind)
             })
         }
-        NotchChannel.shared.deliver(filtered)
+        HermesActivityBridge.shared.deliver(notice)
     }
 }

@@ -18,7 +18,7 @@ enum HermesSettingsPage: String, CaseIterable {
         switch self {
         case .general: ["Gateway", "Chat", "Keyboard shortcuts", "Toggle Hermes Chat", "Sign in with browser",
                         "Unverified drafts", "Unassigned drafts"]
-        case .bots: ["Bot order", "Default bot", "Pin", "Hide bot", "Hidden bots", "Agents"]
+        case .bots: ["Manage bots", "Reply banners", "Show avatar in chat bar", "Bot order", "Default bot", "Pin", "Hide bot", "Hidden bots", "Agents"]
         case .notifications: ["Show active bots on the notch", "Replies and completed tasks", "Approvals and questions",
                               "Show reply previews", "Muted bots", "Reply banner duration"]
         case .appearance: ["Chat appearance", "Chat width", "Maximum chat height", "Hide top avatar bar", "Show messages only",
