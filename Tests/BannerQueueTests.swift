@@ -59,7 +59,23 @@ struct BannerQueueTestsRunner {
         testAWaiterThatBecomesTimeSensitiveMovesUp()
         testFullscreenLetsTimeSensitiveThrough()
         testDurationsAreKeptInRange()
+        testQuietDelivery()
         print("✅ BannerQueueTests: all passed")
+    }
+
+    static func testQuietDelivery() {
+        let normal = reminder("normal", sound: .standard)
+        let urgent = reminder("urgent", level: .timeSensitive, banner: .untilSeen, sound: .standard)
+        let passive = reminder("passive", level: .passive, sound: .standard)
+        for notice in [normal, urgent, passive] {
+            for open in [true, false] {
+                checkQueue(BannerQueue.Delivery(notice, focused: true, inboxOpen: open) == .silent,
+                           "Focus suppresses banners and sound at every priority")
+            }
+        }
+        checkQueue(BannerQueue.Delivery(normal, focused: false, inboxOpen: true) == .inboxSound, "Inbox sound")
+        checkQueue(BannerQueue.Delivery(urgent, focused: false, inboxOpen: false) == .banner, "Ordinary banner")
+        checkQueue(BannerQueue.Delivery(passive, focused: false, inboxOpen: true) == .silent, "Passive stays silent")
     }
 
     /// Reposting a waiter at a new level is a new place in line, not the old one.
@@ -100,11 +116,11 @@ struct BannerQueueTestsRunner {
 
     static func reminder(_ id: String, _ title: String? = nil,
                          level: ChannelInterruptionLevel = .active,
-                         banner: ChannelBannerPersistence = .temporary) -> ChannelNotification {
+                         banner: ChannelBannerPersistence = .temporary, sound: ChannelSound = .none) -> ChannelNotification {
         ChannelNotification(id: id, source: nil, thread: nil, level: level, icon: nil,
                             title: title ?? id, subtitle: nil, body: nil,
                             duration: ChannelNotification.defaultDuration, banner: banner,
-                            sound: .none, open: nil, actions: [], deliveredAt: Date())
+                            sound: sound, open: nil, actions: [], deliveredAt: Date())
     }
 
     static func visibleAndWaiting(_ queue: BannerQueue) -> ([String], [String]) {

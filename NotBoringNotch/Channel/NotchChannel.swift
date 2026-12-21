@@ -10,6 +10,7 @@ import AppKit
 import Combine
 import Defaults
 import Foundation
+import Intents
 import SwiftUI
 
 /// The Notch Channel: a loopback HTTP port an external process posts notifications to.
@@ -67,6 +68,7 @@ final class NotchChannel: ObservableObject {
     }
 
     private let server = ChannelServer()
+    private var focusWatch: Task<Void, Never>?
     private var dismissTask: Task<Void, Never>?
     private var replyReaders = Set<ObjectIdentifier>()
     private var deadline: ContinuousClock.Instant?
@@ -102,6 +104,13 @@ final class NotchChannel: ObservableObject {
     func start() {
         guard !started else { return }
         started = true
+
+        let center = INFocusStatusCenter.default
+        if center.authorizationStatus == .notDetermined {
+            center.requestAuthorization { _ in
+                Task { @MainActor in self.silenceIfFocused() }
+            }
+        }
 
         // A request accepted just before the channel was turned off arrives here just after. The
         // check is made on arrival, so turning the channel off cannot be undone by a late delivery.
@@ -167,6 +176,7 @@ final class NotchChannel: ObservableObject {
     /// When the app quits. The files that point clients at the listener go with it, so a hook
     /// finds no notch instead of sending its payload and the token to whatever takes the port next.
     func stop() {
+        focusWatch?.cancel()
         approvals.cancelAll()
         server.stop()
         removeDiscoveryFiles()
@@ -331,9 +341,41 @@ final class NotchChannel: ObservableObject {
 
     // MARK: - Delivery
 
+    /// Custom notch banners don't pass through Notification Center. Check
+    /// Focus at delivery and again before drawing a previously queued banner.
+    @discardableResult
+    private func silenceIfFocused() -> Bool {
+        let center = INFocusStatusCenter.default
+        // Keep arrivals quiet while the system permission sheet is open.
+        guard center.authorizationStatus == .notDetermined ||
+                center.focusStatus.isFocused == true else { return false }
+        if banners.visible != nil {
+            resetClock()
+            seenBannerID = nil
+            replyReaders.removeAll()
+            banners.removeAll()
+        }
+        return true
+    }
+
+    // Check for a change while a banner is visible, including while its
+    // dismissal clock is paused. Idle windows don't need a polling timer.
+    private func watchFocusWhilePresenting() {
+        guard focusWatch == nil else { return }
+        focusWatch = Task { [weak self] in
+            defer { self?.focusWatch = nil }
+            while self?.banners.visible != nil {
+                do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
+                guard let self, self.banners.visible != nil else { return }
+                if self.silenceIfFocused() { return }
+            }
+        }
+    }
+
     func deliver(_ notification: ChannelNotification) {
         let previous = inbox
-        let leavesTheBanner = notification.level == .passive || isInboxOnScreen
+        let delivery = BannerQueue.Delivery(notification, focused: silenceIfFocused(), inboxOpen: isInboxOnScreen)
+        let leavesTheBanner = delivery != .banner
         if leavesTheBanner, banners.visible?.id == notification.id { resetClock() }
 
         withAnimation(.smooth(duration: 0.35)) {
@@ -348,9 +390,8 @@ final class NotchChannel: ObservableObject {
             }
         }
 
-        if isInboxOnScreen, notification.level != .passive, notification.sound == .standard {
-            playAlert()
-        }
+        if delivery == .inboxSound { playAlert() }
+        if delivery == .banner { watchFocusWhilePresenting() }
         saveInbox(unlessUnchangedFrom: previous)
     }
 
@@ -494,7 +535,7 @@ final class NotchChannel: ObservableObject {
     /// that arrives while the notch is hidden keeps its whole duration for when it appears. Drawing
     /// it again does not restart the clock; a sender replacing its content under the same id does.
     func startShowing(_ notification: ChannelNotification) {
-        guard banners.visible == notification, clocked != notification else { return }
+        guard banners.visible == notification, clocked != notification, !silenceIfFocused() else { return }
         clocked = notification
 
         if notification.sound == .standard {

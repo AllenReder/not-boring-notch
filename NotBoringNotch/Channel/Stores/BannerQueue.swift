@@ -13,6 +13,20 @@
 import Foundation
 
 struct BannerQueue {
+    enum Delivery {
+        case silent, inboxSound, banner
+
+        init(_ notification: ChannelNotification, focused: Bool, inboxOpen: Bool) {
+            if focused || notification.level == .passive {
+                self = .silent
+            } else if inboxOpen {
+                self = notification.sound == .standard ? .inboxSound : .silent
+            } else {
+                self = .banner
+            }
+        }
+    }
+
     /// How many banners wait behind the one on screen. When the queue overflows the oldest waiter
     /// goes, so what survives is the most recent news; the dropped one is still in the Inbox.
     static let waitingCapacity = 5
