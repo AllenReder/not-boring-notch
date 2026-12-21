@@ -81,14 +81,14 @@ private struct BotOrderEditor: View {
             .coordinateSpace(name: list)
         } header: {
             HStack {
-                Text("Bot order")
+                Text("Manage bots")
                 Spacer()
                 Button("Reset") { update { $0 = .init() } }
                     .disabled(order == .init())
                     .buttonStyle(.link)
             }
         } footer: {
-            Text("Drag to reorder. Pinned bots come first. Hiding a bot removes it from Chat and Launcher on this Mac without muting it.")
+            Text("Drag to reorder. Turn off reply banners or hide just the avatar. Hidden bots disappear from Chat and Launcher and send no alerts on this Mac.")
         }
 
         if !hidden.isEmpty {
@@ -137,6 +137,24 @@ private struct BotOrderEditor: View {
             }
             .help(pinned ? Text("Unpin") : Text("Pin"))
             .accessibilityLabel(pinned ? Text("Unpin") : Text("Pin"))
+            let previews = order.allowsAlert(bot.id, request: false)
+            let avatar = order.showsAvatar(bot.id)
+            Button { update { $0.setPreviews(bot.id, enabled: !previews) } } label: {
+                Image(systemName: previews ? "text.bubble.fill" : "text.bubble")
+                    .foregroundStyle(previews ? Color.accentColor : .secondary)
+                    .frame(width: 22, height: 24).contentShape(Rectangle())
+            }
+            .help(previews ? Text("Turn off reply banners") : Text("Turn on reply banners"))
+            .accessibilityLabel("Reply banners")
+            .accessibilityValue(previews ? Text("On") : Text("Off"))
+            Button { update { $0.setAvatar(bot.id, shown: !avatar) } } label: {
+                Image(systemName: avatar ? "person.crop.circle.fill" : "person.crop.circle")
+                    .foregroundStyle(avatar ? Color.accentColor : .secondary)
+                    .frame(width: 22, height: 24).contentShape(Rectangle())
+            }
+            .help(avatar ? Text("Hide avatar in chat bar") : Text("Show avatar in chat bar"))
+            .accessibilityLabel("Show avatar in chat bar")
+            .accessibilityValue(avatar ? Text("On") : Text("Off"))
             Button { toggleHidden(bot) } label: {
                 Image(systemName: "eye")
                     .frame(width: 22, height: 24)

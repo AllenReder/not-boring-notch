@@ -25,7 +25,7 @@ final class HermesActivityBridge: ObservableObject {
         didSet {
             guard preferences != oldValue else { return }
             preferences.save(to: store.demo ? nil : .standard, backend: Self.backend)
-            channel.updateNotifications(preferences.applying)
+            channel.updateNotifications(filtered)
             refresh()
         }
     }
@@ -66,6 +66,7 @@ final class HermesActivityBridge: ObservableObject {
 
     @discardableResult
     func open(gatewayID: String, botID: String, on model: NotchViewModel) -> Bool {
+        guard !ChatCoordinator.shared.botOrder.hidden.contains(botID) else { return false }
         if ChatCoordinator.shared.provider == .mausBot {
             let maus = MausBotStore.shared
             guard allowed, !coordinator.screenLocked, maus.gatewayID == gatewayID, maus.bots.contains(where: { $0.id == botID }) else { return false }
@@ -76,7 +77,7 @@ final class HermesActivityBridge: ObservableObject {
         guard allowed, !coordinator.screenLocked, store.gatewayID == gatewayID,
               store.allBots.contains(where: { $0.id == botID }) else { return false }
         coordinator.select(.chat, on: model)
-        store.selectFromNotification(botID)
+        store.select(botID)
         return true
     }
 
@@ -93,7 +94,26 @@ final class HermesActivityBridge: ObservableObject {
         refresh()
     }
 
+    private func filtered(_ notice: ChannelNotification) -> ChannelNotification? {
+        guard case let .hermes(gateway, _) = notice.open else { return notice }
+        let chat = ChatCoordinator.shared
+        guard gateway == chat.gatewayID else { return nil }
+        return preferences.applying(to: notice, order: chat.botOrder)
+    }
+
+    func deliver(_ notice: ChannelNotification) {
+        if let alert = filtered(notice) { channel.deliver(alert) }
+    }
+
+    private var lastOrder = HermesBotOrder()
+
     private func refresh() {
+        let order = ChatCoordinator.shared.botOrder
+        if order != lastOrder {
+            lastOrder = order
+            HermesVoiceClip.stopPreviewIfNeeded { order.allowsAlert($0, request: false) }
+            channel.updateNotifications(filtered)
+        }
         guard ChatCoordinator.shared.provider == .hermes else {
             if allowed { MausBotStore.shared.refreshActivity() }
             else { channel.replaceHermesSessions([]) }
@@ -107,7 +127,7 @@ final class HermesActivityBridge: ObservableObject {
             channel.clearHermesAlerts()
         }
         // Observe the roster even while muted so re-enabling always has a current snapshot.
-        let bots = store.allBots
+        let bots = store.bots
         let online = store.model.linkStatus.isOnline
         guard allowed, let current, online else {
             channel.replaceHermesSessions([])
@@ -153,7 +173,8 @@ final class HermesActivityBridge: ObservableObject {
             notice = bot.notice(badge: alert.urgent ? .failed : .finished,
                                 subtitle: alert.urgent ? String(localized: "Failed") : String(localized: "Finished"),
                                 preview: alert.preview)
-            if preferences.showPreviews, !alert.urgent, let item, case .assistant(let text) = item.content,
+            if preferences.showPreviews, store.botOrder.allowsAlert(contact.id, request: false),
+               !alert.urgent, let item, case .assistant(let text) = item.content,
                let session = thread.storedSessionID, AgentAlert.plain(text) == alert.preview {
                 let parts = HermesMediaParts.split(text, item: item, chat: thread).parts
                 let owner = ChannelNotification.ReplyPart.Owner.hermes(session: session, profile: contact.details?.profile ?? contact.id)
@@ -174,8 +195,7 @@ final class HermesActivityBridge: ObservableObject {
         case .routineResult:
             return // The result lives in the routines inbox, not in this Bot Chat.
         }
-        guard history.shouldDeliver(event, for: bot, visible: store.model.visibleContactID),
-              let filtered = preferences.applying(to: notice) else { return }
-        channel.deliver(filtered)
+        guard history.shouldDeliver(event, for: bot, visible: store.model.visibleContactID) else { return }
+        deliver(notice)
     }
 }

@@ -29,9 +29,14 @@ final class HermesVoiceClip: NSObject, AVAudioPlayerDelegate {
         return current
     }
 
+    static func stopPreviewIfNeeded(_ allowed: (String) -> Bool) {
+        if let bot = current?.previewBot, !allowed(bot) { stopCurrent() }
+    }
+
     static func stopCurrent() { current?.stop() }
     static func pauseCurrent() { current?.pause() }
 
+    private var previewBot: String?
     private let key: Key
     private let player: AVAudioPlayer
     let levels: [CGFloat]
@@ -50,10 +55,11 @@ final class HermesVoiceClip: NSObject, AVAudioPlayerDelegate {
         player.delegate = self
     }
 
-    func toggle() {
+    func toggle(previewBot: String? = nil) {
         if playing { return pause() }
         if Self.current !== self { Self.stopCurrent() }
         if player.currentTime >= duration { seek(to: 0) }
+        self.previewBot = previewBot
         playing = player.play()
         failed = !playing
         Self.current = playing ? self : nil

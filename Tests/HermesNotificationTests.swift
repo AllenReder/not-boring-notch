@@ -1,4 +1,4 @@
-// SOURCES: NotBoringNotch/components/Hermes/HermesNotificationPreferences.swift NotBoringNotch/Channel/Agents/HermesActivity.swift NotBoringNotch/Channel/Agents/AgentSession.swift NotBoringNotch/Channel/Protocol/ChannelNotification.swift NotBoringNotch/Channel/Stores/NotificationInbox.swift NotBoringNotch/Channel/Stores/BannerQueue.swift
+// SOURCES: NotBoringNotch/components/Hermes/HermesBotOrder.swift NotBoringNotch/components/Hermes/HermesNotificationPreferences.swift NotBoringNotch/Channel/Agents/HermesActivity.swift NotBoringNotch/Channel/Agents/AgentSession.swift NotBoringNotch/Channel/Protocol/ChannelNotification.swift NotBoringNotch/Channel/Stores/NotificationInbox.swift NotBoringNotch/Channel/Stores/BannerQueue.swift
 import Foundation
 
 @main
@@ -60,12 +60,27 @@ struct HermesNotificationTests {
             inbox.deliver(notice)
         }
         precondition(queue.visible == reply && queue.waiting == [request, external, failure])
+        var order = HermesBotOrder()
+        order.setPreviews("atlas", enabled: false)
+        var filteredQueue = queue
+        var filteredInbox = inbox
+        filteredQueue.update { prefs.applying(to: $0, order: order) }
+        filteredInbox.update { prefs.applying(to: $0, order: order) }
+        precondition(filteredInbox.items == [request, failure, external])
+        precondition(filteredQueue.visible == request && !filteredQueue.waiting.contains(reply))
+        order.toggleHidden("atlas", in: ["atlas", "ops"])
+        filteredQueue.update { prefs.applying(to: $0, order: order) }
+        filteredInbox.update { prefs.applying(to: $0, order: order) }
+        precondition(filteredQueue.visible == external && filteredQueue.waiting == [failure])
+        precondition(filteredInbox.items == [failure, external])
+        precondition(prefs.applying(to: request, order: order) == nil)
+        precondition(prefs.applying(to: reply, order: order) == nil)
         prefs.showPreviews = false
         prefs.replySeconds = 12
         prefs.showActivity = false
         precondition(!prefs.showsActivity(for: "atlas", on: "work"))
-        queue.update(prefs.applying)
-        inbox.update(prefs.applying)
+        queue.update { prefs.applying(to: $0) }
+        inbox.update { prefs.applying(to: $0) }
         precondition(queue.visible?.title == "Atlas" && queue.visible?.body == nil && queue.visible?.duration == 12)
         precondition(queue.waiting.first == request && queue.waiting.last?.body == nil)
         precondition(inbox.unreadCount == 4 && inbox.items.first == request)
@@ -77,8 +92,8 @@ struct HermesNotificationTests {
         prefs.showPreviews = true
         prefs.showActivity = true
         prefs.setMuted(true, for: "atlas", on: "work")
-        queue.update(prefs.applying)
-        inbox.update(prefs.applying)
+        queue.update { prefs.applying(to: $0) }
+        inbox.update { prefs.applying(to: $0) }
         precondition(queue.visible == external && queue.waiting.count == 1)
         precondition(queue.waiting.first?.body == nil, "Redacted text stays hidden")
         precondition(inbox.items.map(\.id) == [failure.id, external.id])
@@ -126,7 +141,7 @@ struct HermesNotificationTests {
         precondition(queue.visible == request)
         queue.turnEnded()
         precondition(queue.isHolding)
-        queue.update(prefs.applying)
+        queue.update { prefs.applying(to: $0) }
         precondition(queue.visible == nil && !queue.isHolding)
         print("Hermes notification preferences, filtering, isolation and queued preview tests passed")
     }
@@ -162,7 +177,7 @@ struct HermesNotificationTests {
         queue.enqueue(notice("b", [.voice("b.wav")], delay: 2))
         precondition(queue.visible?.replyParts.map(\.kind) == [.image("a.png"), .voice("b.wav")])
         precondition(queue.visible?.earlierPartCount == 1)
-        queue.update(privatePrefs.applying)
+        queue.update { privatePrefs.applying(to: $0) }
         precondition(queue.visible?.replyParts.isEmpty == true && queue.visible?.chatReplyPreview == nil)
         queue.enqueue(image)
         precondition(queue.visible == image)

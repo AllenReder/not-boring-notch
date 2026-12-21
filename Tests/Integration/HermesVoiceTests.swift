@@ -347,9 +347,11 @@ struct HermesVoiceTests {
         precondition(!companionKey.matches(key))
         let second = HermesVoiceClip(key: companionKey,
                                       player: try AVAudioPlayer(data: syntheticNote()), levels: [])
-        second.toggle()
+        second.toggle(previewBot: "atlas")
+        HermesVoiceClip.stopPreviewIfNeeded { $0 != "other" }
         precondition(!clip.playing && second.playing && HermesVoiceClip.active(for: key) == nil)
-        HermesVoiceClip.stopCurrent()
+        HermesVoiceClip.stopPreviewIfNeeded { $0 != "atlas" }
+        precondition(!second.playing && HermesVoiceClip.active(for: companionKey) == nil)
         precondition(!second.playing && second.elapsed == 0)
         print("Passed: background playback, reattached pause, seek, completion and switching voice messages")
     }

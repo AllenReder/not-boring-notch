@@ -9,6 +9,7 @@ private extension ChannelNotification.ReplyPart {
         let allowed = {
             !NotchViewCoordinator.shared.screenLocked &&
                 HermesActivityBridge.shared.preferences.showPreviews &&
+                ChatCoordinator.shared.botOrder.allowsAlert(bot, request: false) &&
                 ChatCoordinator.shared.gatewayID == gateway
         }
         // Opening a web URL requires explicit consent in the conversation.

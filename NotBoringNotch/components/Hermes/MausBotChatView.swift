@@ -84,7 +84,14 @@ struct MausBotChatView: View {
                 if !HermesAppearance.shared.hideBotBar { botBar }
                 else if !store.online { ChatConnectionIndicator(status: connectionStatus) { store.reconnect() } }
                 if store.selected == nil {
-                    Spacer(); Text("No bots available").foregroundStyle(.secondary); Spacer()
+                    Spacer()
+                    if !store.bots.isEmpty && store.visibleBots.isEmpty {
+                        Text("All bots are hidden on this Mac.").foregroundStyle(.secondary)
+                        Button("Open Chat Settings") { onClose(); SettingsWindowController.shared.showHermesSettings() }
+                    } else {
+                        Text("No bots available").foregroundStyle(.secondary)
+                    }
+                    Spacer()
                 } else if store.thread == nil {
                     Spacer()
                     Text("Open or select this bot’s main conversation in MausBot first.").foregroundStyle(.secondary)
@@ -123,11 +130,11 @@ struct MausBotChatView: View {
         }
         .onChange(of: store.selectedID) { recorder.cancel(); picker.cancel(); preview.dismiss(); focusEditor() }
         .onDisappear { recorder.cancel(); picker.cancel(); preview.dismiss() }
-        .background { TelegramBotShortcuts(bots: tabs) { store.select($0) } }
+        .background { TelegramBotShortcuts(bots: tabs.filter { !store.botOrder.hidden.contains($0.id) }) { store.select($0) } }
     }
 
     private var tabs: [ChatBotTab] {
-        store.tabs.map { bot in
+        store.orderedBots.map { bot in
             let attention: ChatBotAttention = switch bot.mainActivity {
             case "working": .working
             case "waiting-on-you": .waiting
@@ -142,7 +149,11 @@ struct MausBotChatView: View {
         return .offline(store.error ?? "Disconnected")
     }
     private var botBar: some View {
-        TelegramBotBar(bots: tabs, selected: store.selectedID, status: connectionStatus,
+        let gateway = store.gatewayID
+        return TelegramBotBar(bots: tabs, order: Binding(
+            get: { store.botOrder },
+            set: { if gateway == store.gatewayID { store.setBotOrder($0) } }
+        ), selected: store.selectedID, status: connectionStatus,
                       select: { store.select($0) }, reconnect: { store.reconnect() },
                       avatar: { tab in
             if let bot = store.bots.first(where: { $0.id == tab.id }) { MausBotAvatar(bot: bot, size: 36) }
