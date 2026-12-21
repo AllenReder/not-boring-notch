@@ -68,6 +68,9 @@ final class NotchChannel: ObservableObject {
 
     private let server = ChannelServer()
     private var dismissTask: Task<Void, Never>?
+    private var replyReaders = Set<ObjectIdentifier>()
+    private var deadline: ContinuousClock.Instant?
+    private var remaining: Duration = .zero
     /// The banner whose clock is running, so that drawing the same one again does not refund its
     /// duration.
     private var clocked: ChannelNotification?
@@ -477,7 +480,7 @@ final class NotchChannel: ObservableObject {
         if rows != inbox { inbox = rows }
     }
 
-    /// A direct click on the banner goes straight to Chat. Hovering still opens the Inbox.
+    /// A direct click on the banner goes straight to Chat.
     func openHermes(_ notification: ChannelNotification, on model: NotchViewModel) -> Bool {
         guard case let .hermes(gatewayID, botID) = notification.open,
               HermesActivityBridge.shared.open(gatewayID: gatewayID, botID: botID, on: model) else { return false }
@@ -499,8 +502,33 @@ final class NotchChannel: ObservableObject {
         }
 
         dismissTask?.cancel()
+        deadline = nil
+        remaining = .seconds(notification.duration)
+        if replyReaders.isEmpty || notification.chatReplyPreview == nil {
+            scheduleDismissal(of: notification)
+        }
+    }
+
+    func setReadingReply(_ reading: Bool, on model: NotchViewModel) {
+        let owner = ObjectIdentifier(model)
+        if reading {
+            guard replyReaders.insert(owner).inserted, let deadline,
+                  let clocked, clocked.chatReplyPreview != nil else { return }
+            remaining = max(.zero, ContinuousClock.now.duration(to: deadline))
+            self.deadline = nil
+            dismissTask?.cancel()
+            dismissTask = nil
+        } else if replyReaders.remove(owner) != nil, replyReaders.isEmpty,
+                  deadline == nil, let clocked, clocked == banners.visible, clocked.chatReplyPreview != nil {
+            scheduleDismissal(of: clocked)
+        }
+    }
+
+    private func scheduleDismissal(of notification: ChannelNotification) {
+        let end = ContinuousClock.now.advanced(by: remaining)
+        deadline = end
         dismissTask = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(notification.duration))
+            try? await Task.sleep(until: end, clock: .continuous)
             // Only the clock of the banner still on screen ends a turn. One whose banner was
             // replaced or withdrawn meanwhile must not end its successor's.
             guard !Task.isCancelled, let self, self.clocked == notification,
@@ -542,6 +570,7 @@ final class NotchChannel: ObservableObject {
     }
 
     private func resetClock() {
+        deadline = nil
         dismissTask?.cancel()
         dismissTask = nil
         clocked = nil

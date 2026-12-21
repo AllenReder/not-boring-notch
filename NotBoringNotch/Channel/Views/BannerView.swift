@@ -143,7 +143,37 @@ struct BannerView: View {
         return min(maxWidth, max(minPhysicalWidth, leftNeeded, rightNeeded))
     }
 
-    private var wingWidth: CGFloat { Self.wingWidth(for: notification) }
+    static func width(for notification: ChannelNotification, gap: CGFloat) -> CGFloat {
+        let header = gap + 2 * wingWidth(for: notification)
+        guard let text = notification.chatReplyPreview else { return header }
+        let textWidth = ScrollableBannerText.measureWidth(text, size: 15)
+        return max(header, min(480, textWidth + 2 * (peekInset + 12)))
+    }
+
+    private var wingWidth: CGFloat {
+        (Self.width(for: notification, gap: vm.closedNotchGap) - vm.closedNotchGap) / 2
+    }
+
+    private func replyBubble(_ text: String) -> some View {
+        let available = 2 * wingWidth + vm.closedNotchGap - 2 * Self.peekInset
+        return Text(verbatim: text)
+            .font(.system(size: 15, weight: .medium))
+            .foregroundStyle(.white)
+            .lineSpacing(2)
+            .lineLimit(3)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 9)
+            .background(Color(white: 0.17), in: UnevenRoundedRectangle(
+                topLeadingRadius: 5, bottomLeadingRadius: 15, bottomTrailingRadius: 15, topTrailingRadius: 15))
+            // Keep the bubble intrinsic for a short reply even when the camera
+            // and the two wings require a wider black surface.
+            .frame(width: available, alignment: .leading)
+            .padding(.horizontal, Self.peekInset)
+            .padding(.bottom, 10)
+            .contentTransition(.opacity)
+            .animation(.easeOut(duration: 0.18), value: text)
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -164,7 +194,9 @@ struct BannerView: View {
             // drawn even while fullscreen has collapsed the notch to nothing.
             .frame(height: vm.closedNotchSize.height, alignment: .center)
 
-            if let peek = Self.peekText(for: notification) {
+            if let text = notification.chatReplyPreview {
+                replyBubble(text)
+            } else if let peek = Self.peekText(for: notification) {
                 peekLine(peek)
             }
         }

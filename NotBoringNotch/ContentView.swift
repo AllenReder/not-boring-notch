@@ -175,7 +175,7 @@ struct ContentView: View {
         case .batteryNotice:
             return 640
         case .banner(let banner):
-            return gap + 2 * BannerView.wingWidth(for: banner)
+            return BannerView.width(for: banner, gap: gap)
         case .residents(.agents, _):
             return gap + 2 * AgentCompactView.wingWidth(for: channel.agents.summary)
         case .residents, .face:
@@ -275,6 +275,10 @@ struct ContentView: View {
                     .onHover { hovering in
                         handleHover(hovering && vm.menuInsets == EdgeInsets())
                     }
+                    .onChange(of: isHovering && showingReply, initial: true) { _, reading in
+                        channel.setReadingReply(reading, on: vm)
+                    }
+                    .onDisappear { channel.setReadingReply(false, on: vm) }
                     .onChange(of: vm.menuInsets) { _, insets in
                         if insets != EdgeInsets() { handleHover(false) }
                     }
@@ -808,6 +812,11 @@ struct ContentView: View {
 
     // MARK: - Hover Management
 
+    private var showingReply: Bool {
+        guard case let .banner(banner) = closedContent else { return false }
+        return banner.chatReplyPreview != nil
+    }
+
     private func handleHover(_ hovering: Bool) {
         if coordinator.firstLaunch { return }
         hoverTask?.cancel()
@@ -823,7 +832,7 @@ struct ContentView: View {
             
             guard vm.notchState == .closed,
                   !coordinator.sneakPeek.show,
-                  Defaults[.openNotchOnHover] else { return }
+                  !showingReply, Defaults[.openNotchOnHover] else { return }
             
             hoverTask = Task {
                 try? await Task.sleep(for: .seconds(Defaults[.minimumHoverDuration]))
@@ -832,7 +841,7 @@ struct ContentView: View {
                 await MainActor.run {
                     guard self.vm.notchState == .closed,
                           self.isHovering, self.vm.menuInsets == EdgeInsets(),
-                          !self.coordinator.sneakPeek.show else { return }
+                          !self.showingReply, !self.coordinator.sneakPeek.show else { return }
                     
                     self.openAtPointer()
                 }

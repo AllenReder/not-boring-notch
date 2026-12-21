@@ -56,6 +56,14 @@ struct ChannelNotification: Codable, Equatable, Hashable, Identifiable {
     /// When the notch received it. A replacement under the same id is a new delivery.
     let deliveredAt: Date
 
+    /// Only local chat deliveries can opt into the expanded reply treatment.
+    /// Redacted replies and pinned approvals retain the title-only banner.
+    var chatReplyPreview: String? {
+        guard open?.isHermes == true, banner == .temporary, let body else { return nil }
+        let text = body.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
+        return text.isEmpty ? nil : text
+    }
+
     // MARK: - v1: POST /reminder
 
     /// Decodes a v1 Reminder Channel request body, the format the channel shipped with.

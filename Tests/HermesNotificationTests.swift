@@ -27,6 +27,10 @@ struct HermesNotificationTests {
         let homeReply = other.notice(badge: .finished, subtitle: "Finished", preview: "Home")
         // External clients choosing this source label should not be grouped with local chats.
         let external = try ChannelNotification.decode(Data(#"{"id":"external","source":"hermes","title":"Hook","body":"Text"}"#.utf8))
+        let multiline = atlas.notice(badge: .finished, subtitle: "New reply", preview: "  First\n\nSecond  ")
+        precondition(multiline.chatReplyPreview == "First Second")
+        precondition(reply.chatReplyPreview == "Private" && privatePrefs.applying(to: reply)?.chatReplyPreview == nil)
+        precondition(request.chatReplyPreview == nil && external.chatReplyPreview == nil)
         precondition(prefs.applying(to: reply) == reply && prefs.applying(to: failure) == failure)
         precondition(prefs.applying(to: request) == request)
         precondition(prefs.showsActivity(for: "atlas", on: "work"))
