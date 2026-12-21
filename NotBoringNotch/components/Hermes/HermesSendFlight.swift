@@ -154,7 +154,9 @@ private struct Destination<Content: View>: View {
     var body: some View {
         let moving = id != nil && id == flight?.active?.target
         content
-            .background(color, in: shape)
+            .backgroundPreferenceValue(ChatImageTransparency.self) { transparent in
+                if !transparent { shape.fill(color) }
+            }
             .opacity(moving ? 0 : 1)
             .anchorPreference(key: DestinationKey.self, value: .bounds) {
                 moving ? FlightDestination(bounds: $0, bubble: AnyView(content), shape: shape) : nil

@@ -380,7 +380,7 @@ private struct MausMessageBubble: View {
         var separate: Bool {
             switch self {
             case .text(_, let separate): separate
-            case .media(let attachment): attachment.kind == "audio"
+            case .media(let attachment): attachment.kind == "audio" || attachment.kind == "image"
             default: false
             }
         }

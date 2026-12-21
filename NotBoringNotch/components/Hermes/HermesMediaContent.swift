@@ -214,10 +214,42 @@ enum HermesMediaLoader {
     }
 }
 
+/// Only the decoded image can tell whether the bubble should show through.
+/// A PNG may carry an alpha channel with every pixel fully opaque.
+enum ChatImageTransparency: PreferenceKey {
+    static let defaultValue = false
+    static func reduce(value: inout Bool, nextValue: () -> Bool) {
+        let next = nextValue()
+        value = value || next
+    }
+
+    // Inspect the bounded thumbnail once off the main actor. Drawing to an
+    // RGBA buffer handles indexed images and arbitrary channel order.
+    @concurrent static func containsTransparency(_ image: CGImage) async -> Bool {
+        switch image.alphaInfo {
+        case .none, .noneSkipFirst, .noneSkipLast: return false
+        default: break
+        }
+        let width = image.width, height = image.height
+        guard let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
+                                      bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(),
+                                      bitmapInfo: CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue),
+              let data = context.data else { return false }
+        context.setBlendMode(.copy)
+        context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        let bytes = data.assumingMemoryBound(to: UInt8.self)
+        for offset in stride(from: 3, to: context.bytesPerRow * height, by: 4) {
+            if bytes[offset] < 255 { return true }
+        }
+        return false
+    }
+}
+
 struct ChatMediaImage: View {
     let source: ChatMediaSource
     private struct Loaded {
         let thumbnail: CGImage
+        let transparent: Bool
         let original: HermesImageAsset
     }
 
@@ -271,9 +303,10 @@ struct ChatMediaImage: View {
             try Task.checkCancellation()
             guard let decoded = await HermesMediaLoader.thumbnail(data),
                   let original = HermesImageAsset(data: data, path: source.path) else { throw GatewayError.invalidResponse }
+            let transparent = await ChatImageTransparency.containsTransparency(decoded)
             try Task.checkCancellation()
             guard source.isCurrent() else { return }
-            image = Loaded(thumbnail: decoded, original: original)
+            image = Loaded(thumbnail: decoded, transparent: transparent, original: original)
         } catch {
             if !Task.isCancelled { failed = true }
         }
@@ -287,13 +320,14 @@ struct ChatMediaImage: View {
         let expandedScale = min(450 / size.width, 350 / size.height, 1)
         let scale = collapsedScale + (expandedScale - collapsedScale) * expansion
         let visible = hovering || commands.receipt != nil || commands.saving
-        let shape = RoundedRectangle(cornerRadius: 12)
+        let shape = RoundedRectangle(cornerRadius: loaded.transparent ? 0 : 12)
         return Image(decorative: image, scale: 1)
             .resizable()
             .aspectRatio(size, contentMode: .fit)
             .frame(maxWidth: size.width * scale, maxHeight: size.height * scale)
             .clipShape(shape)
-            .overlay(shape.strokeBorder(.white.opacity(0.12)))
+            .overlay { if !loaded.transparent { shape.strokeBorder(.white.opacity(0.12)) } }
+            .preference(key: ChatImageTransparency.self, value: loaded.transparent)
             .contentShape(shape)
             // Resolve a double click before changing the hit target's size.
             .gesture(TapGesture(count: 2).exclusively(before: TapGesture()).onEnded { tap in

@@ -129,6 +129,23 @@ private final class PreviewClip: NSClipView {
 private final class PreviewPhoto: NSImageView {
     private var grab: NSPoint?
 
+    // Confine the transparency grid to the image. Opaque pixels cover it,
+    // and the surrounding canvas stays black when the picture is fitted.
+    private static let grid = NSColor(patternImage: NSImage(size: NSSize(width: 20, height: 20), flipped: false) { rect in
+        NSColor(white: 0.23, alpha: 1).setFill()
+        rect.fill()
+        NSColor(white: 0.32, alpha: 1).setFill()
+        NSRect(x: 0, y: 0, width: 10, height: 10).fill()
+        NSRect(x: 10, y: 10, width: 10, height: 10).fill()
+        return true
+    })
+
+    override func draw(_ dirtyRect: NSRect) {
+        Self.grid.setFill()
+        dirtyRect.fill()
+        super.draw(dirtyRect)
+    }
+
     override func mouseDown(with event: NSEvent) {
         if event.clickCount == 2, let canvas = enclosingScrollView as? HermesPreviewCanvas {
             grab = nil

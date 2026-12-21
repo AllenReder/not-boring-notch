@@ -8,12 +8,14 @@ enum HermesMediaParts: Equatable {
     case audio(String)
     case file(String)
 
-    /// Group consecutive text, images and files. Each recording gets its
-    /// own bubble without changing the order of the original message.
+    /// Images need an independent background so a transparent attachment
+    /// never removes the fill underneath its caption.
     static func bubbles(_ parts: [Self]) -> [[Self]] {
         TelegramBubbleGrouping.separate(parts) { part in
-            if case .audio = part { return true }
-            return false
+            switch part {
+            case .audio, .image: true
+            case .text, .file: false
+            }
         }
     }
 
@@ -168,7 +170,7 @@ enum HermesMediaParts: Equatable {
 
 
 /// Media grouping is a product rule, independent of the provider's attachment
-/// encoding. Every voice note gets a separate bubble, preserving message order.
+/// encoding. Images and voice notes get separate bubbles in message order.
 enum TelegramBubbleGrouping {
     static func separate<Part>(_ parts: [Part], when separate: (Part) -> Bool) -> [[Part]] {
         var groups: [[Part]] = [], body: [Part] = []

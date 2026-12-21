@@ -20,6 +20,7 @@ struct HermesChatDemo {
         let app = NSApplication.shared
         app.setActivationPolicy(.prohibited)
         checkBubbleFooters()
+        checkImageBackgrounds()
         try await checkSharedComposer()
         if ProcessInfo.processInfo.environment["NOTCH_COMPOSER_ONLY"] == "1" { return }
         let store = HermesChatStore.shared
@@ -488,6 +489,24 @@ struct HermesChatDemo {
         precondition(board.string(forType: .string) == source)
         precondition(!HermesMessageClipboard.copyMarkdown("", to: board))
         precondition(board.string(forType: .string) == source)
+    }
+
+    @MainActor
+    private static func checkImageBackgrounds() {
+        for outgoing in [false, true] {
+            for transparent in [false, true] {
+                let bubble = HermesBubble(bot: nil, outgoing: outgoing) {
+                    Color.clear.frame(width: 80, height: 80)
+                        .preference(key: ChatImageTransparency.self, value: transparent)
+                }
+                let renderer = ImageRenderer(content: bubble.frame(width: 480))
+                guard let image = renderer.cgImage else { fatalError("Bubble did not render") }
+                let bitmap = NSBitmapImageRep(cgImage: image)
+                let x = outgoing ? bitmap.pixelsWide - 60 : 100
+                let alpha = bitmap.colorAt(x: x, y: bitmap.pixelsHigh / 2)!.alphaComponent
+                precondition(transparent ? alpha == 0 : alpha > 0, "Unexpected chat image fill")
+            }
+        }
     }
 
     @MainActor

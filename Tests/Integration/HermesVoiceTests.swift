@@ -30,6 +30,15 @@ struct HermesVoiceTests {
         let pixel = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 1, pixelsHigh: 1, bitsPerSample: 8,
             samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 4, bitsPerPixel: 32)!
         pixel.bitmapData!.initialize(repeating: 255, count: 4)
+        // Identical PNG metadata, different pixels. A fully opaque alpha
+        // channel must not remove the background of a regular photo.
+        for opacity: UInt8 in [0, 128, 255] {
+            pixel.bitmapData!.initialize(repeating: opacity, count: 4)
+            let data = pixel.representation(using: .png, properties: [:])!
+            guard let decoded = await HermesMediaLoader.thumbnail(data) else { fatalError("Missing PNG thumbnail") }
+            let transparent = await ChatImageTransparency.containsTransparency(decoded)
+            precondition(transparent == (opacity < 255))
+        }
         try await imageActions(pixel)
         try await imagePreview(in: chat)
         try await imagePreview(in: chat, companion: true)

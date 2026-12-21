@@ -8,7 +8,7 @@ enum HermesMediaTests {
         let mixed: [Part] = [.text("Intro"), .image("photo.png"), .audio("one.m4a"),
                              .audio("two.opus"), .file("notes.pdf"), .text("End")]
         precondition(Part.bubbles(mixed) == [
-            [.text("Intro"), .image("photo.png")], [.audio("one.m4a")],
+            [.text("Intro")], [.image("photo.png")], [.audio("one.m4a")],
             [.audio("two.opus")], [.file("notes.pdf"), .text("End")],
         ])
         precondition(Part.bubbles([]).isEmpty)
