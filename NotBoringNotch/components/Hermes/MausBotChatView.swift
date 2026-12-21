@@ -145,6 +145,10 @@ struct MausBotChatView: View {
                         session: store.thread, sendRevision: store.sendRevision.uuidString,
                         hasEarlier: store.hasMore, loadingEarlier: store.loading,
                         hasLive: !store.liveText.isEmpty || store.busy,
+                        isUser: { entry in
+                            if case .message(let message) = entry { return message.outgoing }
+                            return false
+                        },
                         flightID: { $0.flightID },
                         loadEarlier: { await store.reload(older: true) },
                         onFollowing: store.setReadingLatest,

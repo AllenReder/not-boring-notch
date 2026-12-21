@@ -242,7 +242,7 @@ struct ContentView: View {
                 
                 mainLayout
                     .frame(height: vm.notchState == .open ? surface.height : nil, alignment: .top)
-                    .environment(\.chatPreview, previewing)
+                    .environment(\.chatPreview, chatOpen && !vm.chatExpanded)
                     .measureChatPreview(\.surface, when: previewing)
                     .onPreferenceChange(ChatPreviewMetrics.self) { vm.measureChat($0) }
                     // The panel hit region uses the destination while open.

@@ -20,13 +20,14 @@ struct HermesHistoryMarker: NSViewRepresentable {
     var active = true
     var height: CGFloat = 260
     var measurements = 0
+    var limit: CGFloat = 630
 }
 
 private struct PreviewHost: View {
     let preview: PreviewState
     let size: CGSize
     var body: some View {
-        let height = preview.open ? (preview.active ? preview.height : size.height) : 0
+        let height = preview.open ? (preview.active ? min(preview.height, preview.limit) : size.height) : 0
         ZStack {
             if preview.open {
                 HermesChatView(onClose: { fatalError("Unexpected close") })
@@ -63,12 +64,12 @@ enum HermesHistoryTests {
             // The second prepend also removes the paging button and adds rows
             // of different heights, so a fixed row-height estimate cannot pass.
             let extra = number <= 15 ? String(repeating: "\nMore text", count: number % 3) : ""
-            return HistoryMessage(role: number.isMultiple(of: 2) ? "assistant" : "user",
+            return HistoryMessage(role: number > 51 || number.isMultiple(of: 2) ? "assistant" : "user",
                                   text: "Message \(number) 第\(number)条消息" + extra)
         }
         chat.sideQuestions = []
         chat.state = ThreadState(history: messages, running: false)
-        let rows = Dictionary(uniqueKeysWithValues: chat.state.items.enumerated().map { ($0.element.id, $0.offset + 1) })
+        var rows = Dictionary(uniqueKeysWithValues: chat.state.items.enumerated().map { ($0.element.id, $0.offset + 1) })
         let size = CGSize(width: 706, height: 630)
         let window = NSWindow(contentRect: .init(origin: .zero, size: size), styleMask: .borderless,
                               backing: .buffered, defer: false)
@@ -108,7 +109,7 @@ enum HermesHistoryTests {
         host.layoutSubtreeIfNeeded()
         try await Task.sleep(for: .milliseconds(50))
         preview.open = true
-        try await wait { (transcript()?.documentView?.bounds.height ?? 0) > size.height }
+        try await wait { (transcript()?.documentView?.bounds.height ?? 0) > 0 }
         guard let scroll = transcript(), let document = scroll.documentView else { fatalError("Missing history") }
 
         func visibleRows(in scroll: NSScrollView, minimumHeight: CGFloat = 1) -> [Int] {
@@ -122,11 +123,11 @@ enum HermesHistoryTests {
             }.sorted { $0.1 < $1.1 }.map(\.0)
         }
 
-        func showsRecentPair() -> Bool {
+        func showsLatestTurn() -> Bool {
             // Classic scrollers can expose a sliver of the prior footer as
             // the lazy document settles. Allow only the 6 pt bottom inset.
             let gap = document.bounds.maxY - scroll.documentVisibleRect.maxY
-            return abs(gap) <= 6 && visibleRows(in: scroll, minimumHeight: 6) == [54, 55]
+            return abs(gap) <= 6 && visibleRows(in: scroll, minimumHeight: 6) == [51, 52, 53, 54, 55]
         }
 
         let locked = (CGSessionCopyCurrentDictionary() as? [String: Any])?["CGSSessionScreenIsLocked"] as? Bool == true
@@ -163,12 +164,12 @@ enum HermesHistoryTests {
             try await Task.sleep(for: .milliseconds(16))
         }
         try await wait(atLatest)
-        try await wait { preview.measurements > 0 && showsRecentPair() }
+        try await wait { preview.measurements > 0 && showsLatestTurn() }
         try await Task.sleep(for: .milliseconds(350))
-        precondition(preview.measurements < 12 && showsRecentPair())
+        precondition(preview.measurements < 12 && showsLatestTurn())
         let bottom = scroll.convert(scroll.bounds, to: nil).minY
         preview.active = false
-        try await wait { atLatest() && visibleRows(in: scroll).count > 2 }
+        try await wait { atLatest() && visibleRows(in: scroll).count > 5 }
         // The scroll document is already full size while its presentation moves.
         let expandedHeight = scroll.bounds.height
         try await Task.sleep(for: .milliseconds(550))
@@ -195,8 +196,22 @@ enum HermesHistoryTests {
         try await scrollToEdge(top: false)
         try await wait(atLatest)
         preview.active = true
-        try await wait { showsRecentPair() }
-        print("Passed: recent pair, expansion, reopen, 55 messages, two history loads, anchored rows 36 and 16, first and latest messages")
+        try await wait { showsLatestTurn() }
+        preview.limit = 250
+        try await wait {
+            scroll.documentVisibleRect.minY <= 1 && visibleRows(in: scroll).first == 51 &&
+                document.bounds.height > scroll.bounds.height + 60
+        }
+        try await Task.sleep(for: .milliseconds(350))
+        precondition(visibleRows(in: scroll).first == 51 && scroll.documentVisibleRect.minY <= 1)
+        let longReply = HistoryMessage(role: "assistant", text: String(repeating: "Long reply\n", count: 60))
+        chat.state = ThreadState(history: Array(messages.prefix(51)) + [longReply], running: false)
+        rows = Dictionary(uniqueKeysWithValues: chat.state.items.enumerated().map { ($0.element.id, $0.offset + 1) })
+        try await wait { document.bounds.height > 900 && visibleRows(in: scroll).first == 51 }
+        preview.active = false
+        try await Task.sleep(for: .milliseconds(550))
+        try await wait { visibleRows(in: scroll).first == 51 && visibleRows(in: scroll).last == 52 }
+        print("Passed: last user message and four replies, expansion, reopen, 55 messages, two history loads, anchored rows 36 and 16, first and latest messages")
     }
 }
 
@@ -229,7 +244,7 @@ private struct SegmentedHistory: View {
         TelegramHistory(rows: (1...(state.committed ? 52 : state.sent ? 51 : 50)).map(Row.init),
                         session: "segmented", sendRevision: String(state.sent),
                         hasEarlier: false, loadingEarlier: false, hasLive: state.sent && !state.committed,
-                        flightID: { _ in nil }, loadEarlier: {}, onFollowing: { _ in },
+                        isUser: { $0.id <= 51 }, flightID: { _ in nil }, loadEarlier: {}, onFollowing: { _ in },
                         row: { item, _, _ in
             if item.id == 52 { reply }
             else { HermesBubble(bot: nil, outgoing: true) { Text("Message \(item.id)") } }

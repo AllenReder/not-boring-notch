@@ -242,16 +242,22 @@ private struct HermesHistory: View {
     let bot: HermesKit.Contact
     @State private var history = HermesHistoryWindow()
 
+    private static func isUser(_ item: TranscriptItem) -> Bool {
+        if case .user = item.content { return true }
+        return false
+    }
+
     var body: some View {
         let state = chat.state
         let items = state.items
-        let start = history.start(for: items.count)
+        let start = min(history.start(for: items.count),
+                        HermesChatLayout.previewStart(in: items, hasLive: state.isRunning, isUser: Self.isUser))
         TelegramHistory(rows: Array(items[start...]), session: chat.storedSessionID,
                         sendRevision: String(chat.sends), hasEarlier: start > 0, loadingEarlier: false,
                         hasLive: !state.draft.isEmpty || state.isRunning,
-                        flightID: { .hermes($0.id) },
-                        loadEarlier: { history.loadEarlier(count: items.count) },
-                        onFollowing: { if !$0 { history.pin(count: items.count) } },
+                        isUser: Self.isUser, flightID: { .hermes($0.id) },
+                        loadEarlier: { history.loadEarlier(before: start) },
+                        onFollowing: { if !$0 { history.pin(start: start) } },
                         row: { item, previous, next in
             HermesMessage(item: item, previous: previous, next: next, chat: chat, bot: bot)
         }, live: {
@@ -327,7 +333,7 @@ struct ChatPreviewMetrics: PreferenceKey, Equatable {
     }
 
     var height: CGFloat? {
-        // During a lazy-stack update the last rows can briefly be absent.
+        // During a lazy-stack update the document can briefly be empty.
         // Keep the previous target until their measurements are available.
         guard viewport > 0, surface > viewport, !hasMessages || recent > 0 else { return nil }
         return HermesChatLayout.previewHeight(controls: surface - viewport, recent: recent)
@@ -369,6 +375,7 @@ struct TelegramHistory<Row: Identifiable, RowContent: View, LiveContent: View, E
     let hasEarlier: Bool
     let loadingEarlier: Bool
     let hasLive: Bool
+    let isUser: (Row) -> Bool
     let flightID: (Row) -> ChatFlightID?
     let loadEarlier: () async -> Void
     let onFollowing: (Bool) -> Void
@@ -391,9 +398,11 @@ struct TelegramHistory<Row: Identifiable, RowContent: View, LiveContent: View, E
 
     var body: some View {
         let lastPair = rows.count - 2
+        let start = previewing ? HermesChatLayout.previewStart(in: rows, hasLive: hasLive, isUser: isUser) : 0
+        let firstID = rows.indices.contains(start) ? rows[start].id : nil
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
-                if hasEarlier {
+                if hasEarlier && !previewing {
                     Button {
                         guard let anchor = rows.first?.id, !loadingEarlier else { return }
                         following = false
@@ -416,7 +425,7 @@ struct TelegramHistory<Row: Identifiable, RowContent: View, LiveContent: View, E
                     .padding(.top, 4).padding(.bottom, 6)
                 }
                 LazyVStack(alignment: .leading, spacing: 0) {
-                    ForEach(rows.enumerated(), id: \.element.id) { index, item in
+                    ForEach(rows.enumerated().dropFirst(start), id: \.element.id) { index, item in
                         let next = index + 1 < rows.count ? rows[index + 1] : nil
                         // A single message can produce several bubbles (including
                         // nested code scroll views). Give the lazy stack one stable
@@ -425,7 +434,6 @@ struct TelegramHistory<Row: Identifiable, RowContent: View, LiveContent: View, E
                             row(item, index > 0 ? rows[index - 1] : nil, next)
                         }
                             .fixedSize(horizontal: false, vertical: true)
-                            .measureChatPreview(\.recent, when: previewing && index >= lastPair + (hasLive ? 1 : 0))
                             .background {
                                 if pageAnchor == item.id { PageAnchor(id: item.id, pending: $pageAnchor).allowsHitTesting(false) }
                             }
@@ -443,16 +451,16 @@ struct TelegramHistory<Row: Identifiable, RowContent: View, LiveContent: View, E
                 if hasLive {
                     VStack(alignment: .leading, spacing: 0) { live() }
                         .fixedSize(horizontal: false, vertical: true)
-                        .measureChatPreview(\.recent, when: previewing)
                         .offset(y: flight.historyOffset)
                         .background {
-                            LiveReplyAnchor { following && !scrolling }.allowsHitTesting(false)
+                            LiveReplyAnchor { !previewing && following && !scrolling }.allowsHitTesting(false)
                         }
                         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { previous, current in
-                            if following && !scrolling && current > previous { position.scrollTo(edge: .bottom) }
+                            if !previewing && following && !scrolling && current > previous { position.scrollTo(edge: .bottom) }
                         }
                 }
             }
+            .measureChatPreview(\.recent, when: previewing && (!rows.isEmpty || hasLive))
             .padding(.horizontal, 3).padding(.bottom, 6)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -464,9 +472,9 @@ struct TelegramHistory<Row: Identifiable, RowContent: View, LiveContent: View, E
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(FlightSpace.chat)) } action: { flight.viewport = $0 }
         .hermesFlightViewport()
         .scrollPosition($position)
-        .defaultScrollAnchor(.bottom, for: .alignment)
-        .defaultScrollAnchor(.bottom, for: .initialOffset)
-        .defaultScrollAnchor(following && !scrolling ? .bottom : nil, for: .sizeChanges)
+        .defaultScrollAnchor(previewing ? .top : .bottom, for: .alignment)
+        .defaultScrollAnchor(previewing ? .top : .bottom, for: .initialOffset)
+        .defaultScrollAnchor(previewing ? .top : (following && !scrolling ? .bottom : nil), for: .sizeChanges)
         .onScrollPhaseChange { _, phase, context in
             switch phase {
             case .tracking, .interacting, .decelerating:
@@ -487,14 +495,8 @@ struct TelegramHistory<Row: Identifiable, RowContent: View, LiveContent: View, E
             default: break
             }
         }
-        // Lazy row estimates can leave the preview a few points short of
-        // the bottom even within the normal 12 pt follow tolerance.
-        .onScrollGeometryChange(for: CGFloat.self) { geometry in
-            previewing ? max(0, geometry.contentSize.height - geometry.visibleRect.maxY) : 0
-        } action: { _, gap in
-            if gap > 1, previewing, following, !scrolling, pageAnchor == nil {
-                position.scrollTo(edge: .bottom)
-            }
+        .onChange(of: firstID, initial: true) { _, _ in
+            if previewing { position.scrollTo(edge: .top) }
         }
         .onScrollGeometryChange(for: Bool.self) { Self.atEnd($0) } action: { _, atEnd in
             flight.nearBottom = atEnd
@@ -503,7 +505,25 @@ struct TelegramHistory<Row: Identifiable, RowContent: View, LiveContent: View, E
         .onChange(of: following, initial: true) { _, latest in onFollowing(latest) }
         .onChange(of: previewing) { _, showing in
             if showing { resetPosition() }
-            else { flight.cancel() } // The captured editor and destination no longer share a viewport.
+            else {
+                flight.cancel()
+                // Restore older rows above the current turn without skipping
+                // to the end of a reply that was taller than the preview.
+                let anchor = HermesChatLayout.previewStart(in: rows, hasLive: hasLive, isUser: isUser)
+                if rows.indices.contains(anchor), !flight.nearBottom {
+                    following = false
+                    let id = rows[anchor].id
+                    pageAnchor = id
+                    // The preview's document still starts at this ID until
+                    // SwiftUI commits the prepended rows on the next pass.
+                    DispatchQueue.main.async {
+                        guard pageAnchor == id else { return }
+                        position.scrollTo(id: id, anchor: .top)
+                    }
+                } else {
+                    position.scrollTo(edge: .bottom)
+                }
+            }
         }
         .onChange(of: session) { resetPosition() }
         .onChange(of: rows.isEmpty) { _, empty in if empty { resetPosition() } }
@@ -538,7 +558,7 @@ struct TelegramHistory<Row: Identifiable, RowContent: View, LiveContent: View, E
     private func jumpToLatest() {
         pageAnchor = nil
         following = true
-        position.scrollTo(edge: .bottom)
+        position.scrollTo(edge: previewing ? .top : .bottom)
     }
 }
 /// SwiftUI can bring the requested ID into view at the bottom when rows are
