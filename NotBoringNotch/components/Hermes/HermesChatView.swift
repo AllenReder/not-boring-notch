@@ -237,6 +237,18 @@ private struct HermesSideQuestions: View {
     }
 }
 
+extension TranscriptItem {
+    var isChatMessage: Bool {
+        switch content {
+        case .activity, .notice, .viewNotice, .output, .progress, .approvals, .botAsk, .botAnswer:
+            false
+        case .user, .assistant, .member, .botMessage, .background, .result, .routine, .pluginCard:
+            true
+        @unknown default: true
+        }
+    }
+}
+
 private struct HermesHistory: View {
     let chat: ChatThread
     let bot: HermesKit.Contact
@@ -248,7 +260,8 @@ private struct HermesHistory: View {
 
     var body: some View {
         let state = chat.state
-        let items = state.items
+        let messagesOnly = HermesAppearance.shared.messagesOnly
+        let items = messagesOnly ? state.items.filter(\.isChatMessage) : state.items
         TelegramHistory(rows: items, session: chat.storedSessionID,
                         sendRevision: String(chat.sends), hasEarlier: false, loadingEarlier: false,
                         hasLive: !state.draft.isEmpty || state.isRunning,
@@ -261,7 +274,7 @@ private struct HermesHistory: View {
                 if !state.draft.isEmpty {
                     HermesStreamingMarkdown(chat: chat).id(chat.turnsEnded)
                 } else {
-                    HermesWorkingStatus(status: state.live.status)
+                    HermesWorkingStatus(status: messagesOnly ? nil : state.live.status)
                 }
             }
         }, empty: {
@@ -403,7 +416,14 @@ struct TelegramHistory<Row: Identifiable, RowContent: View, LiveContent: View, E
             VStack(alignment: .leading, spacing: 0) {
                 if start > 0 || hasEarlier {
                     Button {
-                        guard rows.indices.contains(start), !loadingEarlier else { return }
+                        guard !loadingEarlier else { return }
+                        // A whole server page can consist of filtered activity.
+                        // Keep paging available even without a row to anchor.
+                        guard rows.indices.contains(start) else {
+                            pageTask?.cancel()
+                            pageTask = Task { await loadEarlier() }
+                            return
+                        }
                         let anchor = rows[start].id
                         following = false
                         pageAnchor = anchor
@@ -523,6 +543,7 @@ struct TelegramHistory<Row: Identifiable, RowContent: View, LiveContent: View, E
             else { flight.cancel() }
         }
         .onChange(of: session) { history.reset(); resetPosition() }
+        .onChange(of: HermesAppearance.shared.messagesOnly) { history.reset(); resetPosition() }
         .onChange(of: rows.isEmpty) { _, empty in if empty { history.reset(); resetPosition() } }
         .onChange(of: sendRevision) { jumpToLatest() }
         .onChange(of: rows.last?.id) {

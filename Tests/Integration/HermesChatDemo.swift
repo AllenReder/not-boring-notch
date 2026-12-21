@@ -19,6 +19,12 @@ struct HermesChatDemo {
         checkMarkdownCopy()
         let app = NSApplication.shared
         app.setActivationPolicy(.prohibited)
+        let sample: [TranscriptItem.Content] = [
+            .user("Question"), .activity([]), .notice("Stopped"), .progress(todos: [], helpers: []),
+            .approvals([]), .output("Command output"), .assistant("Reply"), .routine(name: "News", output: "Result")
+        ]
+        let items = sample.enumerated().map { TranscriptItem(id: $0.offset, content: $0.element) }
+        precondition(items.filter(\.isChatMessage).map(\.id) == [0, 6, 7])
         checkBubbleFooters()
         checkImageBackgrounds()
         try await checkSharedComposer()

@@ -141,7 +141,8 @@ struct MausBotChatView: View {
     }
 
     private var history: some View {
-        TelegramHistory(rows: MausChatRow.project(store.displayMessages),
+        let rows = MausChatRow.project(store.displayMessages, messagesOnly: HermesAppearance.shared.messagesOnly)
+        return TelegramHistory(rows: rows,
                         session: store.thread, sendRevision: store.sendRevision.uuidString,
                         hasEarlier: store.hasMore, loadingEarlier: store.loading,
                         hasLive: !store.liveText.isEmpty || store.busy,

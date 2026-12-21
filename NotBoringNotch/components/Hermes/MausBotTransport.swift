@@ -48,6 +48,7 @@ struct MausMessage: Decodable, Identifiable, Equatable {
         let name: String?
         let durationMs: Double?
         let text: String?
+        var fromTool: Bool?
     }
     struct Card: Decodable, Equatable {
         let title: String
@@ -66,6 +67,14 @@ struct MausMessage: Decodable, Identifiable, Equatable {
         let held: String?
         let tool: String?
         let fixedOptions: Bool?
+        // Older question cards can lack requestType. Distinguish them from
+        // durable changes which may also have no provider permission type.
+        var isConversationQuestion: Bool {
+            if let requestType { return requestType == "question" }
+            return tool == nil && autoApplied != true && routineRequest == nil && skillRequest == nil &&
+                modelRequest == nil && appSettingRequest == nil && webhookRequest == nil && waitRequest == nil
+        }
+
         var acceptsFreeText: Bool { requestType == "question" && fixedOptions != true }
 
         struct Skill: Decodable, Equatable {
@@ -236,7 +245,7 @@ struct MausMessage: Decodable, Identifiable, Equatable {
     let at: Double?
     let sendId: String?
     let itemId: String?
-    let attachments: [Attachment]?
+    var attachments: [Attachment]?
     let card: Card?
     var outgoing: Bool { role == "user" }
     func replySegments(_ visibleText: String, conversational: Bool) -> [String] {
@@ -265,6 +274,23 @@ struct MausMessage: Decodable, Identifiable, Equatable {
         return order.compactMap { latest[$0] }.filter(\.pending)
     }
 
+    // Pending actions use the unfiltered store. Only change the presentation
+    // copy, so toggling the setting never discards history or attachments.
+    var chatMessage: Self? {
+        switch kind {
+        case "text", "widget": break
+        case "options" where card?.isConversationQuestion == true: break
+        default: return nil
+        }
+        if outgoing { return self }
+        guard let attachments, attachments.contains(where: { $0.fromTool == true }) else { return self }
+        var copy = self
+        let kept = attachments.filter { $0.fromTool != true }
+        guard !kept.isEmpty || text?.contains(where: { !$0.isWhitespace }) == true || card != nil else { return nil }
+        copy.attachments = kept
+        return copy
+    }
+
     static func visibleRows(_ rows: [MausMessage]) -> [MausMessage] {
         let digests = Set(rows.filter { $0.kind == "digest" }.compactMap(\.turnId))
         return rows.filter { row in
@@ -286,7 +312,10 @@ enum MausChatRow: Identifiable {
         case .tools(let rows): "tools:" + (rows.first?.id ?? "")
         }
     }
-    static func project(_ messages: [MausMessage]) -> [Self] {
+    static func project(_ messages: [MausMessage], messagesOnly: Bool = false) -> [Self] {
+        if messagesOnly {
+            return messages.compactMap { $0.chatMessage.map(Self.message) }
+        }
         var result: [Self] = [], group: [MausMessage] = []
         func flush() { if !group.isEmpty { result.append(.tools(group)); group = [] } }
         for row in MausMessage.visibleRows(messages) {

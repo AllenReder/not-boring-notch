@@ -588,8 +588,9 @@ final class MausBotStore {
         let t = try MausEndpoint.identifier(thread), m = try MausEndpoint.identifier(message)
         return try await transport.data(transport.request("/api/threads/\(t)/messages/\(m)/file", method: "POST", body: ["path": path]))
     }
-    private func notify(_ message: MausMessage, thread: String) {
-        guard let gatewayID, let bot = bots.first(where: { $0.main == thread }),
+    private func notify(_ row: MausMessage, thread: String) {
+        guard let message = HermesAppearance.shared.messagesOnly ? row.chatMessage : row,
+              let gatewayID, let bot = bots.first(where: { $0.main == thread }),
               !NotchViewCoordinator.shared.screenLocked,
               notified.insert(message.id).inserted, !(visible && focused && selectedID == bot.id)
         else { return }
