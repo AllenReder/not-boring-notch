@@ -18,10 +18,14 @@ struct MausOutbox {
         let key: String
         var submitted = false
         var uncertain = false
+        // Enqueue and cancellation can both arrive before the POST returns.
+        var observedQueueIDs: Set<String> = []
     }
 
     private var entries: [String: Entry] = [:]
     private var localEchoes: [String: [MausPendingSend]] = [:]
+    private var queued: [String: [String: String]] = [:] // thread → send ID → queue ID
+    private var activeQueues: [String: Set<String>] = [:]
     private let defaults: UserDefaults
 
     init(defaults: UserDefaults = .standard) { self.defaults = defaults }
@@ -32,7 +36,27 @@ struct MausOutbox {
 
     func echoes(in thread: String) -> [MausPendingSend] { localEchoes[thread] ?? [] }
 
+    func hasQueuedSend(_ thread: String) -> Bool { queued[thread] != nil }
+
+    mutating func reconcileQueues(_ snapshot: [String: Set<String>], reconnecting: Bool = false) {
+        for (thread, ids) in snapshot where sending(thread) && entries[thread]?.submitted == true {
+            entries[thread]?.observedQueueIDs.formUnion(ids)
+        }
+        for (thread, sends) in queued {
+            // A stream frame may predate the POST. Only a reconnect snapshot
+            // can retire a queue ID we have never seen on this stream.
+            for (id, queueID) in sends where snapshot[thread]?.contains(queueID) != true {
+                if reconnecting || activeQueues[thread]?.contains(queueID) == true {
+                    removeEcho(id, thread: thread)
+                }
+            }
+        }
+        activeQueues = snapshot
+    }
+
     mutating func removeEcho(_ id: String, thread: String) {
+        queued[thread]?[id] = nil
+        if queued[thread]?.isEmpty == true { queued[thread] = nil }
         localEchoes[thread]?.removeAll { $0.id == id }
         if localEchoes[thread]?.isEmpty == true { localEchoes[thread] = nil }
     }
@@ -71,11 +95,16 @@ struct MausOutbox {
     }
 
     /// A delayed acknowledgement owns only the caption originally submitted.
-    mutating func confirm(_ id: String, thread: String, queued: Bool = false) -> Entry? {
-        // A queued receipt frees the composer. History or SSE retires the echo,
-        // even if another send has since taken the submission slot.
-        if !queued { removeEcho(id, thread: thread) }
+    mutating func confirm(_ id: String, thread: String, queueID: String? = nil) -> Entry? {
+        if queueID == nil { removeEcho(id, thread: thread) }
         guard let entry = take(id, thread: thread) else { return nil }
+        if let queueID {
+            if entry.observedQueueIDs.contains(queueID), activeQueues[thread]?.contains(queueID) != true {
+                removeEcho(id, thread: thread)
+            } else {
+                queued[thread, default: [:]][id] = queueID
+            }
+        }
         if !entry.send.textOnly, defaults.string(forKey: entry.key) == entry.send.text {
             defaults.removeObject(forKey: entry.key)
         }

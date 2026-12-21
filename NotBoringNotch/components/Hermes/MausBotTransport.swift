@@ -372,7 +372,13 @@ struct MausPage: Decodable {
     let messages: [MausMessage]
     let hasMore: Bool?
 }
+struct MausQueuedMessage: Decodable {
+    let queueId: String
+}
+typealias MausQueues = [String: [MausQueuedMessage]]
+
 struct MausRoster: Decodable {
+    let botQueuedMessages: MausQueues?
     let bots: [MausBot]
     let cursor: String?
 }
@@ -412,8 +418,10 @@ struct MausReceipt: Decodable {
     let message: MausMessage?
     let threadId: String?
     let queued: Bool?
+    let queueId: String?
 }
 struct MausEvent: Decodable {
+    let queues: MausQueues?
     struct Runtime: Decodable {
         let type: String
         let threadId: String

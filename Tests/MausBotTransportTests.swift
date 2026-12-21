@@ -56,6 +56,11 @@ struct MausBotTransportTests {
         precondition(MausTranscript(text: indented).text == indented)
         let unicodeList = "- 🌸 昔涟  \n\n\n- 第二项"
         precondition(MausReplyStyle.segments(unicodeList + "\n\nFinish") == [unicodeList, "Finish"])
+        let queuedReceipt = try JSONDecoder().decode(MausReceipt.self, from: Data(#"{"queued":true,"queueId":"q"}"#.utf8))
+        let snapshot = try JSONDecoder().decode(MausRoster.self, from: Data(#"{"bots":[],"botQueuedMessages":{"t":[{"queueId":"q"}]}}"#.utf8))
+        let cancelled = try JSONDecoder().decode(MausEvent.self, from: Data(#"{"kind":"bot.queued","queues":{}}"#.utf8))
+        precondition(queuedReceipt.queueId == "q" && snapshot.botQueuedMessages?["t"]?.first?.queueId == "q")
+        precondition(cancelled.queues?.isEmpty == true)
         let delta = try JSONDecoder().decode(MausEvent.self, from: Data("""
         {"kind":"runtime","event":{"type":"content.delta","threadId":"main","streamKind":"assistant_text","delta":"hi","itemId":"i"}}
         """.utf8))

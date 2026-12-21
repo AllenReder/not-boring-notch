@@ -93,7 +93,7 @@ final class MausBotStore {
     var selected: MausBot? { bots.first { $0.id == selectedID } }
     var thread: String? { selected?.main }
     var busy: Bool { sending || turnID != nil || selected?.mainActivity == "working" ||
-        thread.map { expectingReply.contains($0) } == true }
+        thread.map { expectingReply.contains($0) || outbox.hasQueuedSend($0) } == true }
     var canSend: Bool { online && !sending && draftKey.map(importing.contains) != true && !uncertain && !loading && thread != nil && loadedThread == thread &&
         (!draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !files.isEmpty) }
     var gatewayID: String? { endpoint.map { "mausbot:" + $0.key } }
@@ -194,7 +194,7 @@ final class MausBotStore {
                     // A fresh roster supersedes transient events missed while offline.
                     self.expectingReply.removeAll()
                     self.turnID = nil
-                    self.applyRoster(roster.bots)
+                    self.applyRoster(roster)
                     // Fetch authoritative history before consuming replay frames. Messages carry stable IDs.
                     if self.thread != nil { await self.reload() }
                     guard self.generation == key else { return }
@@ -236,6 +236,15 @@ final class MausBotStore {
         let visibleBots = launcherBots
         return visibleBots.first { $0.id == preferred && $0.main != nil }
             ?? visibleBots.first { $0.main != nil } ?? visibleBots.first
+    }
+
+    private func applyRoster(_ roster: MausRoster) {
+        if let queues = roster.botQueuedMessages { applyQueues(queues, reconnecting: true) }
+        applyRoster(roster.bots)
+    }
+
+    private func applyQueues(_ queues: MausQueues, reconnecting: Bool = false) {
+        outbox.reconcileQueues(queues.mapValues { Set($0.map(\.queueId)) }, reconnecting: reconnecting)
     }
 
     private func applyRoster(_ values: [MausBot]) {
@@ -295,8 +304,9 @@ final class MausBotStore {
         outbox.restore(recovery, key: draftKey)
     }
 
-    private func confirm(_ id: String, thread: String, queued: Bool = false) {
-        guard let pending = outbox.confirm(id, thread: thread, queued: queued) else { return }
+    private func confirm(_ id: String, thread: String, queueID: String? = nil) {
+        guard let pending = outbox.confirm(id, thread: thread, queueID: queueID) else { return }
+        if queueID != nil { expectingReply.remove(thread) }
         let key = pending.key
         guard let ids = pending.send.fileIDs, !ids.isEmpty else { return }
         fileDrafts[key]?.removeAll { ids.contains($0.id) }
@@ -392,10 +402,12 @@ final class MausBotStore {
                     guard !Task.isCancelled else { return }
                     expectingReply.removeAll()
                     turnID = nil
-                    applyRoster(roster.bots)
+                    applyRoster(roster)
                 }
                 if !Task.isCancelled { await reload() }
             }
+        case "bot.queued":
+            if let queues = frame.queues { applyQueues(queues) }
         case "bot":
             if let bot = frame.bot {
                 let old = thread
@@ -480,7 +492,7 @@ final class MausBotStore {
                 expectingReply.insert(thread)
                 let receipt = try await client.json(MausReceipt.self, "/api/bots/\(botID)/messages", method: "POST", body: payload)
                 guard generation == key else { return }
-                confirm(id, thread: thread, queued: receipt.queued == true && receipt.message == nil)
+                confirm(id, thread: thread, queueID: receipt.message == nil && receipt.queued == true ? receipt.queueId : nil)
                 if let row = receipt.message, self.thread == thread,
                    !messages.contains(where: { $0.id == row.id }) { append(row) }
                 else if receipt.message == nil && self.thread == thread { await reload() }
