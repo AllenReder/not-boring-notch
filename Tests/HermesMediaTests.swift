@@ -1,5 +1,6 @@
 // SOURCES: NotBoringNotch/components/Hermes/HermesMediaParts.swift
 import Foundation
+import CoreGraphics
 
 @main
 enum HermesMediaTests {
@@ -11,6 +12,31 @@ enum HermesMediaTests {
             [.text("Intro")], [.image("photo.png")], [.audio("one.m4a")],
             [.audio("two.opus")], [.file("notes.pdf"), .text("End")],
         ])
+        let first = Part.image("1.png"), second = Part.image("2.png")
+        let caption = Part.text("caption")
+        precondition(Part.bubbles([first, second, caption, first, second, .audio("voice.wav"), first])
+            == [[first, second], [caption], [first, second], [.audio("voice.wav")], [first]])
+        for count in 1...9 {
+            for width in [CGFloat(220), 320, 400] {
+                let frames = ChatAlbumLayout.frames(count: count, width: width)
+                precondition(frames.count == count)
+                for (i, frame) in frames.enumerated() {
+                    precondition(frame.width > 0 && frame.height > 0 && frame.minX >= 0 && frame.maxX <= width + 0.01)
+                    precondition(frame.minY >= 0 && frame.maxY <= 380)
+                    precondition(!frames.prefix(i).contains { $0.intersects(frame) })
+                }
+            }
+        }
+        struct Row: Identifiable { let id: Int }
+        let rows = (0..<10).map(Row.init)
+        let batches = ChatPhotoRuns(rows) { row in
+            if row.id == 3 { return nil }
+            return .init(sender: row.id < 2 ? "user" : "bot", turn: row.id < 6 ? "a" : "b",
+                         date: Date(timeIntervalSince1970: Double(row.id < 8 ? row.id : row.id + 10)))
+        }
+        precondition(batches.rows.map(\.id) == [0, 2, 3, 4, 6, 8])
+        precondition(batches.albums[0]?.map(\.id) == [0, 1])
+        precondition(batches.albums[6]?.map(\.id) == [6, 7])
         precondition(Part.bubbles([]).isEmpty)
         precondition(Part.bubbles([.audio("one.m4a")]) == [[.audio("one.m4a")]])
         let reply = Part.reply("**Ready**\nMEDIA:note.m4a")

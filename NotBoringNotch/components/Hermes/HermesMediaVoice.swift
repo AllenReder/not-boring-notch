@@ -41,7 +41,6 @@ struct ChatMediaVoice: View {
                     controls.padding(.horizontal, 12).padding(.vertical, 9)
                         .background(bubbleFill, in: RoundedRectangle(cornerRadius: 15))
                         .replyOrigin(previewElement)
-                        .id(clip != nil)
                 } else {
                     controls
                 }
@@ -87,24 +86,23 @@ struct ChatMediaVoice: View {
     }
 
     private func details(elapsed: TimeInterval) -> some View {
-        waveform(elapsed: elapsed)
-            .frame(height: Self.buttonSize)
-            // Labels use the bubble's lower inset, never the height of the player.
-            .overlay(alignment: .bottom) {
-                HStack(spacing: 6) {
-                    if transcript != nil {
-                        Button { showingTranscript.toggle() } label: {
-                            badge(Text(showingTranscript ? "Hide transcript" : "Show transcript"))
-                        }
-                        .buttonStyle(.plain)
-                    }
-                    Spacer(minLength: 0)
-                    badge(durationLabel(elapsed: elapsed))
-                        .allowsHitTesting(false)
-                }
-                .padding(.horizontal, -5)
-                .offset(y: 5)
+        HStack(spacing: 4) {
+            GeometryReader { area in
+                waveform(elapsed: elapsed, width: area.size.width)
+                    .allowsHitTesting(previewElement == nil)
             }
+            .frame(height: 23)
+            badge(durationLabel(elapsed: elapsed)).fixedSize()
+            if transcript != nil {
+                let label = showingTranscript ? Text("Hide transcript") : Text("Show transcript")
+                Button { showingTranscript.toggle() } label: {
+                    Image(systemName: showingTranscript ? "text.bubble.fill" : "text.bubble")
+                        .frame(width: 26, height: 28).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain).help(label).accessibilityLabel(label)
+            }
+        }
+        .frame(height: Self.buttonSize)
     }
 
     private func durationLabel(elapsed: TimeInterval) -> Text {
@@ -128,7 +126,7 @@ struct ChatMediaVoice: View {
         return playing ? Text("Pause voice message") : Text("Play voice message")
     }
 
-    private func waveform(elapsed: TimeInterval) -> some View {
+    private func waveform(elapsed: TimeInterval, width: CGFloat) -> some View {
         let levels = clip?.levels ?? []
         let progress = clip.map { elapsed / $0.duration } ?? 0
         return Canvas { context, size in
@@ -146,8 +144,7 @@ struct ChatMediaVoice: View {
         .frame(height: 23)
         .contentShape(Rectangle())
         .gesture(DragGesture(minimumDistance: 0).onChanged { event in
-            guard let clip else { return }
-            let width = Self.width - Self.buttonSize - Self.controlSpacing
+            guard let clip, width > 0 else { return }
             clip.seek(to: clip.duration * event.location.x / width)
         })
         .accessibilityElement()
@@ -177,14 +174,7 @@ struct ChatMediaVoice: View {
         do {
             let bytes = try await source.data()
             try Task.checkCancellation()
-            // Decode exactly the retrieved bytes, with an ephemeral file only
-            // for the bounded waveform sampler. The player owns its data.
-            let ext = (source.path as NSString).pathExtension.lowercased()
-            let suffix = ["wav", "mp3", "m4a", "aac", "ogg", "opus", "flac"].contains(ext) ? ext : "m4a"
-            let url = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString).appendingPathExtension(suffix)
-            defer { try? FileManager.default.removeItem(at: url) }
-            try bytes.write(to: url, options: .withoutOverwriting)
-            let waveform = await Self.waveform(url)
+            let waveform = try await Self.sample(bytes, path: source.path)
             try Task.checkCancellation()
             guard source.isCurrent() else { return }
             let player = try AVAudioPlayer(data: bytes)
@@ -194,6 +184,15 @@ struct ChatMediaVoice: View {
         } catch {
             if !Task.isCancelled { loadFailed = true }
         }
+    }
+
+    @concurrent private static func sample(_ bytes: Data, path: String) async throws -> [CGFloat] {
+        let ext = (path as NSString).pathExtension.lowercased()
+        let suffix = ["wav", "mp3", "m4a", "aac", "ogg", "opus", "flac"].contains(ext) ? ext : "m4a"
+        let url = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString).appendingPathExtension(suffix)
+        defer { try? FileManager.default.removeItem(at: url) }
+        try bytes.write(to: url, options: .withoutOverwriting)
+        return await waveform(url)
     }
 
     /// Sample a bounded window per bar instead of decoding an entire long recording.

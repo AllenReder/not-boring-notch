@@ -9,7 +9,7 @@ import Combine
 import Defaults
 import SwiftUI
 
-class NotchViewModel: NSObject, ObservableObject {
+class NotchViewModel: NSObject, ObservableObject, ChatExpansionTarget {
     @ObservedObject var coordinator = NotchViewCoordinator.shared
     @ObservedObject var detector = FullscreenMediaDetector.shared
 
@@ -61,7 +61,13 @@ class NotchViewModel: NSObject, ObservableObject {
     @Published private(set) var chatExpanded = false
     @Published private var previewHeight: CGFloat = 300
 
+    private var previewSession: String?
+    private var previewRevision: String?
+    private var sentDuringVisit = false
+
     func resetChatPreview() {
+        previewRevision = nil
+        sentDuringVisit = false
         // Reuse the measured height on rapid reopens instead of springing to
         // a placeholder and immediately changing the target again.
         if chatExpanded { chatExpanded = false }
@@ -74,12 +80,24 @@ class NotchViewModel: NSObject, ObservableObject {
 
     func measureChat(_ layout: ChatPreviewMetrics) {
         guard notchState == .open, currentView == .chat, !chatExpanded, !presentingChatPanel,
-              let height = layout.height, height != previewHeight else { return }
-        previewHeight = height
+              let height = layout.height else { return }
+        if previewSession != layout.session {
+            previewSession = layout.session
+            sentDuringVisit = false
+        } else if let previous = previewRevision, let revision = layout.sendRevision, previous != revision {
+            sentDuringVisit = true
+        }
+        previewRevision = layout.sendRevision
+        let target = min(chatLimit.height, sentDuringVisit ? max(previewHeight, height) : height)
+        if target != previewHeight { previewHeight = target }
+    }
+
+    var chatLimit: CGSize {
+        HermesChatLayout.size(on: getScreenFrame(screenUUID)?.size, preferred: HermesAppearance.shared.preferredSize)
     }
 
     var chatSize: CGSize {
-        let limit = HermesChatLayout.size(on: getScreenFrame(screenUUID)?.size, preferred: HermesAppearance.shared.preferredSize)
+        let limit = chatLimit
         return CGSize(width: limit.width, height: chatExpanded ? limit.height : min(limit.height, previewHeight))
     }
 

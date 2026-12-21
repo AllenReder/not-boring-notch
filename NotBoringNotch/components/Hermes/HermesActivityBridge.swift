@@ -157,8 +157,7 @@ final class HermesActivityBridge: ObservableObject {
                let session = thread.storedSessionID, AgentAlert.plain(text) == alert.preview {
                 let parts = HermesMediaParts.split(text, item: item, chat: thread).parts
                 let owner = ChannelNotification.ReplyPart.Owner.hermes(session: session, profile: contact.details?.profile ?? contact.id)
-                notice.setReplyParts(HermesMediaParts.bubbles(parts).enumerated().compactMap { index, group in
-                    guard let first = group.first else { return nil }
+                notice.setReplyParts(parts.enumerated().map { index, first in
                     let kind: ChannelNotification.ReplyPart.Kind
                     switch first {
                     case .image(let path): kind = .image(path)

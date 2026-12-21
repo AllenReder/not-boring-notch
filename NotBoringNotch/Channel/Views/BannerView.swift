@@ -93,6 +93,7 @@ struct ScrollableBannerText: View {
 }
 
 struct BannerView: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @EnvironmentObject var vm: NotchViewModel
     let notification: ChannelNotification
 
@@ -153,7 +154,8 @@ struct BannerView: View {
             case .voice: 294
             }
         }
-        let content = widths.max() ?? (ScrollableBannerText.measureWidth(text, size: 15) + 24)
+        let tiles = min(4, notification.replyGroups.map(\.count).max() ?? 0)
+        let content = max(CGFloat(tiles * 76 - 4), widths.max() ?? (ScrollableBannerText.measureWidth(text, size: 15) + 24))
         return max(header, min(480, content + 2 * peekInset))
     }
 
@@ -183,7 +185,7 @@ struct BannerView: View {
         .padding(.horizontal, Self.peekInset)
         .padding(.bottom, 10)
         .contentTransition(.opacity)
-        .animation(.easeOut(duration: 0.18), value: notification.replyParts)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: notification.replyParts)
     }
 
     var body: some View {

@@ -33,6 +33,7 @@ private struct PreviewHost: View {
                 HermesChatView(onClose: { fatalError("Unexpected close") })
                     .environment(HermesAttachmentPicker()).environment(HermesImagePreview())
                     .environment(\.chatPreview, preview.active)
+                    .environment(\.chatPreviewLimit, preview.limit)
                     .transition(.identity)
             }
         }
@@ -242,6 +243,24 @@ enum HermesHistoryTests {
             return fresh.bounds.height > 400 && visibleRows(in: fresh) == [52] &&
                 abs(doc.bounds.maxY - fresh.documentVisibleRect.maxY) <= 6
         }
+        // A long turn of many short bubbles should not force the whole
+        // transcript to mount just to discover that the last turn overflows.
+        preview.open = false
+        try await wait { transcript() == nil }
+        let many = [HistoryMessage(role: "user", text: "Question")] +
+            (1...60).map { HistoryMessage(role: "assistant", text: "Reply \($0)") }
+        chat.state = ThreadState(history: many, running: false)
+        rows = Dictionary(uniqueKeysWithValues: chat.state.items.enumerated().map { ($0.element.id, $0.offset + 1) })
+        preview.height = 260
+        preview.open = true
+        try await wait {
+            guard let fresh = transcript(), let doc = fresh.documentView else { return false }
+            return fresh.bounds.height > 400 && visibleRows(in: fresh).last == 61 &&
+                abs(doc.bounds.maxY - fresh.documentVisibleRect.maxY) <= 6
+        }
+        let mounted = descendants(host).compactMap { $0 as? HermesHistoryMarker.Marker }
+        precondition(mounted.count < 40, "Mounted \(mounted.count) messages for a bounded viewport")
+        print("Passed: bounded initial layout for a long multi-message turn")
         print("Passed: whole short turn, oversized reply at bottom, wheel continuity, reopening and anchored pagination")
     }
 }

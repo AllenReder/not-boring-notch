@@ -85,14 +85,33 @@ struct ChannelNotification: Codable, Equatable, Hashable, Identifiable {
         let owner: Owner
         let id: ID
         let kind: Kind
+        var isImage: Bool { if case .image = kind { true } else { false } }
     }
     var replyParts: [ReplyPart] = []
     var earlierPartCount = 0
 
+    // Budget the banner by visual blocks, so a caption survives an album.
+    private static func groups(_ parts: [ReplyPart]) -> [[ReplyPart]] {
+        var result: [[ReplyPart]] = []
+        for part in parts {
+            if part.isImage, result.last?.last?.isImage == true {
+                result[result.count - 1].append(part)
+            } else { result.append([part]) }
+        }
+        return result
+    }
+
+    var replyGroups: [[ReplyPart]] { Self.groups(replyParts) }
+
+    private mutating func keepLatest(_ parts: [ReplyPart], earlier: Int) {
+        let groups = Self.groups(parts)
+        earlierPartCount = earlier + max(0, groups.count - 2)
+        replyParts = groups.suffix(2).flatMap { $0 }
+    }
+
     mutating func setReplyParts(_ parts: [ReplyPart]) {
         guard !parts.isEmpty else { return }
-        earlierPartCount = max(0, parts.count - 2)
-        replyParts = Array(parts.suffix(2))
+        keepLatest(parts, earlier: 0)
         body = String(parts.map { part -> String in
             switch part.kind {
             case .text(let text): text
@@ -110,8 +129,9 @@ struct ChannelNotification: Codable, Equatable, Hashable, Identifiable {
         var result = self
         let prior = previous.replyParts.filter { $0.id.message != first.id.message }
         let parts = prior + replyParts
-        result.earlierPartCount += previous.earlierPartCount + max(0, parts.count - 2)
-        result.replyParts = Array(parts.suffix(2))
+        if earlierPartCount == 0 {
+            result.keepLatest(parts, earlier: previous.earlierPartCount)
+        }
         return result
     }
 

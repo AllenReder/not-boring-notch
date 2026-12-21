@@ -8,10 +8,12 @@ enum HermesMediaParts: Equatable {
     case audio(String)
     case file(String)
 
+    var isImage: Bool { if case .image = self { true } else { false } }
+
     /// Images need an independent background so a transparent attachment
     /// never removes the fill underneath its caption.
     static func bubbles(_ parts: [Self]) -> [[Self]] {
-        TelegramBubbleGrouping.separate(parts) { part in
+        TelegramBubbleGrouping.separate(parts, image: \.isImage) { part in
             switch part {
             case .audio, .image: true
             case .text, .file: false
@@ -169,18 +171,77 @@ enum HermesMediaParts: Equatable {
 }
 
 
-/// Media grouping is a product rule, independent of the provider's attachment
-/// encoding. Images and voice notes get separate bubbles in message order.
+/// Each run of images owns a surface. Voice notes stay independent and
+/// captions never inherit the transparency of a neighbouring sticker.
 enum TelegramBubbleGrouping {
-    static func separate<Part>(_ parts: [Part], when separate: (Part) -> Bool) -> [[Part]] {
-        var groups: [[Part]] = [], body: [Part] = []
+    static func separate<Part>(_ parts: [Part], image: (Part) -> Bool,
+                               when separate: (Part) -> Bool) -> [[Part]] {
+        var groups: [[Part]] = []
         for part in parts {
-            if separate(part) {
-                if !body.isEmpty { groups.append(body) }
-                groups.append([part]); body = []
-            } else { body.append(part) }
+            if let previous = groups.last?.last,
+               image(part) ? image(previous) : !separate(part) && !separate(previous) {
+                groups[groups.count - 1].append(part)
+            } else {
+                groups.append([part])
+            }
         }
-        if !body.isEmpty { groups.append(body) }
         return groups
+    }
+}
+
+/// Reserve tile frames before any bytes arrive. Neither download order nor
+/// a failed image changes the row height or the reading position.
+enum ChatAlbumLayout {
+    static func frames(count: Int, width: CGFloat) -> [CGRect] {
+        guard count > 0, width > 12 else { return [] }
+        let gap: CGFloat = 3
+        let height = min(380, width * (count <= 2 ? 0.5 : count <= 6 ? 0.74 : 0.96))
+        if count == 3 {
+            let side = (height - gap) / 2
+            return [CGRect(x: 0, y: 0, width: width - side - gap, height: height),
+                    CGRect(x: width - side, y: 0, width: side, height: side),
+                    CGRect(x: width - side, y: side + gap, width: side, height: side)]
+        }
+        let rows = count <= 2 ? 1 : count <= 6 ? 2 : 3
+        let rowHeight = (height - gap * CGFloat(rows - 1)) / CGFloat(rows)
+        return (0..<rows).flatMap { row -> [CGRect] in
+            let columns = count / rows + (row < count % rows ? 1 : 0)
+            let w = (width - gap * CGFloat(columns - 1)) / CGFloat(columns)
+            return (0..<columns).map { column in
+                CGRect(x: CGFloat(column) * (w + gap), y: CGFloat(row) * (rowHeight + gap),
+                       width: w, height: rowHeight)
+            }
+        }
+    }
+}
+
+/// A presentation-only index. Keep original messages for per-tile actions,
+/// and keep the first row ID stable as another photo joins the batch.
+struct ChatPhotoRuns<Row: Identifiable> {
+    struct Stamp: Equatable {
+        let sender: String
+        let turn: String?
+        let date: Date
+    }
+    private(set) var rows: [Row] = []
+    private(set) var albums: [Row.ID: [Row]] = [:]
+
+    init(_ input: [Row], stamp: (Row) -> Stamp?) {
+        var first: Stamp?
+        var last: Date?
+        rows.reserveCapacity(input.count)
+        for row in input {
+            let current = stamp(row)
+            if let start = first, let current, let last, let head = rows.last,
+               start.sender == current.sender, start.turn == current.turn,
+               current.date >= last, current.date.timeIntervalSince(start.date) <= 6,
+               Calendar.current.isDate(current.date, inSameDayAs: start.date) {
+                albums[head.id, default: [head]].append(row)
+            } else {
+                rows.append(row)
+                first = current
+            }
+            last = current?.date
+        }
     }
 }

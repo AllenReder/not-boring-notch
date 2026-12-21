@@ -143,6 +143,12 @@ struct HermesNotificationTests {
             })
             return reply
         }
+        let album = notice("images", [.text("Caption")] + (1...6).map { .image("\($0).png") })
+        precondition(album.replyGroups.map(\.count) == [1, 6] && album.earlierPartCount == 0)
+        let appended = notice("last", [.image("7.png")], delay: 1).combiningReply(with: album)
+        precondition(appended.replyGroups.map(\.count) == [1, 7])
+        precondition(appended.replyParts.last?.id.message == "last")
+        precondition(privatePrefs.applying(to: appended)?.replyParts.isEmpty == true)
         let image = notice("image", [.image("private.png")])
         precondition(image.chatReplyPreview != nil)
         let encoded = try JSONEncoder().encode(image)

@@ -11,14 +11,34 @@ import UniformTypeIdentifiers
 final class HermesAttachmentPicker {
     private final class Request {
         weak var recipient: ChatThread?
-        var panel: NSOpenPanel?
+        var panel: NSSavePanel?
 
-        init(_ chat: ChatThread) { recipient = chat }
+        init(_ chat: ChatThread? = nil) { recipient = chat }
     }
 
     private var current: Request?
 
     var isActive: Bool { current != nil }
+
+    /// Companion file dialogs use the same focus guard as the image picker.
+    func present(_ panel: NSSavePanel, completion: @escaping @MainActor () async -> Void) {
+        guard !isActive, !ChatVoiceRecorder.requestingPermission else { return }
+        let request = Request()
+        request.panel = panel
+        current = request
+        let owner = NSApp.keyWindow
+        panel.begin { [weak self, weak request, weak owner] response in
+            Task { @MainActor in
+                guard let self, let request, self.current === request else { return }
+                if response == .OK { await completion() }
+                guard self.current === request else { return }
+                self.current = nil
+                guard let owner, owner.isVisible, NSApp.isActive,
+                      NSApp.keyWindow == nil || NSApp.keyWindow === panel || NSApp.keyWindow === owner else { return }
+                owner.makeKey()
+            }
+        }
+    }
 
     func begin(for chat: ChatThread, canPresent: @escaping () -> Bool,
                present: @escaping (NSOpenPanel) -> Void) {
@@ -500,7 +520,7 @@ struct ChatDraftImage: View {
             .resizable().scaledToFill().frame(width: 46, height: 40)
             .clipShape(RoundedRectangle(cornerRadius: 9))
             .contentShape(Rectangle())
-            .onTapGesture(count: 2) { open() }
+            .onTapGesture { open() }
             .accessibilityLabel(Text(verbatim: name))
             .accessibilityAction { open() }
             .help(Text(verbatim: name))

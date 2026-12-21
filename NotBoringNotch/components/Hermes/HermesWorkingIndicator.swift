@@ -22,17 +22,19 @@ struct HermesWorkingIndicator: View {
     let style: HermesAppearance.Indicator
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    @Environment(\.chatActive) private var active
+
     var body: some View {
         Group {
             if style == .system {
-                if reduceMotion {
+                if reduceMotion || !active {
                     Image(systemName: "ellipsis")
                 } else {
                     ProgressView().controlSize(.small)
                 }
             } else {
                 // Keep redraws local to the icon. No timer lives in the conversation or store.
-                TimelineView(.animation(minimumInterval: 1.0 / 24, paused: reduceMotion)) { tick in
+                TimelineView(.animation(minimumInterval: 1.0 / 24, paused: reduceMotion || !active)) { tick in
                     HermesIndicatorFrame(style: style, time: reduceMotion ? 0.4 : tick.date.timeIntervalSinceReferenceDate)
                 }
                 .frame(width: 22, height: 22)
@@ -46,8 +48,9 @@ struct HermesWorkingIndicator: View {
 struct HermesIndicatorFrame: View {
     let style: HermesAppearance.Indicator
     let time: Double
-    private let sky = Color(red: 0.41, green: 0.80, blue: 1)
-    private let ice = Color(red: 0.83, green: 0.98, blue: 1)
+    @Environment(\.hermesDarkInk) private var darkInk
+    private var sky: Color { darkInk ? .blue : Color(red: 0.41, green: 0.80, blue: 1) }
+    private var ice: Color { darkInk ? .indigo : Color(red: 0.83, green: 0.98, blue: 1) }
 
     var body: some View {
         Canvas { context, size in

@@ -70,6 +70,15 @@ struct MausBotTransportTests {
         let uploaded = MausUploadedFile(path: "/api/attachments/abc.png", mime: "image/png", bytes: 3, name: nil)
         let rendered = MausTranscript(text: "caption\n" + uploaded.tag(for: file))
         precondition(rendered.text == "caption" && rendered.files.first?.name == "A & B.png")
+        func photoRow(_ extra: String) throws -> MausMessage {
+            try JSONDecoder().decode(MausMessage.self, from: Data("""
+            {"id":"photo","role":"bot","kind":"text","attachments":[{"kind":"image","path":"a.png","mime":"image/png"}]\(extra)}
+            """.utf8))
+        }
+        let photos = try ["", #","text":"caption""#, #","replyToId":"other""#,
+                          #","reactions":[{"emoji":"👀","by":"user"}]"#].map(photoRow)
+        precondition(photos[0].albumFiles?.count == 1)
+        precondition(photos.dropFirst().allSatisfy { $0.albumFiles == nil })
         let literal = MausTranscript(text: "```xml\n" + uploaded.tag(for: file) + "\n```")
         precondition(literal.files.isEmpty)
         let digest = try JSONDecoder().decode(MausMessage.self, from: Data("""

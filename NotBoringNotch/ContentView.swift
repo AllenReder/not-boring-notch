@@ -259,6 +259,7 @@ struct ContentView: View {
                 mainLayout
                     .frame(height: vm.notchState == .open ? surface.height : nil, alignment: .top)
                     .environment(\.chatPreview, chatOpen && !vm.chatExpanded)
+                    .environment(\.chatPreviewLimit, previewing ? vm.chatLimit.height : HermesChatLayout.maximum.height)
                     .measureChatPreview(\.surface, when: previewing)
                     .onPreferenceChange(ChatPreviewMetrics.self) { vm.measureChat($0) }
                     // The panel hit region uses the destination while open.
@@ -388,8 +389,8 @@ struct ContentView: View {
         }
         .padding(.bottom, 8)
         .frame(maxWidth: windowSize.width, maxHeight: windowSize.height, alignment: .top)
-        .replyOverlay(replyMotion, enabled: chatOpen && !reduceMotion)
         .compositingGroup()
+        .replyOverlay(replyMotion, enabled: chatOpen && !reduceMotion)
         .scaleEffect(
             x: gestureScale,
             y: gestureScale,
@@ -448,11 +449,8 @@ struct ContentView: View {
                 PortableChatSlot(active: chatVisit != nil) {
                     if let chatVisit, vm.owns(chatVisit) { vm.close() }
                 }
-                .background {
-                    if chatVisit != nil && !vm.chatExpanded && !vm.presentingChatPanel {
-                        ChatScrollTrigger { vm.expandChat() }
-                    }
-                }
+                .environment(\.expandTranscript, chatVisit != nil && !vm.chatExpanded && !vm.presentingChatPanel
+                    ? vm : nil)
                 .environment(vm.attachmentPicker)
                 .environment(vm.imagePreview)
                 .opacity(vm.presentingChatPanel ? 0 : 1)
@@ -965,33 +963,4 @@ struct GeneralDropTargetDelegate: DropDelegate {
     return ContentView()
         .environmentObject(vm)
         .frame(width: vm.notchSize.width, height: vm.notchSize.height)
-}
-
-/// Observe the first vertical wheel movement even when the recent messages
-/// fit without scrolling. Leave the event intact for the native scroll view.
-private struct ChatScrollTrigger: NSViewRepresentable {
-    let expand: () -> Void
-
-    func makeNSView(context: Context) -> Observer {
-        let view = Observer()
-        view.monitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak view] event in
-            guard let view, let window = view.window, event.window === window,
-                  event.momentumPhase.isEmpty,
-                  abs(event.scrollingDeltaY) > max(0.2, abs(event.scrollingDeltaX)),
-                  view.visibleRect.contains(view.convert(event.locationInWindow, from: nil)) else { return event }
-            expand()
-            return event
-        }
-        return view
-    }
-
-    func updateNSView(_ view: Observer, context: Context) {}
-    static func dismantleNSView(_ view: Observer, coordinator: ()) {
-        if let monitor = view.monitor { NSEvent.removeMonitor(monitor) }
-    }
-
-    final class Observer: NSView {
-        var monitor: Any?
-        override func hitTest(_ point: NSPoint) -> NSView? { nil }
-    }
 }

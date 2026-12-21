@@ -25,12 +25,18 @@ private struct BotOrderEditor: View {
     let gateway: String
     let bots: [ChatSettingsBot]
     let order: HermesBotOrder
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Namespace private var list
     @State private var frames: [String: CGRect] = [:]
     @GestureState private var drag: (id: String, location: CGPoint)?
 
     private func destination(at point: CGPoint, in visible: [ChatSettingsBot]) -> Int? {
-        visible.indices.first { index in
+        guard let first = visible.first, let last = visible.last,
+              let top = frames[first.id], let bottom = frames[last.id],
+              point.x >= top.minX - 8, point.x <= top.maxX + 8 else { return nil }
+        if point.y < top.minY { return 0 }
+        if point.y > bottom.maxY { return visible.count - 1 }
+        return visible.indices.first { index in
             guard let frame = frames[visible[index].id] else { return false }
             return frame.insetBy(dx: -8, dy: -1).contains(point)
         }
@@ -142,6 +148,10 @@ private struct BotOrderEditor: View {
         }
         .buttonStyle(.plain)
         .contentShape(Rectangle())
+        .accessibilityActions {
+            if index > 0 { Button("Move up") { move(bot.id, to: visible[index - 1].id) } }
+            if index + 1 < visible.count { Button("Move down") { move(bot.id, to: visible[index + 1].id) } }
+        }
         .contextMenu {
             Button("Move up") { move(bot.id, to: visible[index - 1].id) }.disabled(index == 0)
             Button("Move down") { move(bot.id, to: visible[index + 1].id) }.disabled(index + 1 == visible.count)
@@ -163,7 +173,7 @@ private struct BotOrderEditor: View {
     private func update(_ edit: (inout HermesBotOrder) -> Void) {
         var value = ChatCoordinator.shared.botOrder
         edit(&value)
-        withAnimation(.snappy) { ChatCoordinator.shared.setBotOrder(value, for: gateway) }
+        withAnimation(reduceMotion ? nil : .snappy) { ChatCoordinator.shared.setBotOrder(value, for: gateway) }
     }
 
     private func toggleHidden(_ bot: ChatSettingsBot) {

@@ -31,6 +31,7 @@ struct HermesChatSlot: View {
         let cached = reusable
         if active || cached != nil {
             HermesChatView(onClose: onClose, active: active, cached: cached)
+                .environment(\.chatActive, active)
                 .onGeometryChange(for: CGSize.self) { $0.size } action: { measured in
                     if active, measured.width > 0 && measured.height > 0 { size = measured }
                 }
@@ -262,13 +263,28 @@ private struct HermesHistory: View {
         let state = chat.state
         let messagesOnly = HermesAppearance.shared.messagesOnly
         let items = messagesOnly ? state.items.filter(\.isChatMessage) : state.items
-        TelegramHistory(rows: items, session: chat.storedSessionID,
+        let batches = ChatPhotoRuns(items) { item in
+            guard item.reactions.isEmpty, let date = item.date, chat.storedSessionID != nil else { return nil }
+            let text: String, sender: String
+            switch item.content {
+            case .assistant(let body): text = body; sender = "assistant"
+            case .user(let body): text = body; sender = "user"
+            default: return nil
+            }
+            // Only inspect explicit media lines. Ordinary history stays cheap.
+            guard text.hasPrefix("@image:") || text.hasPrefix("MEDIA:") ||
+                    text.hasPrefix("![") || text.hasPrefix("[Image attached at:") else { return nil }
+            let parts = HermesMediaParts.split(text, item: item, chat: chat).parts
+            guard !parts.isEmpty, parts.allSatisfy(\.isImage) else { return nil }
+            return .init(sender: sender, turn: nil, date: date)
+        }
+        TelegramHistory(rows: batches.rows, session: chat.storedSessionID,
                         sendRevision: String(chat.sends), hasEarlier: false, loadingEarlier: false,
                         hasLive: !state.draft.isEmpty || state.isRunning,
                         isUser: Self.isUser, flightID: { .hermes($0.id) },
                         loadEarlier: {}, onFollowing: { _ in },
                         row: { item, previous, next in
-            HermesMessage(item: item, previous: previous, next: next, chat: chat, bot: bot)
+            HermesMessage(item: item, previous: previous, next: next, chat: chat, bot: bot, album: batches.albums[item.id])
         }, live: {
             HermesBubble(bot: bot, outgoing: false) {
                 if !state.draft.isEmpty {
@@ -329,6 +345,8 @@ struct ChatPreviewMetrics: PreferenceKey, Equatable {
     var viewport: CGFloat = 0
     var recent: CGFloat = 0
     var hasMessages = false
+    var session: String?
+    var sendRevision: String?
     static let defaultValue = Self()
 
     static func reduce(value: inout Self, nextValue: () -> Self) {
@@ -336,6 +354,8 @@ struct ChatPreviewMetrics: PreferenceKey, Equatable {
         value.surface += next.surface
         value.viewport += next.viewport
         value.recent += next.recent
+        value.session = next.session ?? value.session
+        value.sendRevision = next.sendRevision ?? value.sendRevision
         value.hasMessages = value.hasMessages || next.hasMessages
     }
 
@@ -346,8 +366,13 @@ struct ChatPreviewMetrics: PreferenceKey, Equatable {
     }
 }
 
+protocol ChatExpansionTarget: AnyObject { @MainActor func expandChat() }
+
 extension EnvironmentValues {
     @Entry var chatPreview = false
+    @Entry var chatPreviewLimit = HermesChatLayout.maximum.height
+    @Entry var expandTranscript: (any ChatExpansionTarget)? = nil
+    @Entry var chatActive = true
 }
 
 extension View {
@@ -390,6 +415,10 @@ struct TelegramHistory<Row: Identifiable, RowContent: View, LiveContent: View, E
     @ViewBuilder let empty: () -> EmptyContent
     @Environment(HermesSendFlight.self) private var flight
     @Environment(\.chatPreview) private var previewing
+    @Environment(\.expandTranscript) private var expand
+    @Environment(\.chatPreviewLimit) private var previewLimit
+    @State private var tailCount = 5
+    @State private var measuredTurn: CGFloat = 0
     @State private var history = HermesHistoryWindow()
     @State private var following = true
     @State private var position = ScrollPosition(edge: .bottom)
@@ -404,14 +433,12 @@ struct TelegramHistory<Row: Identifiable, RowContent: View, LiveContent: View, E
     }
 
     var body: some View {
-        // Size the viewport from the latest turn, without replacing the
-        // scroll document or changing row IDs during the first wheel event.
-        let lastPair = rows.count - 2
+        // Keep a small, exactly measured suffix mounted even if the opening
+        // viewport is only one line tall. Grow it only for short rows in a
+        // longer turn. Older pages never participate in preview measurement.
         let turnStart = HermesChatLayout.previewStart(in: rows, hasLive: hasLive, isUser: isUser)
-        // Lay out one page exactly, including the latest turn. Lazy height
-        // estimates for offscreen rows can change during a resize and move
-        // the reader by hundreds of points without any extra wheel input.
-        let start = min(history.start(for: rows.count), turnStart)
+        let tail = max(0, rows.count - tailCount)
+        let start = min(history.start(for: rows.count), tail)
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 if start > 0 || hasEarlier {
@@ -445,42 +472,17 @@ struct TelegramHistory<Row: Identifiable, RowContent: View, LiveContent: View, E
                     .frame(maxWidth: .infinity)
                     .padding(.top, 4).padding(.bottom, 6)
                 }
-                VStack(alignment: .leading, spacing: 0) {
-                    ForEach(rows.enumerated().dropFirst(start), id: \.element.id) { index, item in
-                        let next = index + 1 < rows.count ? rows[index + 1] : nil
-                        // A single message can produce several bubbles (including
-                        // nested code scroll views). Give the stack one stable
-                        // child and one measured height per message ID.
-                        VStack(alignment: .leading, spacing: 0) {
-                            row(item, index > start ? rows[index - 1] : nil, next)
+                if start == tail {
+                    recentRows(from: tail, start: start, turnStart: turnStart)
+                        .scrollTargetLayout()
+                } else {
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        ForEach(rows.enumerated().dropFirst(start).prefix(tail - start), id: \.element.id) { index, item in
+                            message(index, item, start: start, measure: false)
                         }
-                            .fixedSize(horizontal: false, vertical: true)
-                            .measureChatPreview(\.recent, when: previewing && index >= turnStart)
-                            .background {
-                                if pageAnchor == item.id { PageAnchor(id: item.id, pending: $pageAnchor).allowsHitTesting(false) }
-                            }
-                            .offset(y: flightID(item) == flight.active?.target ? 0 : flight.historyOffset)
-                            .onGeometryChange(for: CGFloat.self) { proxy in
-                                index >= lastPair ? proxy.frame(in: .named(FlightSpace.chat)).maxY : 0
-                            } action: { before, after in
-                                if let next, let id = flightID(next), flight.active?.target == id, before > 0 {
-                                    flight.moveHistory(by: before - after)
-                                }
-                            }
+                        recentRows(from: tail, start: start, turnStart: turnStart)
                     }
-                }
-                .scrollTargetLayout()
-                if hasLive {
-                    VStack(alignment: .leading, spacing: 0) { live() }
-                        .fixedSize(horizontal: false, vertical: true)
-                        .measureChatPreview(\.recent, when: previewing)
-                        .offset(y: flight.historyOffset)
-                        .background {
-                            LiveReplyAnchor { following && !scrolling }.allowsHitTesting(false)
-                        }
-                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { previous, current in
-                            if following && !scrolling && current > previous { position.scrollTo(edge: .bottom) }
-                        }
+                    .scrollTargetLayout()
                 }
             }
             .padding(.horizontal, 3).padding(.bottom, 6)
@@ -488,7 +490,16 @@ struct TelegramHistory<Row: Identifiable, RowContent: View, LiveContent: View, E
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .measureChatPreview(\.viewport, when: previewing)
         .transformPreference(ChatPreviewMetrics.self) { metrics in
+            // LazyVStack can discard preferences when its visible children
+            // change. Publish the completed measurement from the viewport.
+            metrics.recent = previewing ? measuredTurn : 0
+            metrics.session = session
+            metrics.sendRevision = sendRevision
             metrics.hasMessages = previewing && (!rows.isEmpty || hasLive)
+        }
+        .background { if let expand { ChatScrollTrigger(expand: expand.expandChat) } }
+        .accessibilityActions {
+            if let expand { Button("Expand chat", action: expand.expandChat) }
         }
         .overlay { empty() }
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(FlightSpace.chat)) } action: { frame in
@@ -542,7 +553,7 @@ struct TelegramHistory<Row: Identifiable, RowContent: View, LiveContent: View, E
             if showing { resetPosition() }
             else { flight.cancel() }
         }
-        .onChange(of: session) { history.reset(); resetPosition() }
+        .onChange(of: session) { measuredTurn = 0; tailCount = 5; history.reset(); resetPosition() }
         .onChange(of: HermesAppearance.shared.messagesOnly) { history.reset(); resetPosition() }
         .onChange(of: rows.isEmpty) { _, empty in if empty { history.reset(); resetPosition() } }
         .onChange(of: sendRevision) { jumpToLatest() }
@@ -561,6 +572,61 @@ struct TelegramHistory<Row: Identifiable, RowContent: View, LiveContent: View, E
                 .buttonStyle(.plain).padding(.bottom, 4)
             }
         }
+    }
+
+    private func recentRows(from tail: Int, start: Int, turnStart: Int) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(rows.enumerated().dropFirst(tail), id: \.element.id) { index, item in
+                message(index, item, start: start, measure: previewing && index >= turnStart)
+            }
+            if hasLive {
+                VStack(alignment: .leading, spacing: 0) { live() }
+                    .fixedSize(horizontal: false, vertical: true)
+                    .measureChatPreview(\.recent, when: previewing)
+                    .offset(y: flight.historyOffset)
+                    .background {
+                        LiveReplyAnchor { following && !scrolling }.allowsHitTesting(false)
+                    }
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { previous, current in
+                        if following && !scrolling && current > previous { position.scrollTo(edge: .bottom) }
+                    }
+            }
+        }
+        .onPreferenceChange(ChatPreviewMetrics.self) { measured in
+            guard previewing else { return }
+            if tail > turnStart, measured.recent < previewLimit {
+                // Estimate only the next batch size. The viewport is always
+                // sized from real layout, even for wildly different row heights.
+                let average = max(1, measured.recent / CGFloat(tailCount))
+                let batch = min(tailCount, Int(ceil((previewLimit - measured.recent) / average)))
+                tailCount = min(rows.count - turnStart, tailCount + batch)
+            } else if measured.recent > 0 || rows.isEmpty {
+                measuredTurn = measured.recent
+            }
+        }
+    }
+
+    private func message(_ index: Int, _ item: Row, start: Int, measure: Bool) -> some View {
+        let next = index + 1 < rows.count ? rows[index + 1] : nil
+        // A single message can produce several bubbles (including
+        // nested code scroll views). Give the stack one stable
+        // child and one measured height per message ID.
+        return VStack(alignment: .leading, spacing: 0) {
+            row(item, index > start ? rows[index - 1] : nil, next)
+        }
+            .fixedSize(horizontal: false, vertical: true)
+            .measureChatPreview(\.recent, when: measure)
+            .background {
+                if pageAnchor == item.id { PageAnchor(id: item.id, pending: $pageAnchor).allowsHitTesting(false) }
+            }
+            .offset(y: flightID(item) == flight.active?.target ? 0 : flight.historyOffset)
+            .onGeometryChange(for: CGFloat.self) { proxy in
+                index >= rows.count - 2 ? proxy.frame(in: .named(FlightSpace.chat)).maxY : 0
+            } action: { before, after in
+                if let next, let id = flightID(next), flight.active?.target == id, before > 0 {
+                    flight.moveHistory(by: before - after)
+                }
+            }
     }
 
     private func resetPosition() {
@@ -633,11 +699,13 @@ private struct LiveReplyAnchor: NSViewRepresentable {
 /// parses coalesce incoming deltas instead of keeping a queue of stale frames.
 private struct HermesStreamingMarkdown: View {
     let chat: ChatThread
+    @Environment(\.chatActive) private var active
     @State private var blocks: [HermesMarkdownBlock] = []
 
     var body: some View {
         HermesMarkdownBody(blocks: blocks)
-            .task {
+            .task(id: active) {
+                guard active else { return }
                 var last: String?
                 while !Task.isCancelled {
                     let source = chat.state.draft
@@ -653,5 +721,38 @@ private struct HermesStreamingMarkdown: View {
                     do { try await Task.sleep(for: .milliseconds(80)) } catch { return }
                 }
             }
+    }
+}
+
+/// Observe the first vertical wheel movement even when the recent messages
+/// fit without scrolling. Leave the event intact for the native scroll view.
+private struct ChatScrollTrigger: NSViewRepresentable {
+    let expand: () -> Void
+
+    func makeNSView(context: Context) -> Observer {
+        let view = Observer()
+        view.monitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak view] event in
+            guard let view, let window = view.window, event.window === window,
+                  event.momentumPhase.isEmpty,
+                  abs(event.scrollingDeltaY) > max(0.2, abs(event.scrollingDeltaX)),
+                  view.visibleRect.contains(view.convert(event.locationInWindow, from: nil)) else { return event }
+            // A nested code block owns its scroll gesture.
+            if let root = window.contentView,
+               let hit = root.hitTest(root.convert(event.locationInWindow, from: nil)),
+               let inner = hit.enclosingScrollView, inner.enclosingScrollView != nil { return event }
+            expand()
+            return event
+        }
+        return view
+    }
+
+    func updateNSView(_ view: Observer, context: Context) {}
+    static func dismantleNSView(_ view: Observer, coordinator: ()) {
+        if let monitor = view.monitor { NSEvent.removeMonitor(monitor) }
+    }
+
+    final class Observer: NSView {
+        var monitor: Any?
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
     }
 }

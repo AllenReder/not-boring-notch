@@ -254,6 +254,15 @@ struct MausMessage: Decodable, Identifiable, Equatable {
         }
         return MausReplyStyle.segments(visibleText)
     }
+    var albumFiles: [Attachment]? {
+        guard kind == "text", !localEcho, replyToId == nil, card == nil, reactions?.isEmpty != false,
+              text?.isEmpty != false || text?.hasPrefix("<attached-image ") == true else { return nil }
+        let parsed = MausTranscript(text: text ?? "")
+        let files = parsed.files + (attachments ?? [])
+        guard parsed.text.isEmpty, !files.isEmpty, files.allSatisfy({ $0.kind == "image" }) else { return nil }
+        return files
+    }
+
     var localEcho: Bool { id.hasPrefix("local-send:") }
     var displayID: String { outgoing ? sendId.map { "send:" + $0 } ?? id : id }
 
@@ -624,13 +633,13 @@ private struct MausMarkdownFence {
 struct MausTranscript {
     let text: String
     let files: [MausMessage.Attachment]
+    private static let tag = try! NSRegularExpression(pattern: #"^\s*<attached-(image|file) path="([^"]+)" name="([^"]*)"\s*/>\s*$"#)
     init(text: String) {
-        let tag = try! NSRegularExpression(pattern: #"^\s*<attached-(image|file) path="([^"]+)" name="([^"]*)"\s*/>\s*$"#)
         var lines: [String] = [], attachments: [MausMessage.Attachment] = []
         var fence = MausMarkdownFence()
         for line in text.components(separatedBy: "\n") {
             if fence.contains(line) { lines.append(line); continue }
-            if let match = tag.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)),
+            if let match = Self.tag.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)),
                let kindRange = Range(match.range(at: 1), in: line),
                let pathRange = Range(match.range(at: 2), in: line),
                let nameRange = Range(match.range(at: 3), in: line) {
