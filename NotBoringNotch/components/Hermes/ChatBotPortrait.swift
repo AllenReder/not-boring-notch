@@ -34,28 +34,34 @@ struct ChatBotPortrait: View {
 struct MausBotAvatar: View {
     let bot: MausBot
     let size: CGFloat
-    @State private var image: NSImage?
+    @State private var photo: (key: PictureKey, image: NSImage)?
     private struct PictureKey: Equatable {
         let account: UUID
         let url: String?
     }
     var body: some View {
+        let key = PictureKey(account: MausBotStore.shared.mediaIdentity, url: bot.portraitPath)
         Group {
-            if let image { Image(nsImage: image).resizable().interpolation(.high).scaledToFill() }
-            else {
-                ZStack {
-                    Circle().fill(.cyan.opacity(0.25))
-                    Text(String(bot.name.prefix(1))).font(.system(size: size * 0.48, weight: .semibold))
-                }
+            if let photo, photo.key == key {
+                let rect = bot.portraitFrame(image: photo.image.size, side: size)
+                Image(nsImage: photo.image).resizable().interpolation(.high)
+                    .frame(width: rect.width, height: rect.height)
+                    .offset(x: rect.minX, y: rect.minY)
+                    .frame(width: size, height: size, alignment: .topLeading)
+                    .clipShape(RoundedRectangle(cornerRadius: size * bot.portraitRadius, style: .circular))
+            } else if let mascot = MausAvatarArt.shared.image(for: bot) {
+                Image(nsImage: mascot).resizable().scaledToFit()
+            } else {
+                Image(systemName: "bubble.left.fill").resizable().scaledToFit().foregroundStyle(.mint)
             }
-        }.frame(width: size, height: size).clipShape(Circle())
-            .accessibilityHidden(true)
-            .task(id: PictureKey(account: MausBotStore.shared.mediaIdentity, url: bot.avatarUrl)) {
-                image = nil
-                guard let path = bot.avatarUrl,
-                      let data = await MausBotStore.shared.avatarData(path),
-                      !Task.isCancelled else { return }
-                image = AvatarImages.photo(data)
-            }
+        }
+        .frame(width: size, height: size)
+        .accessibilityHidden(true)
+        .task(id: key) {
+            photo = nil
+            guard let path = key.url, let data = await MausBotStore.shared.avatarData(path),
+                  !Task.isCancelled, let image = AvatarImages.photo(data) else { return }
+            photo = (key, image)
+        }
     }
 }
