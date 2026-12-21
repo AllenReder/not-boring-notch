@@ -131,6 +131,19 @@ enum HermesHistoryTests {
         }
 
         let locked = (CGSessionCopyCurrentDictionary() as? [String: Any])?["CGSSessionScreenIsLocked"] as? Bool == true
+        func wheel(_ phase: Int64, _ amount: Int32 = 0) {
+            let input = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1,
+                                wheel1: amount, wheel2: 0, wheel3: 0)!
+            input.setIntegerValueField(.scrollWheelEventScrollPhase, value: phase)
+            scroll.scrollWheel(with: NSEvent(cgEvent: input)!)
+            // A locked session receives wheel phases but suppresses movement.
+            if locked && phase == 2 {
+                let clip = scroll.contentView
+                let bounds = clip.bounds.offsetBy(dx: 0, dy: -CGFloat(amount))
+                clip.scroll(to: clip.constrainBoundsRect(bounds).origin)
+                scroll.reflectScrolledClipView(clip)
+            }
+        }
         func scrollToEdge(top: Bool) async throws {
             for _ in 0..<12 {
                 let viewport = scroll.documentVisibleRect
@@ -138,17 +151,7 @@ enum HermesHistoryTests {
                 if remaining <= 1 { break }
                 let amount = Int32(min(500, ceil(remaining))) * (top ? 1 : -1)
                 for phase in [1, 2, 4] {
-                    let input = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1,
-                                        wheel1: phase == 2 ? amount : 0, wheel2: 0, wheel3: 0)!
-                    input.setIntegerValueField(.scrollWheelEventScrollPhase, value: Int64(phase))
-                    scroll.scrollWheel(with: NSEvent(cgEvent: input)!)
-                    // macOS still sends wheel phases when locked, but suppresses movement.
-                    if locked && phase == 2 {
-                        let clip = scroll.contentView
-                        let bounds = clip.bounds.offsetBy(dx: 0, dy: -CGFloat(amount))
-                        clip.scroll(to: clip.constrainBoundsRect(bounds).origin)
-                        scroll.reflectScrolledClipView(clip)
-                    }
+                    wheel(Int64(phase), phase == 2 ? amount : 0)
                     try await Task.sleep(for: .milliseconds(50))
                 }
             }
@@ -197,21 +200,49 @@ enum HermesHistoryTests {
         try await wait(atLatest)
         preview.active = true
         try await wait { showsLatestTurn() }
-        preview.limit = 250
-        try await wait {
-            scroll.documentVisibleRect.minY <= 1 && visibleRows(in: scroll).first == 51 &&
-                document.bounds.height > scroll.bounds.height + 60
+        // Deliver the same gesture across the resize. The former preview
+        // prepended older rows mid-gesture, sometimes jumping to row one.
+        func scrollThroughExpansion() async throws {
+            wheel(1)
+            preview.active = false
+            for frame in 0..<32 {
+                if frame < 9 { wheel(2, 8) }
+                if frame == 9 { wheel(4) }
+                try await Task.sleep(for: .milliseconds(16))
+                host.layoutSubtreeIfNeeded()
+                let gap = document.bounds.maxY - scroll.documentVisibleRect.maxY
+                precondition(gap < 150 && gap >= -12, "Unexpected jump during expansion: \(gap)")
+            }
+            let distance = document.bounds.maxY - scroll.documentVisibleRect.maxY
+            precondition(distance > 20, "Expansion discarded the scroll gesture: \(distance)")
         }
-        try await Task.sleep(for: .milliseconds(350))
-        precondition(visibleRows(in: scroll).first == 51 && scroll.documentVisibleRect.minY <= 1)
+        try await scrollThroughExpansion()
+        preview.active = true
+        try await wait { showsLatestTurn() }
+        preview.limit = 250
+        try await wait { scroll.bounds.height < 150 && atLatest() && visibleRows(in: scroll).first != 51 }
         let longReply = HistoryMessage(role: "assistant", text: String(repeating: "Long reply\n", count: 60))
         chat.state = ThreadState(history: Array(messages.prefix(51)) + [longReply], running: false)
         rows = Dictionary(uniqueKeysWithValues: chat.state.items.enumerated().map { ($0.element.id, $0.offset + 1) })
-        try await wait { document.bounds.height > 900 && visibleRows(in: scroll).first == 51 }
-        preview.active = false
-        try await Task.sleep(for: .milliseconds(550))
-        try await wait { visibleRows(in: scroll).first == 51 && visibleRows(in: scroll).last == 52 }
-        print("Passed: last user message and four replies, expansion, reopen, 55 messages, two history loads, anchored rows 36 and 16, first and latest messages")
+        preview.limit = size.height
+        try await wait {
+            scroll.bounds.height > 400 && visibleRows(in: scroll) == [52] &&
+                abs(document.bounds.maxY - scroll.documentVisibleRect.maxY) <= 6
+        }
+        try await scrollThroughExpansion()
+        precondition(visibleRows(in: scroll) == [52])
+        // Open a fresh scroll view directly into the oversized reply.
+        preview.open = false
+        try await wait { transcript() == nil }
+        preview.height = 260
+        preview.active = true
+        preview.open = true
+        try await wait {
+            guard let fresh = transcript(), let doc = fresh.documentView else { return false }
+            return fresh.bounds.height > 400 && visibleRows(in: fresh) == [52] &&
+                abs(doc.bounds.maxY - fresh.documentVisibleRect.maxY) <= 6
+        }
+        print("Passed: whole short turn, oversized reply at bottom, wheel continuity, reopening and anchored pagination")
     }
 }
 

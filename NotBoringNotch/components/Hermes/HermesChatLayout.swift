@@ -55,7 +55,7 @@ enum HermesChatLayout {
     }
 }
 
-/// Window into HermesKit's existing transcript. Live arrivals must not evict
+/// Window into either backend's loaded transcript. Live arrivals must not evict
 /// the rows being read while the user is looking back.
 struct HermesHistoryWindow {
     static let pageSize = 20

@@ -106,8 +106,8 @@ final class HermesSendFlight {
     func moveHistory(by delta: CGFloat) {
         guard let active, !sliding, abs(delta) > 0.5,
               abs(historyOffset + delta) <= viewport.height else { return }
-        // LazyVStack can refine its estimated height more than once while the
-        // new message and working indicator are being laid out. Move by the net
+        // The viewport can resize while the new message and working
+        // indicator are being laid out. Move by the net
         // displacement of the previous row, once the layout pass has settled.
         let scheduled = historyOffset != 0
         historyOffset += delta
