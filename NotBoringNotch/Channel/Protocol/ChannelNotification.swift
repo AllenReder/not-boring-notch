@@ -56,6 +56,85 @@ struct ChannelNotification: Codable, Equatable, Hashable, Identifiable {
     /// When the notch received it. A replacement under the same id is a new delivery.
     let deliveredAt: Date
 
+    /// Only local chat deliveries can opt into the expanded reply treatment.
+    /// Redacted replies and pinned approvals retain the title-only banner.
+    var chatReplyPreview: String? {
+        guard open?.isHermes == true, banner == .temporary, let body else { return nil }
+        let text = body.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
+        return text.isEmpty ? nil : text
+    }
+
+    // Only in-process chat adapters can supply media references. Never
+    // decode them from channel JSON or write them to the persisted inbox.
+    enum CodingKeys: String, CodingKey {
+        case id, source, thread, level, icon, title, subtitle, body, duration, banner, sound, open, actions, deliveredAt
+    }
+
+    struct ReplyPart: Hashable, Identifiable {
+        enum Owner: Hashable {
+            case maus(account: UUID, thread: String)
+            case hermes(session: String, profile: String)
+        }
+        enum Kind: Hashable {
+            case text(String), image(String), voice(String), file(String)
+        }
+        struct ID: Hashable {
+            let message: String
+            let index: Int
+        }
+        let owner: Owner
+        let id: ID
+        let kind: Kind
+        var isImage: Bool { if case .image = kind { true } else { false } }
+    }
+    var replyParts: [ReplyPart] = []
+    var earlierPartCount = 0
+
+    // Budget the banner by visual blocks, so a caption survives an album.
+    private static func groups(_ parts: [ReplyPart]) -> [[ReplyPart]] {
+        var result: [[ReplyPart]] = []
+        for part in parts {
+            if part.isImage, result.last?.last?.isImage == true {
+                result[result.count - 1].append(part)
+            } else { result.append([part]) }
+        }
+        return result
+    }
+
+    var replyGroups: [[ReplyPart]] { Self.groups(replyParts) }
+
+    private mutating func keepLatest(_ parts: [ReplyPart], earlier: Int) {
+        let groups = Self.groups(parts)
+        earlierPartCount = earlier + max(0, groups.count - 2)
+        replyParts = groups.suffix(2).flatMap { $0 }
+    }
+
+    mutating func setReplyParts(_ parts: [ReplyPart]) {
+        guard !parts.isEmpty else { return }
+        keepLatest(parts, earlier: 0)
+        body = String(parts.map { part -> String in
+            switch part.kind {
+            case .text(let text): text
+            case .image: String(localized: "Image")
+            case .voice: String(localized: "Voice message")
+            case .file(let name): name
+            }
+        }.joined(separator: " · ").prefix(160))
+    }
+
+    func combiningReply(with previous: Self) -> Self {
+        guard let first = replyParts.first, previous.replyParts.last?.owner == first.owner,
+              previous.open == open, previous.id == id, (0...6).contains(deliveredAt.timeIntervalSince(previous.deliveredAt)),
+              previous.chatReplyPreview != nil, chatReplyPreview != nil else { return self }
+        var result = self
+        let prior = previous.replyParts.filter { $0.id.message != first.id.message }
+        let parts = prior + replyParts
+        if earlierPartCount == 0 {
+            result.keepLatest(parts, earlier: previous.earlierPartCount)
+        }
+        return result
+    }
+
     // MARK: - v1: POST /reminder
 
     /// Decodes a v1 Reminder Channel request body, the format the channel shipped with.

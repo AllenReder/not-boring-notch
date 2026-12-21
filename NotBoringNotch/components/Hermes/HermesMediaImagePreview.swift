@@ -18,7 +18,7 @@ final class HermesImagePreview: NSObject, NSWindowDelegate {
     var isActive: Bool { panel != nil }
 
     @discardableResult
-    func show(_ asset: HermesImageAsset) -> Bool {
+    func show(_ asset: HermesImageAsset, album: [HermesImageAsset] = [], index: Int = 0) -> Bool {
         let owner = self.owner ?? NSApp.keyWindow
         guard let image = NSImage(data: asset.data), image.isValid,
               image.size.width > 0, image.size.height > 0 else { return false }
@@ -44,6 +44,10 @@ final class HermesImagePreview: NSObject, NSWindowDelegate {
         window.setContentSize(NSSize(width: max(420, ceil(pixels.width * fit)),
                                      height: max(260, ceil(pixels.height * fit) + PreviewPanel.toolbarHeight)))
         window.setFrameOrigin(CGPoint(x: frame.midX - window.frame.width / 2, y: frame.midY - window.frame.height / 2))
+        if album.count > 1, album.indices.contains(index) {
+            window.album = album
+            window.index = index
+        }
         window.display(image, pixels: pixels, asset: asset)
         self.owner = owner
         panel = window
@@ -70,9 +74,20 @@ final class HermesImagePreview: NSObject, NSWindowDelegate {
 private final class PreviewPanel: NSPanel {
     static let toolbarHeight: CGFloat = 46
     private weak var canvas: HermesPreviewCanvas?
+    var album: [HermesImageAsset] = []
+    var index = 0
+
+    private func stepPhoto(_ delta: Int) {
+        let next = index + delta
+        guard album.indices.contains(next), let image = NSImage(data: album[next].data), image.isValid else { return }
+        index = next
+        contentView?.subviews.forEach { $0.removeFromSuperview() }
+        display(image, pixels: album[next].pixelSize, asset: album[next])
+    }
 
     func display(_ image: NSImage, pixels: CGSize, asset: HermesImageAsset) {
         guard let contentView else { return }
+        if !album.isEmpty { title = "\(index + 1) / \(album.count)   \(asset.filename)" }
         let canvas = HermesPreviewCanvas(frame: contentView.bounds.divided(
             atDistance: Self.toolbarHeight, from: .minYEdge).remainder)
         self.canvas = canvas
@@ -90,6 +105,10 @@ private final class PreviewPanel: NSPanel {
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         let flags = event.modifierFlags.intersection([.command, .option, .control])
+        if flags.isEmpty, !album.isEmpty, event.keyCode == 123 || event.keyCode == 124 {
+            stepPhoto(event.keyCode == 123 ? -1 : 1)
+            return true
+        }
         if flags == .command, let canvas {
             switch event.charactersIgnoringModifiers {
             case "=", "+": canvas.step(up: true)
@@ -128,6 +147,23 @@ private final class PreviewClip: NSClipView {
 /// window. Here a drag should pan the magnified picture instead.
 private final class PreviewPhoto: NSImageView {
     private var grab: NSPoint?
+
+    // Confine the transparency grid to the image. Opaque pixels cover it,
+    // and the surrounding canvas stays black when the picture is fitted.
+    private static let grid = NSColor(patternImage: NSImage(size: NSSize(width: 20, height: 20), flipped: false) { rect in
+        NSColor(white: 0.23, alpha: 1).setFill()
+        rect.fill()
+        NSColor(white: 0.32, alpha: 1).setFill()
+        NSRect(x: 0, y: 0, width: 10, height: 10).fill()
+        NSRect(x: 10, y: 10, width: 10, height: 10).fill()
+        return true
+    })
+
+    override func draw(_ dirtyRect: NSRect) {
+        Self.grid.setFill()
+        dirtyRect.fill()
+        super.draw(dirtyRect)
+    }
 
     override func mouseDown(with event: NSEvent) {
         if event.clickCount == 2, let canvas = enclosingScrollView as? HermesPreviewCanvas {
@@ -260,7 +296,7 @@ private struct PreviewToolbar: View {
                     .frame(minWidth: 58, minHeight: 26)
                     .background(Color(white: 0.23), in: RoundedRectangle(cornerRadius: 7))
             }
-            .help("Actual pixels")
+            .help("Actual pixels").accessibilityLabel("Actual pixels")
             Button { canvas.step(up: true) } label: {
                 Image(systemName: "plus.magnifyingglass").frame(width: 28, height: 28).contentShape(Rectangle())
             }

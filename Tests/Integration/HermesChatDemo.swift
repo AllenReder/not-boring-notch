@@ -19,7 +19,14 @@ struct HermesChatDemo {
         checkMarkdownCopy()
         let app = NSApplication.shared
         app.setActivationPolicy(.prohibited)
+        let sample: [TranscriptItem.Content] = [
+            .user("Question"), .activity([]), .notice("Stopped"), .progress(todos: [], helpers: []),
+            .approvals([]), .output("Command output"), .assistant("Reply"), .routine(name: "News", output: "Result")
+        ]
+        let items = sample.enumerated().map { TranscriptItem(id: $0.offset, content: $0.element) }
+        precondition(items.filter(\.isChatMessage).map(\.id) == [0, 6, 7])
         checkBubbleFooters()
+        checkImageBackgrounds()
         try await checkSharedComposer()
         if ProcessInfo.processInfo.environment["NOTCH_COMPOSER_ONLY"] == "1" { return }
         let store = HermesChatStore.shared
@@ -237,6 +244,7 @@ struct HermesChatDemo {
         try await checkLiveReplies(in: window, host: host, chat: chat)
         try await HermesHistoryTests.run()
         try await HermesHistoryTests.checkSegmentedReply()
+        try await HermesHistoryTests.checkReplyMotion()
         try await checkReopening(store: store, chat: chat)
         if let path = ProcessInfo.processInfo.environment["NOTCH_DEMO_SCREENSHOT"] {
             // Use a fresh view for the short documentation fixture. Its lazy row
@@ -488,6 +496,24 @@ struct HermesChatDemo {
         precondition(board.string(forType: .string) == source)
         precondition(!HermesMessageClipboard.copyMarkdown("", to: board))
         precondition(board.string(forType: .string) == source)
+    }
+
+    @MainActor
+    private static func checkImageBackgrounds() {
+        for outgoing in [false, true] {
+            for transparent in [false, true] {
+                let bubble = HermesBubble(bot: nil, outgoing: outgoing) {
+                    Color.clear.frame(width: 80, height: 80)
+                        .preference(key: ChatImageTransparency.self, value: transparent)
+                }
+                let renderer = ImageRenderer(content: bubble.frame(width: 480))
+                guard let image = renderer.cgImage else { fatalError("Bubble did not render") }
+                let bitmap = NSBitmapImageRep(cgImage: image)
+                let x = outgoing ? bitmap.pixelsWide - 60 : 100
+                let alpha = bitmap.colorAt(x: x, y: bitmap.pixelsHigh / 2)!.alphaComponent
+                precondition(transparent ? alpha == 0 : alpha > 0, "Unexpected chat image fill")
+            }
+        }
     }
 
     @MainActor

@@ -20,18 +20,20 @@ struct HermesHistoryMarker: NSViewRepresentable {
     var active = true
     var height: CGFloat = 260
     var measurements = 0
+    var limit: CGFloat = 630
 }
 
 private struct PreviewHost: View {
     let preview: PreviewState
     let size: CGSize
     var body: some View {
-        let height = preview.open ? (preview.active ? preview.height : size.height) : 0
+        let height = preview.open ? (preview.active ? min(preview.height, preview.limit) : size.height) : 0
         ZStack {
             if preview.open {
                 HermesChatView(onClose: { fatalError("Unexpected close") })
                     .environment(HermesAttachmentPicker()).environment(HermesImagePreview())
                     .environment(\.chatPreview, preview.active)
+                    .environment(\.chatPreviewLimit, preview.limit)
                     .transition(.identity)
             }
         }
@@ -63,12 +65,12 @@ enum HermesHistoryTests {
             // The second prepend also removes the paging button and adds rows
             // of different heights, so a fixed row-height estimate cannot pass.
             let extra = number <= 15 ? String(repeating: "\nMore text", count: number % 3) : ""
-            return HistoryMessage(role: number.isMultiple(of: 2) ? "assistant" : "user",
+            return HistoryMessage(role: number > 51 || number.isMultiple(of: 2) ? "assistant" : "user",
                                   text: "Message \(number) 第\(number)条消息" + extra)
         }
         chat.sideQuestions = []
         chat.state = ThreadState(history: messages, running: false)
-        let rows = Dictionary(uniqueKeysWithValues: chat.state.items.enumerated().map { ($0.element.id, $0.offset + 1) })
+        var rows = Dictionary(uniqueKeysWithValues: chat.state.items.enumerated().map { ($0.element.id, $0.offset + 1) })
         let size = CGSize(width: 706, height: 630)
         let window = NSWindow(contentRect: .init(origin: .zero, size: size), styleMask: .borderless,
                               backing: .buffered, defer: false)
@@ -108,7 +110,7 @@ enum HermesHistoryTests {
         host.layoutSubtreeIfNeeded()
         try await Task.sleep(for: .milliseconds(50))
         preview.open = true
-        try await wait { (transcript()?.documentView?.bounds.height ?? 0) > size.height }
+        try await wait { (transcript()?.documentView?.bounds.height ?? 0) > 0 }
         guard let scroll = transcript(), let document = scroll.documentView else { fatalError("Missing history") }
 
         func visibleRows(in scroll: NSScrollView, minimumHeight: CGFloat = 1) -> [Int] {
@@ -122,14 +124,27 @@ enum HermesHistoryTests {
             }.sorted { $0.1 < $1.1 }.map(\.0)
         }
 
-        func showsRecentPair() -> Bool {
+        func showsLatestTurn() -> Bool {
             // Classic scrollers can expose a sliver of the prior footer as
             // the lazy document settles. Allow only the 6 pt bottom inset.
             let gap = document.bounds.maxY - scroll.documentVisibleRect.maxY
-            return abs(gap) <= 6 && visibleRows(in: scroll, minimumHeight: 6) == [54, 55]
+            return abs(gap) <= 6 && visibleRows(in: scroll, minimumHeight: 6) == [51, 52, 53, 54, 55]
         }
 
         let locked = (CGSessionCopyCurrentDictionary() as? [String: Any])?["CGSSessionScreenIsLocked"] as? Bool == true
+        func wheel(_ phase: Int64, _ amount: Int32 = 0) {
+            let input = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1,
+                                wheel1: amount, wheel2: 0, wheel3: 0)!
+            input.setIntegerValueField(.scrollWheelEventScrollPhase, value: phase)
+            scroll.scrollWheel(with: NSEvent(cgEvent: input)!)
+            // A locked session receives wheel phases but suppresses movement.
+            if locked && phase == 2 {
+                let clip = scroll.contentView
+                let bounds = clip.bounds.offsetBy(dx: 0, dy: -CGFloat(amount))
+                clip.scroll(to: clip.constrainBoundsRect(bounds).origin)
+                scroll.reflectScrolledClipView(clip)
+            }
+        }
         func scrollToEdge(top: Bool) async throws {
             for _ in 0..<12 {
                 let viewport = scroll.documentVisibleRect
@@ -137,17 +152,7 @@ enum HermesHistoryTests {
                 if remaining <= 1 { break }
                 let amount = Int32(min(500, ceil(remaining))) * (top ? 1 : -1)
                 for phase in [1, 2, 4] {
-                    let input = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1,
-                                        wheel1: phase == 2 ? amount : 0, wheel2: 0, wheel3: 0)!
-                    input.setIntegerValueField(.scrollWheelEventScrollPhase, value: Int64(phase))
-                    scroll.scrollWheel(with: NSEvent(cgEvent: input)!)
-                    // macOS still sends wheel phases when locked, but suppresses movement.
-                    if locked && phase == 2 {
-                        let clip = scroll.contentView
-                        let bounds = clip.bounds.offsetBy(dx: 0, dy: -CGFloat(amount))
-                        clip.scroll(to: clip.constrainBoundsRect(bounds).origin)
-                        scroll.reflectScrolledClipView(clip)
-                    }
+                    wheel(Int64(phase), phase == 2 ? amount : 0)
                     try await Task.sleep(for: .milliseconds(50))
                 }
             }
@@ -163,12 +168,12 @@ enum HermesHistoryTests {
             try await Task.sleep(for: .milliseconds(16))
         }
         try await wait(atLatest)
-        try await wait { preview.measurements > 0 && showsRecentPair() }
+        try await wait { preview.measurements > 0 && showsLatestTurn() }
         try await Task.sleep(for: .milliseconds(350))
-        precondition(preview.measurements < 12 && showsRecentPair())
+        precondition(preview.measurements < 12 && showsLatestTurn())
         let bottom = scroll.convert(scroll.bounds, to: nil).minY
         preview.active = false
-        try await wait { atLatest() && visibleRows(in: scroll).count > 2 }
+        try await wait { atLatest() && visibleRows(in: scroll).count > 5 }
         // The scroll document is already full size while its presentation moves.
         let expandedHeight = scroll.bounds.height
         try await Task.sleep(for: .milliseconds(550))
@@ -195,8 +200,68 @@ enum HermesHistoryTests {
         try await scrollToEdge(top: false)
         try await wait(atLatest)
         preview.active = true
-        try await wait { showsRecentPair() }
-        print("Passed: recent pair, expansion, reopen, 55 messages, two history loads, anchored rows 36 and 16, first and latest messages")
+        try await wait { showsLatestTurn() }
+        // Deliver the same gesture across the resize. The former preview
+        // prepended older rows mid-gesture, sometimes jumping to row one.
+        func scrollThroughExpansion() async throws {
+            wheel(1)
+            preview.active = false
+            for frame in 0..<32 {
+                if frame < 9 { wheel(2, 8) }
+                if frame == 9 { wheel(4) }
+                try await Task.sleep(for: .milliseconds(16))
+                host.layoutSubtreeIfNeeded()
+                let gap = document.bounds.maxY - scroll.documentVisibleRect.maxY
+                precondition(gap < 150 && gap >= -12, "Unexpected jump during expansion: \(gap)")
+            }
+            let distance = document.bounds.maxY - scroll.documentVisibleRect.maxY
+            precondition(distance > 20, "Expansion discarded the scroll gesture: \(distance)")
+        }
+        try await scrollThroughExpansion()
+        preview.active = true
+        try await wait { showsLatestTurn() }
+        preview.limit = 250
+        try await wait { scroll.bounds.height < 150 && atLatest() && visibleRows(in: scroll).first != 51 }
+        let longReply = HistoryMessage(role: "assistant", text: String(repeating: "Long reply\n", count: 60))
+        chat.state = ThreadState(history: Array(messages.prefix(51)) + [longReply], running: false)
+        rows = Dictionary(uniqueKeysWithValues: chat.state.items.enumerated().map { ($0.element.id, $0.offset + 1) })
+        preview.limit = size.height
+        try await wait {
+            scroll.bounds.height > 400 && visibleRows(in: scroll) == [52] &&
+                abs(document.bounds.maxY - scroll.documentVisibleRect.maxY) <= 6
+        }
+        try await scrollThroughExpansion()
+        precondition(visibleRows(in: scroll) == [52])
+        // Open a fresh scroll view directly into the oversized reply.
+        preview.open = false
+        try await wait { transcript() == nil }
+        preview.height = 260
+        preview.active = true
+        preview.open = true
+        try await wait {
+            guard let fresh = transcript(), let doc = fresh.documentView else { return false }
+            return fresh.bounds.height > 400 && visibleRows(in: fresh) == [52] &&
+                abs(doc.bounds.maxY - fresh.documentVisibleRect.maxY) <= 6
+        }
+        // A long turn of many short bubbles should not force the whole
+        // transcript to mount just to discover that the last turn overflows.
+        preview.open = false
+        try await wait { transcript() == nil }
+        let many = [HistoryMessage(role: "user", text: "Question")] +
+            (1...60).map { HistoryMessage(role: "assistant", text: "Reply \($0)") }
+        chat.state = ThreadState(history: many, running: false)
+        rows = Dictionary(uniqueKeysWithValues: chat.state.items.enumerated().map { ($0.element.id, $0.offset + 1) })
+        preview.height = 260
+        preview.open = true
+        try await wait {
+            guard let fresh = transcript(), let doc = fresh.documentView else { return false }
+            return fresh.bounds.height > 400 && visibleRows(in: fresh).last == 61 &&
+                abs(doc.bounds.maxY - fresh.documentVisibleRect.maxY) <= 6
+        }
+        let mounted = descendants(host).compactMap { $0 as? HermesHistoryMarker.Marker }
+        precondition(mounted.count < 40, "Mounted \(mounted.count) messages for a bounded viewport")
+        print("Passed: bounded initial layout for a long multi-message turn")
+        print("Passed: whole short turn, oversized reply at bottom, wheel continuity, reopening and anchored pagination")
     }
 }
 
@@ -229,7 +294,7 @@ private struct SegmentedHistory: View {
         TelegramHistory(rows: (1...(state.committed ? 52 : state.sent ? 51 : 50)).map(Row.init),
                         session: "segmented", sendRevision: String(state.sent),
                         hasEarlier: false, loadingEarlier: false, hasLive: state.sent && !state.committed,
-                        flightID: { _ in nil }, loadEarlier: {}, onFollowing: { _ in },
+                        isUser: { $0.id <= 51 }, flightID: { _ in nil }, loadEarlier: {}, onFollowing: { _ in },
                         row: { item, _, _ in
             if item.id == 52 { reply }
             else { HermesBubble(bot: nil, outgoing: true) { Text("Message \(item.id)") } }
@@ -290,5 +355,81 @@ extension HermesHistoryTests {
         }
         precondition(samples >= 10, "Missing reply after expansion")
         print("Passed: segmented live reply, code block and following bubble stay separate on expansion")
+    }
+}
+
+@Observable @MainActor private final class PreviewMotionState {
+    var open = false
+    let motion = ReplyMotion()
+}
+
+private struct MotionMarker: NSViewRepresentable {
+    let name: String
+    final class Marker: NSView { var name = "" }
+    func makeNSView(context: Context) -> Marker { Marker() }
+    func updateNSView(_ v: Marker, context: Context) { v.name = name }
+}
+
+private struct MotionFixture: View {
+    let model: PreviewMotionState
+    var body: some View {
+        ZStack(alignment: .topLeading) {
+            if model.open {
+                VStack(alignment: .leading, spacing: 24) {
+                    Color.clear.frame(width: 30, height: 30).replyLanding(.avatar("bot"))
+                    ScrollView {
+                        VStack(spacing: 24) {
+                            Color.clear.frame(width: 220, height: 50).replyLanding(.part(bot: "bot", message: "a", index: 0))
+                            Color.clear.frame(width: 170, height: 140).replyLanding(.part(bot: "bot", message: "b", index: 0))
+                        }
+                    }.frame(width: 250, height: 250).replyLanding(.viewport)
+                }.frame(width: 300, height: 320).offset(x: 120, y: 40)
+            } else {
+                VStack(alignment: .leading, spacing: 4) {
+                    MotionMarker(name: "avatar").frame(width: 18, height: 18).replyOrigin(.avatar("bot"))
+                    MotionMarker(name: "text").frame(width: 135, height: 28).replyOrigin(.part(bot: "bot", message: "a", index: 0))
+                    MotionMarker(name: "image").frame(width: 84, height: 64).replyOrigin(.part(bot: "bot", message: "b", index: 0))
+                }
+            }
+            Color.clear.frame(width: 560, height: 400)
+        }.replyOverlay(model.motion, enabled: model.open)
+    }
+}
+
+extension HermesHistoryTests {
+    /// AppKit markers verify that each element actually moves through the
+    /// window, including the targets nested inside a clipped scroll view.
+    static func checkReplyMotion() async throws {
+        let state = PreviewMotionState()
+        let host = NSHostingView(rootView: MotionFixture(model: state))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 560, height: 400),
+                              styleMask: .borderless, backing: .buffered, defer: false)
+        window.alphaValue = 0
+        window.ignoresMouseEvents = true
+        window.contentView = host
+        window.orderFrontRegardless()
+        defer { window.orderOut(nil); window.contentView = nil }
+        func markers(_ view: NSView) -> [MotionMarker.Marker] {
+            if let marker = view as? MotionMarker.Marker { return [marker] }
+            return view.subviews.flatMap { markers($0) }
+        }
+        for _ in 0..<30 where state.motion.sources.count < 3 {
+            host.layoutSubtreeIfNeeded()
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        precondition(state.motion.sources.count == 3)
+        state.motion.begin(elements: Set(state.motion.sources.keys), speed: 0.5)
+        state.open = true
+        var moved = Set<String>()
+        for _ in 0..<60 {
+            try await Task.sleep(for: .milliseconds(20))
+            host.layoutSubtreeIfNeeded()
+            if state.motion.flight == nil { break }
+            for marker in markers(host) where marker.convert(marker.bounds, to: host).minX > 60 {
+                moved.insert(marker.name)
+            }
+        }
+        precondition(moved == ["avatar", "text", "image"] && state.motion.flight == nil)
+        print("Passed: preview avatar, text and image travel to separate conversation targets")
     }
 }

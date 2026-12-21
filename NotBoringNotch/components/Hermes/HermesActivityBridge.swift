@@ -136,7 +136,7 @@ final class HermesActivityBridge: ObservableObject {
         if current != gatewayID { refresh() }
         let bot = HermesActivity(gatewayID: current, botID: contact.id, name: contact.name)
         let event: HermesAlertHistory.Event
-        let notice: ChannelNotification
+        var notice: ChannelNotification
         switch alert.kind {
         case .needsYou:
             event = .request(alert.id)
@@ -153,6 +153,21 @@ final class HermesActivityBridge: ObservableObject {
             notice = bot.notice(badge: alert.urgent ? .failed : .finished,
                                 subtitle: alert.urgent ? String(localized: "Failed") : String(localized: "Finished"),
                                 preview: alert.preview)
+            if preferences.showPreviews, !alert.urgent, let item, case .assistant(let text) = item.content,
+               let session = thread.storedSessionID, AgentAlert.plain(text) == alert.preview {
+                let parts = HermesMediaParts.split(text, item: item, chat: thread).parts
+                let owner = ChannelNotification.ReplyPart.Owner.hermes(session: session, profile: contact.details?.profile ?? contact.id)
+                notice.setReplyParts(parts.enumerated().map { index, first in
+                    let kind: ChannelNotification.ReplyPart.Kind
+                    switch first {
+                    case .image(let path): kind = .image(path)
+                    case .audio(let path): kind = .voice(path)
+                    case .file(let path): kind = .file((path as NSString).lastPathComponent)
+                    case .text(let words): kind = .text(String(AgentAlert.plain(words).prefix(160)))
+                    }
+                    return .init(owner: owner, id: .init(message: String(item.id), index: index), kind: kind)
+                })
+            }
         case .taskFinished, .goalEnded:
             event = .task(alert.id)
             notice = bot.notice(badge: .finished, subtitle: String(localized: "Finished"), preview: alert.preview)

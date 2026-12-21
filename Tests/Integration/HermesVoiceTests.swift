@@ -30,6 +30,15 @@ struct HermesVoiceTests {
         let pixel = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 1, pixelsHigh: 1, bitsPerSample: 8,
             samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 4, bitsPerPixel: 32)!
         pixel.bitmapData!.initialize(repeating: 255, count: 4)
+        // Identical PNG metadata, different pixels. A fully opaque alpha
+        // channel must not remove the background of a regular photo.
+        for opacity: UInt8 in [0, 128, 255] {
+            pixel.bitmapData!.initialize(repeating: opacity, count: 4)
+            let data = pixel.representation(using: .png, properties: [:])!
+            guard let decoded = await HermesMediaLoader.thumbnail(data) else { fatalError("Missing PNG thumbnail") }
+            let transparent = await ChatImageTransparency.containsTransparency(decoded)
+            precondition(transparent == (opacity < 255))
+        }
         try await imageActions(pixel)
         try await imagePreview(in: chat)
         try await imagePreview(in: chat, companion: true)
@@ -92,6 +101,48 @@ struct HermesVoiceTests {
         precondition(photo.filename == "海边.jpg" && photo.copy(to: board))
         precondition(board.data(forType: .init("public.jpeg")) == jpeg && NSImage(pasteboard: board) != nil)
 
+        var reads = Set<Int>()
+        let account = UUID()
+        let tiles = (0..<12).map { i in
+            let path = "\(i).png"
+            let source = ChatMediaSource(id: .maus(account: account, thread: "album", message: "\(i)", path: path),
+                                         path: path, webConsentPath: nil, isCurrent: { true }) {
+                reads.insert(i)
+                return png
+            }
+            return ChatAlbumPhoto(source: source, landing: nil)
+        }
+        let host = NSHostingView(rootView: ChatMediaAlbum(photos: tiles)
+            .frame(width: 400).environment(HermesImagePreview()))
+        let albumWindow = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 400, height: 380),
+                                   styleMask: .borderless, backing: .buffered, defer: false)
+        albumWindow.alphaValue = 0
+        albumWindow.contentView = host
+        albumWindow.orderFrontRegardless()
+        for _ in 0..<30 where reads.count < 9 {
+            host.layoutSubtreeIfNeeded()
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        precondition(reads == Set(0..<9), "The album must not fetch hidden pages")
+        precondition(abs(host.fittingSize.height - 380) < 1, "Album did not reserve its grid")
+        albumWindow.orderOut(nil)
+        albumWindow.contentView = nil
+        let gallery = HermesImagePreview { _ in }
+        precondition(gallery.show(asset, album: [asset, photo]))
+        guard let window = gallery.panel else { fatalError("Album preview did not open") }
+        func arrow(_ code: UInt16) {
+            let key = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [.function],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                context: nil, characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: code)!
+            precondition(window.performKeyEquivalent(with: key))
+        }
+        arrow(124)
+        precondition(window.title.contains(photo.filename))
+        arrow(123)
+        precondition(window.title.contains(asset.filename))
+        gallery.dismiss()
+        print("Passed: album arrow navigation reuses the same preview panel")
+
         let original = directory.appending(component: asset.filename)
         try jpeg.write(to: original)
         async let first = asset.download(to: directory)
@@ -135,14 +186,12 @@ struct HermesVoiceTests {
                                               item: message, chat: chat) { Text(verbatim: $0) })
         }
         var imageSize = CGSize.zero
-        var observedHeights: [CGFloat] = []
         window.contentView = NSHostingView(rootView:
             ScrollView {
                 LazyVStack(spacing: 0) {
                     Color.clear.frame(height: 200)
                     image.onGeometryChange(for: CGSize.self) { $0.size } action: {
                         imageSize = $0
-                        observedHeights.append($0.height)
                     }
                 }
             }
@@ -164,57 +213,17 @@ struct HermesVoiceTests {
             window.contentView?.layoutSubtreeIfNeeded()
             if imageSize.height > 130 { break }
         }
-        func settle() async throws {
-            // A transparent window can coalesce all layout passes on a CI
-            // runner. Drive layout throughout click recognition and resizing.
-            let deadline = ContinuousClock.now.advanced(by: .seconds(NSEvent.doubleClickInterval + 0.55))
-            repeat {
-                try await Task.sleep(for: .milliseconds(16))
-                window.contentView?.layoutSubtreeIfNeeded()
-                window.contentView?.displayIfNeeded()
-            } while ContinuousClock.now < deadline
-        }
         let collapsed = imageSize
         precondition(collapsed.height > 130 && collapsed.height <= 180)
-        func checkFrames(from: CGFloat, to: CGFloat) {
-            let low = min(from, to), high = max(from, to)
-            if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
-                precondition(observedHeights.contains { $0 > low + 2 && $0 < high - 2 },
-                             "Expected intermediate sizes between \(from) and \(to), got \(observedHeights)")
-            }
-            var previous = from
-            for height in observedHeights {
-                precondition(height >= low - 1 && height <= high + 1, "No blank or overshooting image frame")
-                precondition(to > from ? height >= previous - 1 : height <= previous + 1,
-                             "Image must resize monotonically")
-                previous = height
-            }
-        }
-        for _ in 0..<3 {
-            observedHeights.removeAll()
-            click(1)
-            try await settle()
-            let large = imageSize.height
-            precondition(!preview.isActive && large > collapsed.height + 20,
-                         "Single click must expand inline")
-            checkFrames(from: collapsed.height, to: large)
-            observedHeights.removeAll()
-            click(1)
-            try await settle()
-            precondition(!preview.isActive && abs(imageSize.height - collapsed.height) < 1,
-                         "Second single click must restore the original thumbnail")
-            checkFrames(from: large, to: collapsed.height)
-        }
         click(1)
-        try await Task.sleep(for: .milliseconds(40))
-        click(2)
         try await Task.sleep(for: .milliseconds(100))
-        guard let panel = preview.panel else { fatalError("Double click must open the image") }
+        guard let panel = preview.panel else { fatalError("Single click must immediately open the image") }
+        precondition(imageSize == collapsed, "Opening a photo must not change transcript layout")
         precondition(panel.title == (companion ? "companion.png" : "search-desktop.png"))
         checkZoom(panel)
         panel.cancelOperation(nil)
         precondition(!preview.isActive)
-        print("Passed: inline click, double-click image preview and Escape (\(companion ? "companion" : "Hermes"))")
+        print("Passed: immediate image preview, stable transcript and Escape (\(companion ? "companion" : "Hermes"))")
     }
 
     /// Measure the image's actual screen rect, not just the frame SwiftUI

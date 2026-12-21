@@ -93,6 +93,7 @@ struct HermesBubble<Content: View>: View {
 
 /// Identical avatar, tail, timestamp, footer and animation geometry for both backends.
 struct TelegramMessageBubble<Avatar: View, Content: View>: View {
+    @Environment(\.replyElement) private var replyElement
     let outgoing: Bool
     var joined = false
     var joinsNext = false
@@ -159,6 +160,7 @@ struct TelegramMessageBubble<Avatar: View, Content: View>: View {
             .padding(.vertical, 10)
             .frame(minWidth: 46, minHeight: 35)
             .hermesFlightTarget(id: outgoing ? target : nil, shape: shape, color: fill)
+            .replyLanding(replyElement)
     }
 }
 
@@ -236,6 +238,8 @@ struct HermesMessage: View {
     let chat: ChatThread
     let bot: HermesKit.Contact
 
+    var album: [TranscriptItem]?
+
     private var dividerDate: Date? {
         guard let date = item.date, HermesChatLayout.separates(date, from: previous?.date) else { return nil }
         return date
@@ -262,7 +266,29 @@ struct HermesMessage: View {
                     .frame(maxWidth: .infinity)
                     .padding(.top, previous == nil ? 0 : 12)
             }
-            row
+            if let album, let session = chat.storedSessionID, let gateway = HermesChatStore.shared.gatewayID {
+                let profile = bot.details?.profile ?? chat.contactID
+                let photos = album.flatMap { entry -> [ChatAlbumPhoto] in
+                    let text: String
+                    switch entry.content {
+                    case .user(let body), .assistant(let body): text = body
+                    default: return []
+                    }
+                    let media = HermesMediaParts.split(text, item: entry, chat: chat)
+                    return media.parts.enumerated().compactMap { index, part in
+                        guard case .image(let path) = part else { return nil }
+                        let file = HermesMediaFile(gateway: gateway, botID: chat.contactID, profile: profile,
+                                                   sessionID: session, path: path)
+                        return ChatAlbumPhoto(source: file.source(sent: chat.sentImages[path]),
+                            landing: isMine ? nil : .part(bot: chat.contactID, message: String(entry.id), index: index),
+                            date: entry.date)
+                    }
+                }
+                HermesBubble(bot: bot, outgoing: isMine, joined: joins(previous, item), joinsNext: joins(album.last, next),
+                             itemID: item.id, date: album.last?.date) {
+                    ChatMediaAlbum(photos: photos)
+                }
+            } else { row }
         }
         #if HERMES_INTEGRATION_TESTS
         .background(HermesHistoryMarker(id: item.id).allowsHitTesting(false))
@@ -345,6 +371,8 @@ struct HermesMessage: View {
         ForEach(groups.indices, id: \.self) { index in
             let first = index == 0
             let last = index == groups.count - 1
+            let offset = groups.prefix(index).reduce(0) { $0 + $1.count }
+            let album = groups[index].count > 1 && groups[index].allSatisfy(\.isImage)
             HermesBubble(bot: author, outgoing: isMine, joined: !first || joined,
                          joinsNext: !last || joins(item, next),
                          itemID: first ? item.id : nil, date: last ? item.date : nil,
@@ -354,11 +382,11 @@ struct HermesMessage: View {
                     if first, !joined, let heading, !heading.isEmpty {
                         let accent = author.map { HermesAvatar.tint(for: $0) } ?? Color.secondary
                         Text(verbatim: heading).font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(HermesAppearance.shared.agentNeedsDarkText
+                            .foregroundStyle(!groups[index][0].isImage && HermesAppearance.shared.agentNeedsDarkText
                                 ? accent.mix(with: .black, by: 0.72) : accent.mix(with: .white, by: 0.28))
                     }
                     HermesMediaContent(parts: groups[index], transcripts: media.transcripts,
-                                       item: item, chat: chat) { words in
+                                       item: item, chat: chat, partOffset: offset) { words in
                         HermesMarkdown(source: words, outgoing: isMine)
                     }
                 }
@@ -372,6 +400,7 @@ struct HermesMessage: View {
                     }
                 }
             }
+            .environment(\.replyElement, isMine || album ? nil : .part(bot: chat.contactID, message: String(item.id), index: offset))
         }
     }
 }

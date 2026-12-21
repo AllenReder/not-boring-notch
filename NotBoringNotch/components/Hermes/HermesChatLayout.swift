@@ -19,10 +19,15 @@ enum HermesChatLayout {
                       height: min(height, floor(screen.height * 0.8)))
     }
 
-    // Measure the controls separately so a taller editor or pending question
-    // doesn't displace the entire conversation. Cap long replies in preview.
+    // Start at the last user turn. Proactive bot conversations without a
+    // user message retain the two most recent entries, including a live reply.
+    static func previewStart<Row>(in rows: [Row], hasLive: Bool, isUser: (Row) -> Bool) -> Int {
+        rows.lastIndex(where: isUser) ?? max(0, rows.count - (hasLive ? 1 : 2))
+    }
+
+    // The view model caps the measured turn at the configured screen limit.
     static func previewHeight(controls: CGFloat, recent: CGFloat) -> CGFloat {
-        ceil(controls + (recent > 0 ? min(210, recent + 6) : 125))
+        ceil(controls + (recent > 0 ? recent + 6 : 125))
     }
 
     /// Leave only the top controls visible while the file picker owns the keyboard.
@@ -50,7 +55,7 @@ enum HermesChatLayout {
     }
 }
 
-/// Window into HermesKit's existing transcript. Live arrivals must not evict
+/// Window into either backend's loaded transcript. Live arrivals must not evict
 /// the rows being read while the user is looking back.
 struct HermesHistoryWindow {
     static let pageSize = 20
@@ -61,12 +66,12 @@ struct HermesHistoryWindow {
         return min(pinnedStart ?? recent, recent)
     }
 
-    mutating func pin(count: Int) {
-        pinnedStart = start(for: count)
+    mutating func pin(start: Int) {
+        pinnedStart = start
     }
 
-    mutating func loadEarlier(count: Int) {
-        pinnedStart = max(0, start(for: count) - Self.pageSize)
+    mutating func loadEarlier(before start: Int) {
+        pinnedStart = max(0, start - Self.pageSize)
     }
 
     mutating func reset() {

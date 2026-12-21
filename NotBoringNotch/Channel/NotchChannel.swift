@@ -10,6 +10,7 @@ import AppKit
 import Combine
 import Defaults
 import Foundation
+import Intents
 import SwiftUI
 
 /// The Notch Channel: a loopback HTTP port an external process posts notifications to.
@@ -67,7 +68,11 @@ final class NotchChannel: ObservableObject {
     }
 
     private let server = ChannelServer()
+    private var focusWatch: Task<Void, Never>?
     private var dismissTask: Task<Void, Never>?
+    private var replyReaders = Set<ObjectIdentifier>()
+    private var deadline: ContinuousClock.Instant?
+    private var remaining: Duration = .zero
     /// The banner whose clock is running, so that drawing the same one again does not refund its
     /// duration.
     private var clocked: ChannelNotification?
@@ -99,6 +104,13 @@ final class NotchChannel: ObservableObject {
     func start() {
         guard !started else { return }
         started = true
+
+        let center = INFocusStatusCenter.default
+        if center.authorizationStatus == .notDetermined {
+            center.requestAuthorization { _ in
+                Task { @MainActor in self.silenceIfFocused() }
+            }
+        }
 
         // A request accepted just before the channel was turned off arrives here just after. The
         // check is made on arrival, so turning the channel off cannot be undone by a late delivery.
@@ -164,6 +176,7 @@ final class NotchChannel: ObservableObject {
     /// When the app quits. The files that point clients at the listener go with it, so a hook
     /// finds no notch instead of sending its payload and the token to whatever takes the port next.
     func stop() {
+        focusWatch?.cancel()
         approvals.cancelAll()
         server.stop()
         removeDiscoveryFiles()
@@ -328,9 +341,41 @@ final class NotchChannel: ObservableObject {
 
     // MARK: - Delivery
 
+    /// Custom notch banners don't pass through Notification Center. Check
+    /// Focus at delivery and again before drawing a previously queued banner.
+    @discardableResult
+    private func silenceIfFocused() -> Bool {
+        let center = INFocusStatusCenter.default
+        // Keep arrivals quiet while the system permission sheet is open.
+        guard center.authorizationStatus == .notDetermined ||
+                center.focusStatus.isFocused == true else { return false }
+        if banners.visible != nil {
+            resetClock()
+            seenBannerID = nil
+            replyReaders.removeAll()
+            banners.removeAll()
+        }
+        return true
+    }
+
+    // Check for a change while a banner is visible, including while its
+    // dismissal clock is paused. Idle windows don't need a polling timer.
+    private func watchFocusWhilePresenting() {
+        guard focusWatch == nil else { return }
+        focusWatch = Task { [weak self] in
+            defer { self?.focusWatch = nil }
+            while self?.banners.visible != nil {
+                do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
+                guard let self, self.banners.visible != nil else { return }
+                if self.silenceIfFocused() { return }
+            }
+        }
+    }
+
     func deliver(_ notification: ChannelNotification) {
         let previous = inbox
-        let leavesTheBanner = notification.level == .passive || isInboxOnScreen
+        let delivery = BannerQueue.Delivery(notification, focused: silenceIfFocused(), inboxOpen: isInboxOnScreen)
+        let leavesTheBanner = delivery != .banner
         if leavesTheBanner, banners.visible?.id == notification.id { resetClock() }
 
         withAnimation(.smooth(duration: 0.35)) {
@@ -345,9 +390,8 @@ final class NotchChannel: ObservableObject {
             }
         }
 
-        if isInboxOnScreen, notification.level != .passive, notification.sound == .standard {
-            playAlert()
-        }
+        if delivery == .inboxSound { playAlert() }
+        if delivery == .banner { watchFocusWhilePresenting() }
         saveInbox(unlessUnchangedFrom: previous)
     }
 
@@ -477,7 +521,7 @@ final class NotchChannel: ObservableObject {
         if rows != inbox { inbox = rows }
     }
 
-    /// A direct click on the banner goes straight to Chat. Hovering still opens the Inbox.
+    /// A direct click on the banner goes straight to Chat.
     func openHermes(_ notification: ChannelNotification, on model: NotchViewModel) -> Bool {
         guard case let .hermes(gatewayID, botID) = notification.open,
               HermesActivityBridge.shared.open(gatewayID: gatewayID, botID: botID, on: model) else { return false }
@@ -491,7 +535,7 @@ final class NotchChannel: ObservableObject {
     /// that arrives while the notch is hidden keeps its whole duration for when it appears. Drawing
     /// it again does not restart the clock; a sender replacing its content under the same id does.
     func startShowing(_ notification: ChannelNotification) {
-        guard banners.visible == notification, clocked != notification else { return }
+        guard banners.visible == notification, clocked != notification, !silenceIfFocused() else { return }
         clocked = notification
 
         if notification.sound == .standard {
@@ -499,8 +543,33 @@ final class NotchChannel: ObservableObject {
         }
 
         dismissTask?.cancel()
+        deadline = nil
+        remaining = .seconds(notification.duration)
+        if replyReaders.isEmpty || notification.chatReplyPreview == nil {
+            scheduleDismissal(of: notification)
+        }
+    }
+
+    func setReadingReply(_ reading: Bool, on model: NotchViewModel) {
+        let owner = ObjectIdentifier(model)
+        if reading {
+            guard replyReaders.insert(owner).inserted, let deadline,
+                  let clocked, clocked.chatReplyPreview != nil else { return }
+            remaining = max(.zero, ContinuousClock.now.duration(to: deadline))
+            self.deadline = nil
+            dismissTask?.cancel()
+            dismissTask = nil
+        } else if replyReaders.remove(owner) != nil, replyReaders.isEmpty,
+                  deadline == nil, let clocked, clocked == banners.visible, clocked.chatReplyPreview != nil {
+            scheduleDismissal(of: clocked)
+        }
+    }
+
+    private func scheduleDismissal(of notification: ChannelNotification) {
+        let end = ContinuousClock.now.advanced(by: remaining)
+        deadline = end
         dismissTask = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(notification.duration))
+            try? await Task.sleep(until: end, clock: .continuous)
             // Only the clock of the banner still on screen ends a turn. One whose banner was
             // replaced or withdrawn meanwhile must not end its successor's.
             guard !Task.isCancelled, let self, self.clocked == notification,
@@ -542,6 +611,7 @@ final class NotchChannel: ObservableObject {
     }
 
     private func resetClock() {
+        deadline = nil
         dismissTask?.cancel()
         dismissTask = nil
         clocked = nil

@@ -12,6 +12,12 @@ struct HermesAppearanceTests {
         defaults.set("keep", forKey: "hermes.other")
         let style = HermesAppearance(defaults: defaults)
         precondition(style.isDefault && style.preferredSize == CGSize(width: 760, height: 680))
+        precondition(!style.messagesOnly)
+        style.messagesOnly = true
+        precondition(!style.isDefault && HermesAppearance(defaults: defaults).messagesOnly)
+        precondition(!HermesAppearance(defaults: nil).messagesOnly)
+        style.reset()
+        precondition(style.isDefault && !HermesAppearance(defaults: defaults).messagesOnly)
         precondition(!style.hideBotBar)
         style.hideBotBar = true
         precondition(!style.isDefault && HermesAppearance(defaults: defaults).hideBotBar)

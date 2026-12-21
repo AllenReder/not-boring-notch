@@ -48,7 +48,8 @@ struct ContentView: View {
     @State private var isHovering: Bool = false
     @State private var anyDropDebounceTask: Task<Void, Never>?
 
-    @State private var closedSurfaceWidth: CGFloat?
+    @State private var replyMotion = ReplyMotion()
+    @State private var closedSurface: CGSize?
     @State private var gestureProgress: CGFloat = .zero
 
     @State private var haptics: Bool = false
@@ -175,7 +176,7 @@ struct ContentView: View {
         case .batteryNotice:
             return 640
         case .banner(let banner):
-            return gap + 2 * BannerView.wingWidth(for: banner)
+            return BannerView.width(for: banner, gap: gap)
         case .residents(.agents, _):
             return gap + 2 * AgentCompactView.wingWidth(for: channel.agents.summary)
         case .residents, .face:
@@ -185,12 +186,20 @@ struct ContentView: View {
         }
     }
 
+    private var expansionSpeed: Double { min(2, max(0.5, openSpeed)) }
+
+    private var replyTransition: AnyTransition {
+        guard !reduceMotion else { return .identity }
+        return .asymmetric(insertion: .opacity,
+                           removal: .opacity.animation(.easeInOut(duration: 0.14 / expansionSpeed)))
+    }
+
     var body: some View {
         let chatOpen = vm.notchState == .open && vm.currentView == .chat && !coordinator.screenLocked
         let isOpen = vm.notchState == .open
         let surface = vm.notchSize
         let previewing = chatOpen && !vm.chatExpanded && !vm.presentingChatPanel
-        let speed = min(2, max(0.5, openSpeed))
+        let speed = expansionSpeed
         let closeAnimation = Animation.spring(response: 0.45, dampingFraction: 1, blendDuration: 0)
         let widthAnimation = Animation.spring(response: 0.32 / speed, dampingFraction: 0.86)
         // Calculate scale based on gesture progress only
@@ -207,13 +216,20 @@ struct ContentView: View {
                     .padding(.horizontal, wallInset)
                     .padding([.horizontal, .bottom], contentInset)
                     .frame(height: chatOpen ? surface.height - vm.bottomClearance : nil, alignment: .top)
-                    .overlay(alignment: .top) { chatLayer(open: chatOpen, surface: surface) }
+                    .overlay(alignment: .top) {
+                        // The reply already extends below the camera. Start the
+                        // composer at the edge the user actually clicked.
+                        chatLayer(open: chatOpen, surface: isOpen ? surface : (closedSurface ?? surface))
+                            .animation(reduceMotion ? nil : .easeOut(duration: 0.20 / speed).delay((replyMotion.flight == nil ? 0.045 : 0.105) / speed)) {
+                                $0.opacity(showingReply ? 0 : 1)
+                            }
+                    }
                     // Keep the content at its destination width while the surface
                     // opens, so text and bubble measurements don't reflow each frame.
                     .frame(width: vm.notchState == .open ? surface.width : nil)
                     .animation(reduceMotion ? nil : (vm.notchState == .open ? widthAnimation : closeAnimation)) {
                         $0.modifier(NotchWidth(animatableData: vm.notchState == .open
-                            ? surface.width : (closedSurfaceWidth ?? vm.closedNotchSize.width),
+                            ? surface.width : (closedSurface?.width ?? vm.closedNotchSize.width),
                             open: vm.notchState == .open))
                     }
                     .allowsHitTesting(!vm.presentingChatPanel)
@@ -242,7 +258,8 @@ struct ContentView: View {
                 
                 mainLayout
                     .frame(height: vm.notchState == .open ? surface.height : nil, alignment: .top)
-                    .environment(\.chatPreview, previewing)
+                    .environment(\.chatPreview, chatOpen && !vm.chatExpanded)
+                    .environment(\.chatPreviewLimit, previewing ? vm.chatLimit.height : HermesChatLayout.maximum.height)
                     .measureChatPreview(\.surface, when: previewing)
                     .onPreferenceChange(ChatPreviewMetrics.self) { vm.measureChat($0) }
                     // The panel hit region uses the destination while open.
@@ -250,7 +267,7 @@ struct ContentView: View {
                     .onGeometryChange(for: CGSize.self) { proxy in
                         isOpen ? surface : proxy.size
                     } action: { size in
-                        if !isOpen && size.width > 0 { closedSurfaceWidth = size.width }
+                        if !isOpen && size.width > 0 { closedSurface = size }
                         vm.surfaceChanged?(size)
                     }
                     .mask {
@@ -275,6 +292,10 @@ struct ContentView: View {
                     .onHover { hovering in
                         handleHover(hovering && vm.menuInsets == EdgeInsets())
                     }
+                    .onChange(of: isHovering && showingReply, initial: true) { _, reading in
+                        channel.setReadingReply(reading, on: vm)
+                    }
+                    .onDisappear { channel.setReadingReply(false, on: vm) }
                     .onChange(of: vm.menuInsets) { _, insets in
                         if insets != EdgeInsets() { handleHover(false) }
                     }
@@ -369,6 +390,7 @@ struct ContentView: View {
         .padding(.bottom, 8)
         .frame(maxWidth: windowSize.width, maxHeight: windowSize.height, alignment: .top)
         .compositingGroup()
+        .replyOverlay(replyMotion, enabled: chatOpen && !reduceMotion)
         .scaleEffect(
             x: gestureScale,
             y: gestureScale,
@@ -383,6 +405,7 @@ struct ContentView: View {
             // A closing tab can remain mounted until its exit animation ends.
             if !open {
                 vm.attachmentPicker.cancel()
+                replyMotion.end()
                 vm.resetChatPreview()
             }
         }
@@ -426,11 +449,8 @@ struct ContentView: View {
                 PortableChatSlot(active: chatVisit != nil) {
                     if let chatVisit, vm.owns(chatVisit) { vm.close() }
                 }
-                .background {
-                    if chatVisit != nil && !vm.chatExpanded && !vm.presentingChatPanel {
-                        ChatScrollTrigger { vm.expandChat() }
-                    }
-                }
+                .environment(\.expandTranscript, chatVisit != nil && !vm.chatExpanded && !vm.presentingChatPanel
+                    ? vm : nil)
                 .environment(vm.attachmentPicker)
                 .environment(vm.imagePreview)
                 .opacity(vm.presentingChatPanel ? 0 : 1)
@@ -505,7 +525,7 @@ struct ContentView: View {
                             BannerView(notification: banner)
                                 .id(banner.id)
                                 .frame(alignment: .center)
-                                .transition(.opacity)
+                                .transition(banner.chatReplyPreview == nil ? .opacity : replyTransition)
                         case let .residents(.music, secondary):
                             MusicLiveActivity(trailingAgents: secondary == .agents ? channel.agents.summary : nil)
                                 .frame(alignment: .center)
@@ -759,6 +779,7 @@ struct ContentView: View {
     private func handleClosedTap() {
         guard vm.notchState == .closed, !vm.currentView.usesKeyboard else { return }
         if case let .banner(banner) = closedContent, channel.openHermes(banner, on: vm) {
+            if !reduceMotion { replyMotion.begin(elements: banner.replyElements, speed: expansionSpeed) }
             doOpen()
         } else {
             openAtPointer(tapped: true)
@@ -808,6 +829,11 @@ struct ContentView: View {
 
     // MARK: - Hover Management
 
+    private var showingReply: Bool {
+        guard case let .banner(banner) = closedContent else { return false }
+        return banner.chatReplyPreview != nil
+    }
+
     private func handleHover(_ hovering: Bool) {
         if coordinator.firstLaunch { return }
         hoverTask?.cancel()
@@ -823,7 +849,7 @@ struct ContentView: View {
             
             guard vm.notchState == .closed,
                   !coordinator.sneakPeek.show,
-                  Defaults[.openNotchOnHover] else { return }
+                  !showingReply, Defaults[.openNotchOnHover] else { return }
             
             hoverTask = Task {
                 try? await Task.sleep(for: .seconds(Defaults[.minimumHoverDuration]))
@@ -832,7 +858,7 @@ struct ContentView: View {
                 await MainActor.run {
                     guard self.vm.notchState == .closed,
                           self.isHovering, self.vm.menuInsets == EdgeInsets(),
-                          !self.coordinator.sneakPeek.show else { return }
+                          !self.showingReply, !self.coordinator.sneakPeek.show else { return }
                     
                     self.openAtPointer()
                 }
@@ -937,33 +963,4 @@ struct GeneralDropTargetDelegate: DropDelegate {
     return ContentView()
         .environmentObject(vm)
         .frame(width: vm.notchSize.width, height: vm.notchSize.height)
-}
-
-/// Observe the first vertical wheel movement even when the recent messages
-/// fit without scrolling. Leave the event intact for the native scroll view.
-private struct ChatScrollTrigger: NSViewRepresentable {
-    let expand: () -> Void
-
-    func makeNSView(context: Context) -> Observer {
-        let view = Observer()
-        view.monitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak view] event in
-            guard let view, let window = view.window, event.window === window,
-                  event.momentumPhase.isEmpty,
-                  abs(event.scrollingDeltaY) > max(0.2, abs(event.scrollingDeltaX)),
-                  view.visibleRect.contains(view.convert(event.locationInWindow, from: nil)) else { return event }
-            expand()
-            return event
-        }
-        return view
-    }
-
-    func updateNSView(_ view: Observer, context: Context) {}
-    static func dismantleNSView(_ view: Observer, coordinator: ()) {
-        if let monitor = view.monitor { NSEvent.removeMonitor(monitor) }
-    }
-
-    final class Observer: NSView {
-        var monitor: Any?
-        override func hitTest(_ point: NSPoint) -> NSView? { nil }
-    }
 }

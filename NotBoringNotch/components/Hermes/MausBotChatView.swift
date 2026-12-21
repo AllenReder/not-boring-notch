@@ -60,6 +60,7 @@ struct MausBotChatView: View {
     @State private var confirmResend = false
     @State private var recorder = ChatVoiceRecorder()
     @Environment(HermesImagePreview.self) private var preview
+    @Environment(HermesAttachmentPicker.self) private var picker
 
     var body: some View {
         VStack(spacing: 10) {
@@ -111,8 +112,8 @@ struct MausBotChatView: View {
             guard let window = note.object as? NSWindow, flight.textView?.window === window else { return }
             focusEditor()
         }
-        .onChange(of: store.selectedID) { recorder.cancel(); preview.dismiss(); focusEditor() }
-        .onDisappear { recorder.cancel(); preview.dismiss() }
+        .onChange(of: store.selectedID) { recorder.cancel(); picker.cancel(); preview.dismiss(); focusEditor() }
+        .onDisappear { recorder.cancel(); picker.cancel(); preview.dismiss() }
         .background { TelegramBotShortcuts(bots: tabs) { store.select($0) } }
     }
 
@@ -141,33 +142,42 @@ struct MausBotChatView: View {
     }
 
     private var history: some View {
-        TelegramHistory(rows: MausChatRow.project(store.displayMessages),
+        let rows = MausChatRow.project(store.displayMessages, messagesOnly: HermesAppearance.shared.messagesOnly)
+        let batches = ChatPhotoRuns(rows) { entry in
+            guard case .message(let message) = entry, let time = message.at,
+                  message.albumFiles != nil else { return nil }
+            return .init(sender: message.role, turn: message.turnId, date: Date(timeIntervalSince1970: time / 1000))
+        }
+        return TelegramHistory(rows: batches.rows,
                         session: store.thread, sendRevision: store.sendRevision.uuidString,
                         hasEarlier: store.hasMore, loadingEarlier: store.loading,
-                        hasLive: !store.liveText.isEmpty || store.busy,
+                        hasLive: store.hasLiveText || store.busy,
+                        isUser: { entry in
+                            if case .message(let message) = entry { return message.outgoing }
+                            return false
+                        },
                         flightID: { $0.flightID },
                         loadEarlier: { await store.reload(older: true) },
                         onFollowing: store.setReadingLatest,
-                        row: { entry, previous, next in transcriptRow(entry, previous: previous, next: next) },
+                        row: { entry, previous, next in
+            if let batch = batches.albums[entry.id], let thread = store.thread {
+                album(batch, thread: thread, previous: previous, next: next)
+            } else { transcriptRow(entry, previous: previous, next: next) }
+        },
                         live: {
-            if !store.liveText.isEmpty {
-                let segments = store.selected?.conversational == true
-                    ? MausReplyStyle.segments(store.liveText) : [store.liveText]
-                ForEach(segments.indices, id: \.self) { index in
-                    MausBubble(outgoing: false, bot: store.selected, date: nil,
-                               joined: index > 0, joinsNext: index < segments.count - 1) {
-                        HermesMarkdown(source: segments[index])
-                    }
-                }
+            if store.hasLiveText {
+                MausLiveReply(bot: store.selected).id(store.liveItem)
             } else {
                 MausBubble(outgoing: false, bot: store.selected, date: nil) {
                     HermesWorkingStatus(status: nil)
                 }
             }
         }, empty: {
-            if store.displayMessages.isEmpty && !store.busy && store.historyError == nil {
+            if rows.isEmpty && !store.hasLiveText && !store.busy && store.historyError == nil {
                 if store.loading { ProgressView("Opening chat…") }
-                else if let bot = store.selected {
+                else if !store.displayMessages.isEmpty {
+                    Text("No messages on this page").foregroundStyle(.secondary).allowsHitTesting(false)
+                } else if let bot = store.selected {
                     VStack(spacing: 9) {
                         MausBotAvatar(bot: bot, size: 58)
                         Text(bot.name).font(.headline)
@@ -176,6 +186,20 @@ struct MausBotChatView: View {
                 }
             }
         })
+    }
+
+    private func album(_ batch: [MausChatRow], thread: String, previous: MausChatRow?, next: MausChatRow?) -> some View {
+        let photos = batch.flatMap { entry -> [ChatAlbumPhoto] in
+            guard case .message(let row) = entry, let files = row.albumFiles else { return [] }
+            return files.enumerated().map { index, file in
+                row.photo(file, index: index, bot: store.selected, thread: thread, identity: store.mediaIdentity)
+            }
+        }
+        let outgoing = batch.first.map { if case .message(let row) = $0 { row.outgoing } else { false } } ?? false
+        return MausBubble(outgoing: outgoing, bot: store.selected, date: photos.last?.date,
+                          joined: MausChatRow.groups(previous, batch.first), joinsNext: MausChatRow.groups(batch.last, next)) {
+            ChatMediaAlbum(photos: photos)
+        }
     }
 
     @ViewBuilder private func transcriptRow(_ entry: MausChatRow, previous: MausChatRow?, next: MausChatRow?) -> some View {
@@ -307,14 +331,14 @@ struct MausBotChatView: View {
         let thread = store.thread, identity = store.mediaIdentity
         let panel = NSOpenPanel()
         panel.allowsMultipleSelection = true; panel.canChooseDirectories = false
-        panel.begin { response in
-            guard response == .OK else { return }
-            Task { @MainActor in store.addFiles(panel.urls, expectedThread: thread, identity: identity) }
+        picker.present(panel) {
+            await store.addFiles(panel.urls, expectedThread: thread, identity: identity)
         }
     }
     private func pasteFiles(_ board: NSPasteboard) -> Bool {
         if let urls = board.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL], !urls.isEmpty {
-            store.addFiles(urls, expectedThread: store.thread, identity: store.mediaIdentity)
+            let thread = store.thread, identity = store.mediaIdentity
+            Task { await store.addFiles(urls, expectedThread: thread, identity: identity) }
             return true
         }
         if let data = board.data(forType: .png) {
@@ -332,6 +356,51 @@ struct MausBotChatView: View {
             flight.cancel()
             store.send(id: id)
         }
+    }
+}
+
+/// Bound the display rate independently of transport throughput. Reuse
+/// completed conversational paragraphs when only the last one is growing.
+private struct MausLiveReply: View {
+    let bot: MausBot?
+    @State private var paragraphs: [[HermesMarkdownBlock]] = []
+
+    var body: some View {
+        VStack(spacing: 0) {
+            ForEach(paragraphs.indices, id: \.self) { index in
+                MausBubble(outgoing: false, bot: bot, date: nil,
+                           joined: index > 0, joinsNext: index + 1 < paragraphs.count) {
+                    HermesMarkdownBody(blocks: paragraphs[index])
+                }
+            }
+        }
+        .task(id: bot?.conversational) {
+            let conversational = bot?.conversational == true
+            var last = ""
+            var cache: [String: [HermesMarkdownBlock]] = [:]
+            while !Task.isCancelled {
+                let source = MausBotStore.shared.liveText
+                if source != last {
+                    let (segments, parsed) = await Self.parse(source, conversational: conversational, cache: cache)
+                    guard !Task.isCancelled else { return }
+                    last = source
+                    cache = parsed
+                    paragraphs = segments.compactMap { parsed[$0] }
+                }
+                do { try await Task.sleep(for: .milliseconds(65)) } catch { return }
+            }
+        }
+    }
+
+    @concurrent private static func parse(_ source: String, conversational: Bool,
+                                          cache: [String: [HermesMarkdownBlock]]) async
+        -> ([String], [String: [HermesMarkdownBlock]]) {
+        let segments = conversational ? MausReplyStyle.segments(source) : [source]
+        var parsed: [String: [HermesMarkdownBlock]] = [:]
+        for segment in segments where parsed[segment] == nil {
+            parsed[segment] = cache[segment] ?? HermesMarkdownBlock.parse(segment)
+        }
+        return (segments, parsed)
     }
 }
 
@@ -377,10 +446,14 @@ private struct MausMessageBubble: View {
     let joinsNext: Bool
     private enum Part {
         case quote(String), text(String, separate: Bool), media(MausMessage.Attachment), card(MausMessage.Card), unavailable
+        var image: Bool {
+            if case .media(let attachment) = self { return attachment.kind == "image" }
+            return false
+        }
         var separate: Bool {
             switch self {
             case .text(_, let separate): separate
-            case .media(let attachment): attachment.kind == "audio"
+            case .media(let attachment): attachment.kind == "audio" || attachment.kind == "image"
             default: false
             }
         }
@@ -398,33 +471,43 @@ private struct MausMessageBubble: View {
         if !row.outgoing { parts += attachments.map(Part.media) }
         if let card = row.card { parts.append(.card(card)) }
         if parts.isEmpty { parts.append(.unavailable) }
-        return TelegramBubbleGrouping.separate(parts, when: \.separate)
+        return TelegramBubbleGrouping.separate(parts, image: \.image, when: \.separate)
     }
     var body: some View {
         let groups = projected
         let thread = MausBotStore.shared.thread, identity = MausBotStore.shared.mediaIdentity
         ForEach(groups.indices, id: \.self) { index in
             let first = index == 0, last = index == groups.count - 1
+            // Notifications enumerate raw text segments and attachments, without the quoted header.
+            let offset = max(0, groups.prefix(index).reduce(0) { $0 + $1.count } - (row.replyToId == nil ? 0 : 1))
+            let album = groups[index].count > 1 && groups[index].allSatisfy(\.image)
             MausBubble(outgoing: row.outgoing, bot: bot, date: last ? row.at.map { Date(timeIntervalSince1970: $0 / 1000) } : nil,
                        joined: !first || joined, joinsNext: !last || joinsNext,
                        target: first && row.outgoing ? row.sendId.map(ChatFlightID.maus) : nil,
                        copySource: last && !row.outgoing && row.text?.isEmpty == false ? row.text : nil,
                        reactions: last ? row.reactions?.map(\.emoji).joined(separator: " ") ?? "" : "") {
-                VStack(alignment: .leading, spacing: 8) {
-                    ForEach(Array(groups[index].enumerated()), id: \.offset) { _, part in
-                        switch part {
-                        case .quote(let words): Label(words, systemImage: "arrowshape.turn.up.left").font(.caption).lineLimit(2)
-                        case .text(let words, _): HermesMarkdown(source: words, outgoing: row.outgoing)
-                        case .media(let attachment):
-                            MausAttachmentView(attachment: attachment, messageID: row.id, thread: thread, identity: identity)
-                        case .card(let card):
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(card.displayTitle(botName: bot?.name)).fontWeight(.semibold)
-                                if !card.subtitle.isEmpty { Text(card.subtitle).font(.caption) }
-                                if card.pending { Label("Waiting for you", systemImage: "hand.raised.fill").font(.caption).foregroundStyle(.orange) }
-                                else if let answer = card.answeredText ?? card.answered { Text(answer).font(.caption) }
+                if album, let thread {
+                    ChatMediaAlbum(photos: groups[index].enumerated().compactMap { position, part in
+                        guard case .media(let file) = part else { return nil }
+                        return row.photo(file, index: offset + position, bot: bot, thread: thread, identity: identity)
+                    })
+                } else {
+                    VStack(alignment: .leading, spacing: 8) {
+                        ForEach(Array(groups[index].enumerated()), id: \.offset) { _, part in
+                            switch part {
+                            case .quote(let words): Label(words, systemImage: "arrowshape.turn.up.left").font(.caption).lineLimit(2)
+                            case .text(let words, _): HermesMarkdown(source: words, outgoing: row.outgoing)
+                            case .media(let attachment):
+                                MausAttachmentView(attachment: attachment, messageID: row.id, thread: thread, identity: identity)
+                            case .card(let card):
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(card.displayTitle(botName: bot?.name)).fontWeight(.semibold)
+                                    if !card.subtitle.isEmpty { Text(card.subtitle).font(.caption) }
+                                    if card.pending { Label("Waiting for you", systemImage: "hand.raised.fill").font(.caption).foregroundStyle(.orange) }
+                                    else if let answer = card.answeredText ?? card.answered { Text(answer).font(.caption) }
+                                }
+                            case .unavailable: Text("View this item in OpenMausBot").font(.caption).foregroundStyle(.secondary)
                             }
-                        case .unavailable: Text("View this item in OpenMausBot").font(.caption).foregroundStyle(.secondary)
                         }
                     }
                 }
@@ -444,6 +527,7 @@ private struct MausMessageBubble: View {
                     }
                 }
             }
+            .environment(\.replyElement, row.outgoing || album ? nil : bot.map { .part(bot: $0.id, message: row.id, index: offset) })
         }
     }
 }
@@ -532,23 +616,52 @@ private struct MausCardView: View {
     }
 }
 
-private struct MausAttachmentView: View {
-    let attachment: MausMessage.Attachment
-    let messageID: String
-    let thread: String?
-    let identity: UUID
-    @State private var problem = false
-    var body: some View {
-        if let thread, attachment.kind == "image" || attachment.kind == "audio" {
-            let source = ChatMediaSource(id: .maus(account: identity, thread: thread, message: messageID, path: attachment.path),
+private extension MausMessage {
+    @MainActor func photo(_ attachment: Attachment, index: Int, bot: MausBot?, thread: String, identity: UUID) -> ChatAlbumPhoto {
+        var photo = ChatAlbumPhoto(source: attachment.source(messageID: id, thread: thread, identity: identity),
+                                   landing: outgoing ? nil : bot.map { .part(bot: $0.id, message: id, index: index) },
+                                   date: at.map { Date(timeIntervalSince1970: $0 / 1000) })
+        if !localEcho { photo.reply = { MausBotStore.shared.reply(to: self) } }
+        if !outgoing {
+            photo.react = { emoji in
+                Task { await MausBotStore.shared.react(emoji, to: self, thread: thread, identity: identity) }
+            }
+        }
+        return photo
+    }
+}
+
+private extension MausMessage.Attachment {
+    @MainActor func source(messageID: String, thread: String, identity: UUID) -> ChatMediaSource {
+        let attachment = self
+        return ChatMediaSource(id: .maus(account: identity, thread: thread, message: messageID, path: attachment.path),
                                          path: attachment.name ?? attachment.path, webConsentPath: nil,
                                          isCurrent: {
                 MausBotStore.shared.mediaIdentity == identity && MausBotStore.shared.thread == thread
             }, data: {
                 guard MausBotStore.shared.mediaIdentity == identity && MausBotStore.shared.thread == thread else { throw MausError.invalidRoute }
                 // The authenticated attachment store, not a URL embedded by the bot.
-                return try await MausBotStore.shared.media(attachment.path)
+                return try await MausBotStore.shared.attachment(attachment.path, thread: thread)
             })
+    }
+}
+
+private struct MausAttachmentView: View {
+    @Environment(HermesAttachmentPicker.self) private var picker
+    let attachment: MausMessage.Attachment
+    let messageID: String
+    let thread: String?
+    let identity: UUID
+    @concurrent private static func save(_ data: Data, to target: URL) async throws {
+        let scoped = target.startAccessingSecurityScopedResource()
+        defer { if scoped { target.stopAccessingSecurityScopedResource() } }
+        try data.write(to: target, options: .atomic)
+    }
+
+    @State private var problem = false
+    var body: some View {
+        if let thread, attachment.kind == "image" || attachment.kind == "audio" {
+            let source = attachment.source(messageID: messageID, thread: thread, identity: identity)
             if attachment.kind == "image" { ChatMediaImage(source: source).id(source.id) }
             else { ChatMediaVoice(key: .maus(source.id), source: source, transcript: attachment.text).id(source.id) }
         } else {
@@ -556,16 +669,12 @@ private struct MausAttachmentView: View {
                 guard let thread else { return }
                 let panel = NSSavePanel()
                 panel.nameFieldStringValue = ((attachment.name ?? "Attachment") as NSString).lastPathComponent
-                panel.begin { result in
-                    guard result == .OK, let target = panel.url else { return }
-                    Task { @MainActor in
-                        do {
-                            let data = try await MausBotStore.shared.download(attachment.path, message: messageID, thread: thread, identity: identity)
-                            let scoped = target.startAccessingSecurityScopedResource()
-                            defer { if scoped { target.stopAccessingSecurityScopedResource() } }
-                            try data.write(to: target, options: .atomic)
-                        } catch { problem = true }
-                    }
+                picker.present(panel) {
+                    guard let target = panel.url else { return }
+                    do {
+                        let data = try await MausBotStore.shared.download(attachment.path, message: messageID, thread: thread, identity: identity)
+                        try await Self.save(data, to: target)
+                    } catch { problem = true }
                 }
             }.font(.caption)
             if problem { Text("Download unavailable").font(.caption) }

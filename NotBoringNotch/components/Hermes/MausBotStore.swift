@@ -29,7 +29,14 @@ final class MausBotStore {
     private(set) var loading = false
     var sending: Bool { thread.map(outbox.sending) ?? false }
     private(set) var sendRevision = UUID()
-    private(set) var liveText = ""
+    // Only the live bubble samples this buffer. Per-token changes must not
+    // invalidate the whole transcript or recompute attachment groups.
+    @ObservationIgnored private(set) var liveText = "" {
+        didSet {
+            if hasLiveText != !liveText.isEmpty { hasLiveText = !liveText.isEmpty }
+        }
+    }
+    private(set) var hasLiveText = false
     private(set) var turnID: String?
     private var connectionError: String?
     private var threadErrors: [String: String] = [:]
@@ -45,9 +52,16 @@ final class MausBotStore {
     private var fileDrafts: [String: [MausDraftFile]] = [:]
     private var replyDrafts: [String: MausMessage] = [:]
     private(set) var mediaIdentity = UUID()
-    private var liveItem: String?
+    private(set) var liveItem: String?
     private var sessionID: String?
     @ObservationIgnored private var transport: MausTransport?
+    @ObservationIgnored private let attachmentCache: NSCache<NSString, NSData> = {
+        let cache = NSCache<NSString, NSData>()
+        cache.totalCostLimit = 32 * 1024 * 1024
+        cache.countLimit = 48
+        return cache
+    }()
+    @ObservationIgnored private var attachmentLoads: [String: Task<Data, Error>] = [:]
     @ObservationIgnored private let avatarCache = NSCache<NSString, NSData>()
     @ObservationIgnored private var avatarLoads: [String: Task<Data?, Never>] = [:]
     @ObservationIgnored private var connection: Task<Void, Never>?
@@ -80,7 +94,7 @@ final class MausBotStore {
     var thread: String? { selected?.main }
     var busy: Bool { sending || turnID != nil || selected?.mainActivity == "working" ||
         thread.map { expectingReply.contains($0) } == true }
-    var canSend: Bool { online && !sending && !uncertain && !loading && thread != nil && loadedThread == thread &&
+    var canSend: Bool { online && !sending && draftKey.map(importing.contains) != true && !uncertain && !loading && thread != nil && loadedThread == thread &&
         (!draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !files.isEmpty) }
     var gatewayID: String? { endpoint.map { "mausbot:" + $0.key } }
 
@@ -143,6 +157,9 @@ final class MausBotStore {
         HermesVoiceClip.stopCurrent()
         saveDraft()
         generation = UUID(); visit = UUID(); mediaIdentity = UUID()
+        attachmentLoads.values.forEach { $0.cancel() }
+        attachmentLoads.removeAll()
+        attachmentCache.removeAllObjects()
         avatarLoads.values.forEach { $0.cancel() }; avatarLoads = [:]; avatarCache.removeAllObjects()
         connection?.cancel(); connection = nil
         transport?.session.invalidateAndCancel()
@@ -293,21 +310,33 @@ final class MausBotStore {
         if draftKey == key { restoreDraft() }
     }
 
-    func addFiles(_ urls: [URL], expectedThread: String?, identity: UUID) {
-        guard expectedThread == thread, identity == mediaIdentity, !sending else { return }
+    private var importing: Set<String> = []
+
+    func addFiles(_ urls: [URL], expectedThread: String?, identity: UUID) async {
+        guard let key = draftKey, expectedThread == thread, identity == mediaIdentity, !sending,
+              importing.insert(key).inserted else { return }
+        defer { importing.remove(key) }
         for url in urls {
-            let scoped = url.startAccessingSecurityScopedResource()
-            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-            guard let info = try? url.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey]),
-                  info.isRegularFile == true, let size = info.fileSize,
-                  size > 0, size <= MausDraftFile.maxBytes,
-                  let data = try? Data(contentsOf: url) else {
-                if let thread { threadErrors[thread] = "Could not attach \(url.lastPathComponent) (maximum 25 MB per draft)." }; continue
+            let file = await Self.readFile(url)
+            guard expectedThread == thread, identity == mediaIdentity, !sending else { return }
+            guard let file else {
+                if let thread { threadErrors[thread] = "Could not attach \(url.lastPathComponent) (maximum 25 MB per draft)." }
+                continue
             }
-            let mime = UTType(filenameExtension: url.pathExtension)?.preferredMIMEType ?? "application/octet-stream"
-            addFile(MausDraftFile(name: url.lastPathComponent, mime: mime, bytes: data))
+            addFile(file)
         }
     }
+
+    @concurrent private static func readFile(_ url: URL) async -> MausDraftFile? {
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        guard let info = try? url.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey]),
+              info.isRegularFile == true, let size = info.fileSize, size > 0, size <= MausDraftFile.maxBytes,
+              let data = try? Data(contentsOf: url) else { return nil }
+        let mime = UTType(filenameExtension: url.pathExtension)?.preferredMIMEType ?? "application/octet-stream"
+        return MausDraftFile(name: url.lastPathComponent, mime: mime, bytes: data)
+    }
+
     func addFile(_ file: MausDraftFile) {
         guard !sending, !file.bytes.isEmpty, files.count < 10,
               files.reduce(file.bytes.count, { $0 + $1.bytes.count }) <= MausDraftFile.maxBytes else {
@@ -533,7 +562,30 @@ final class MausBotStore {
             catch { if generation == key && lastRead == newest { lastRead = nil } }
         }
     }
-    func media(_ path: String) async throws -> Data {
+    /// A banner and its destination can request the same file during handoff.
+    /// Share authenticated bytes within this account and thread only.
+    func attachment(_ path: String, thread: String) async throws -> Data {
+        guard let route = MausEndpoint.mediaRoute(path) else { throw MausError.invalidRoute }
+        let key = thread + route
+        if let cached = attachmentCache.object(forKey: key as NSString) { return cached as Data }
+        if let load = attachmentLoads[key] { return try await load.value }
+        let account = mediaIdentity
+        let task = Task<Data, Error> {
+            guard account == mediaIdentity else { throw MausError.invalidRoute }
+            let data = try await media(route)
+            try Task.checkCancellation()
+            guard account == mediaIdentity else { throw MausError.invalidRoute }
+            return data
+        }
+        attachmentLoads[key] = task
+        defer { if account == mediaIdentity { attachmentLoads[key] = nil } }
+        let data = try await task.value
+        guard account == mediaIdentity else { throw MausError.invalidRoute }
+        attachmentCache.setObject(data as NSData, forKey: key as NSString, cost: data.count)
+        return data
+    }
+
+    private func media(_ path: String) async throws -> Data {
         guard let transport, let route = MausEndpoint.mediaRoute(path) else { throw MausError.invalidRoute }
         return try await transport.data(transport.request(route))
     }
@@ -588,16 +640,33 @@ final class MausBotStore {
         let t = try MausEndpoint.identifier(thread), m = try MausEndpoint.identifier(message)
         return try await transport.data(transport.request("/api/threads/\(t)/messages/\(m)/file", method: "POST", body: ["path": path]))
     }
-    private func notify(_ message: MausMessage, thread: String) {
-        guard let gatewayID, let bot = bots.first(where: { $0.main == thread }),
+    private func notify(_ row: MausMessage, thread: String) {
+        guard let message = HermesAppearance.shared.messagesOnly ? row.chatMessage : row,
+              let gatewayID, let bot = bots.first(where: { $0.main == thread }),
               !NotchViewCoordinator.shared.screenLocked,
               notified.insert(message.id).inserted, !(visible && focused && selectedID == bot.id)
         else { return }
         // Use the existing transient banner queue and local privacy preferences.
         let activity = HermesActivity(gatewayID: gatewayID, botID: bot.id, name: bot.name)
         let notice = activity.notice(badge: .finished, subtitle: "New reply", preview: message.text)
-        if let filtered = HermesActivityBridge.shared.preferences.applying(to: notice) {
-            NotchChannel.shared.deliver(filtered)
+        let prefs = HermesActivityBridge.shared.preferences
+        guard var filtered = prefs.applying(to: notice) else { return }
+        if prefs.showPreviews {
+            let parsed = MausTranscript(text: message.text ?? "")
+            let segments = message.replySegments(parsed.text, conversational: bot.conversational)
+            var kinds = segments.map { ChannelNotification.ReplyPart.Kind.text(String($0.prefix(160))) }
+            for attachment in parsed.files + (message.attachments ?? []) {
+                switch attachment.kind {
+                case "image": kinds.append(.image(attachment.path))
+                case "audio": kinds.append(.voice(attachment.path))
+                default: kinds.append(.file(attachment.name ?? "File"))
+                }
+            }
+            filtered.setReplyParts(kinds.enumerated().map { index, kind in
+                .init(owner: .maus(account: mediaIdentity, thread: thread),
+                      id: .init(message: message.id, index: index), kind: kind)
+            })
         }
+        NotchChannel.shared.deliver(filtered)
     }
 }

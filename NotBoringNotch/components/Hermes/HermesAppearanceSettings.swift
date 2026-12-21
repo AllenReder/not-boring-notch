@@ -69,6 +69,13 @@ struct HermesAppearanceSettings: View {
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }
+            Toggle(isOn: $appearance.messagesOnly) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Show messages only")
+                    Text("Hide tool calls, activity summaries and past approvals. Pending requests stay above the composer.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
             slider("Message text size", $appearance.textSize, range: HermesAppearance.textRange, step: 1)
             slider("Message avatar size", $appearance.avatarSize, range: HermesAppearance.avatarRange, step: 2)
             LabeledContent("Sent bubble color") {

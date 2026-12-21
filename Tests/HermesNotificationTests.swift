@@ -27,9 +27,15 @@ struct HermesNotificationTests {
         let homeReply = other.notice(badge: .finished, subtitle: "Finished", preview: "Home")
         // External clients choosing this source label should not be grouped with local chats.
         let external = try ChannelNotification.decode(Data(#"{"id":"external","source":"hermes","title":"Hook","body":"Text"}"#.utf8))
+        let multiline = atlas.notice(badge: .finished, subtitle: "New reply", preview: "  First\n\nSecond  ")
+        precondition(multiline.chatReplyPreview == "First Second")
+        precondition(reply.chatReplyPreview == "Private" && privatePrefs.applying(to: reply)?.chatReplyPreview == nil)
+        precondition(request.chatReplyPreview == nil && external.chatReplyPreview == nil)
         precondition(prefs.applying(to: reply) == reply && prefs.applying(to: failure) == failure)
         precondition(prefs.applying(to: request) == request)
         precondition(prefs.showsActivity(for: "atlas", on: "work"))
+
+        try checkReplyParts(atlas, privatePrefs: privatePrefs)
 
         var full = NotificationInbox()
         for n in 0..<NotificationInbox.capacity {
@@ -123,5 +129,49 @@ struct HermesNotificationTests {
         queue.update(prefs.applying)
         precondition(queue.visible == nil && !queue.isHolding)
         print("Hermes notification preferences, filtering, isolation and queued preview tests passed")
+    }
+
+    private static func checkReplyParts(_ bot: HermesActivity, privatePrefs: HermesNotificationPreferences) throws {
+        typealias Part = ChannelNotification.ReplyPart
+        let owner = Part.Owner.maus(account: UUID(), thread: "one")
+        let now = Date()
+        func notice(_ id: String, _ kinds: [Part.Kind], delay: Double = 0) -> ChannelNotification {
+            var reply = bot.notice(badge: .finished, subtitle: "New reply", preview: nil,
+                                   now: now.addingTimeInterval(delay))
+            reply.setReplyParts(kinds.enumerated().map { index, kind in
+                Part(owner: owner, id: .init(message: id, index: index), kind: kind)
+            })
+            return reply
+        }
+        let album = notice("images", [.text("Caption")] + (1...6).map { .image("\($0).png") })
+        precondition(album.replyGroups.map(\.count) == [1, 6] && album.earlierPartCount == 0)
+        let appended = notice("last", [.image("7.png")], delay: 1).combiningReply(with: album)
+        precondition(appended.replyGroups.map(\.count) == [1, 7])
+        precondition(appended.replyParts.last?.id.message == "last")
+        precondition(privatePrefs.applying(to: appended)?.replyParts.isEmpty == true)
+        let image = notice("image", [.image("private.png")])
+        precondition(image.chatReplyPreview != nil)
+        let encoded = try JSONEncoder().encode(image)
+        precondition(!String(decoding: encoded, as: UTF8.self).contains("private.png"))
+        let decoded = try JSONDecoder().decode(ChannelNotification.self, from: encoded)
+        precondition(decoded.replyParts.isEmpty)
+        let mixed = notice("a", [.text("First"), .image("a.png")])
+        precondition(mixed.replyParts.map(\.kind) == [.text("First"), .image("a.png")])
+        var queue = BannerQueue()
+        queue.enqueue(mixed)
+        queue.enqueue(notice("b", [.voice("b.wav")], delay: 2))
+        precondition(queue.visible?.replyParts.map(\.kind) == [.image("a.png"), .voice("b.wav")])
+        precondition(queue.visible?.earlierPartCount == 1)
+        queue.update(privatePrefs.applying)
+        precondition(queue.visible?.replyParts.isEmpty == true && queue.visible?.chatReplyPreview == nil)
+        queue.enqueue(image)
+        precondition(queue.visible == image)
+        let late = notice("late", [.text("After a pause")], delay: 10)
+        queue.enqueue(late)
+        precondition(queue.visible == late)
+        var other = bot.notice(badge: .finished, subtitle: "New reply", preview: nil)
+        other.setReplyParts([Part(owner: .maus(account: UUID(), thread: "two"),
+                                  id: .init(message: "b", index: 0), kind: .file("report.pdf"))])
+        precondition(other.combiningReply(with: mixed) == other)
     }
 }

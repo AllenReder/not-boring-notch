@@ -11,18 +11,24 @@ struct HermesChatLayoutTests {
         precondition(HermesChatLayout.size(on: .init(width: 700, height: 900)).width == 658)
         precondition(HermesChatLayout.previewHeight(controls: 180, recent: 0) == 305)
         precondition(HermesChatLayout.previewHeight(controls: 180, recent: 92.5) == 279)
-        precondition(HermesChatLayout.previewHeight(controls: 180, recent: 1250) == 390)
+        precondition(HermesChatLayout.previewHeight(controls: 180, recent: 1250) == 1436)
+        for (roles, live, expected) in [("ububb", false, 2), ("ubbbu", true, 4), ("bbb", true, 2),
+                                        ("bbb", false, 1), ("", false, 0)] {
+            precondition(HermesChatLayout.previewStart(in: Array(roles), hasLive: live, isUser: { $0 == "u" }) == expected)
+        }
         var history = HermesHistoryWindow()
         precondition(history.start(for: 0) == 0 && history.start(for: 20) == 0)
         precondition(history.start(for: 256) == 236)
-        history.pin(count: 256)
+        history.pin(start: history.start(for: 256))
         precondition(history.start(for: 257) == 236)
-        history.loadEarlier(count: 257)
+        history.loadEarlier(before: history.start(for: 257))
         precondition(history.start(for: 257) == 216 && history.start(for: 10) == 0)
         history.reset()
         precondition(history.start(for: 21) == 1)
-        history.loadEarlier(count: 21)
+        history.loadEarlier(before: history.start(for: 21))
         precondition(history.start(for: 21) == 0)
+        history.loadEarlier(before: 45)
+        precondition(history.start(for: 100) == 25)
         let full = HermesChatLayout.maximum
         precondition(HermesChatLayout.size(on: nil, preferred: .zero) == .init(width: 640, height: 500))
         precondition(HermesChatLayout.size(on: nil, preferred: .init(width: 2000, height: 2000)) == full)

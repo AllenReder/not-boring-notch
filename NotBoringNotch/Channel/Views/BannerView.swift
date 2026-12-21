@@ -93,6 +93,7 @@ struct ScrollableBannerText: View {
 }
 
 struct BannerView: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @EnvironmentObject var vm: NotchViewModel
     let notification: ChannelNotification
 
@@ -100,7 +101,7 @@ struct BannerView: View {
     /// line of the body as a preview, otherwise nothing.
     static func previewText(for notification: ChannelNotification) -> String? {
         if let subtitle = notification.subtitle, !subtitle.isEmpty {
-            return subtitle
+            return notification.earlierPartCount > 0 ? "+\(notification.earlierPartCount) · " + subtitle : subtitle
         }
         guard let body = notification.body else { return nil }
         return body.components(separatedBy: .newlines)
@@ -143,7 +144,49 @@ struct BannerView: View {
         return min(maxWidth, max(minPhysicalWidth, leftNeeded, rightNeeded))
     }
 
-    private var wingWidth: CGFloat { Self.wingWidth(for: notification) }
+    static func width(for notification: ChannelNotification, gap: CGFloat) -> CGFloat {
+        let header = gap + 2 * wingWidth(for: notification)
+        guard let text = notification.chatReplyPreview else { return header }
+        let widths = notification.replyParts.map { part -> CGFloat in
+            switch part.kind {
+            case .text(let text), .file(let text): ScrollableBannerText.measureWidth(text, size: 15) + 24
+            case .image: 218
+            case .voice: 294
+            }
+        }
+        let tiles = min(4, notification.replyGroups.map(\.count).max() ?? 0)
+        let content = max(CGFloat(tiles * 76 - 4), widths.max() ?? (ScrollableBannerText.measureWidth(text, size: 15) + 24))
+        return max(header, min(480, content + 2 * peekInset))
+    }
+
+    private var wingWidth: CGFloat {
+        (Self.width(for: notification, gap: vm.closedNotchGap) - vm.closedNotchGap) / 2
+    }
+
+    private var replyBot: String? {
+        guard notification.chatReplyPreview != nil, case let .hermes(_, bot) = notification.open else { return nil }
+        return bot
+    }
+
+    private func replyBubble(_ text: String) -> some View {
+        let available = 2 * wingWidth + vm.closedNotchGap - 2 * Self.peekInset
+        return Group {
+            if !notification.replyParts.isEmpty, case let .hermes(gateway, bot) = notification.open {
+                ChatReplyPreview(notification: notification, gateway: gateway, bot: bot)
+            } else {
+                Text(verbatim: text)
+                    .font(.system(size: 15, weight: .medium))
+                    .lineSpacing(2).lineLimit(3)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .replyBubble()
+            }
+        }
+        .frame(width: available, alignment: notification.isSingleReplyImage ? .center : .leading)
+        .padding(.horizontal, Self.peekInset)
+        .padding(.bottom, 10)
+        .contentTransition(.opacity)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: notification.replyParts)
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -164,7 +207,9 @@ struct BannerView: View {
             // drawn even while fullscreen has collapsed the notch to nothing.
             .frame(height: vm.closedNotchSize.height, alignment: .center)
 
-            if let peek = Self.peekText(for: notification) {
+            if let text = notification.chatReplyPreview {
+                replyBubble(text)
+            } else if let peek = Self.peekText(for: notification) {
                 peekLine(peek)
             }
         }
@@ -193,6 +238,7 @@ struct BannerView: View {
         HStack(spacing: 6) {
             ChannelIconView(notification: notification)
                 .frame(width: 18, height: 18)
+                .optionalReplyOrigin(replyBot.map(ReplyElement.avatar))
 
             ScrollableBannerText(
                 text: notification.title,
@@ -202,6 +248,7 @@ struct BannerView: View {
                 textColor: .white,
                 frameWidth: max(20, wingWidth - 38)
             )
+            .optionalReplyOrigin(replyBot.map(ReplyElement.name))
         }
         .padding(.leading, 8)
         .padding(.trailing, 6)

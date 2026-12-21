@@ -241,13 +241,18 @@ struct LiquidGlassBackdropRepresentable: NSViewRepresentable {
     }
 
     func updateNSView(_ nsView: LiquidGlassBackdropView, context: Context) {
+        if nsView.topRadius != topRadius || nsView.bottomRadius != bottomRadius {
+            nsView.topRadius = topRadius
+            nsView.bottomRadius = bottomRadius
+            nsView.needsLayout = true
+        }
+        // The layer follows bounds in layout(). Only optical settings need a new filter.
+        guard nsView.refraction != -refraction || nsView.lensHeight != lensHeight ||
+              nsView.blur != blur || nsView.dispersion != dispersion else { return }
         nsView.refraction = -refraction
         nsView.lensHeight = lensHeight
         nsView.blur = blur
         nsView.dispersion = dispersion
-        nsView.topRadius = topRadius
-        nsView.bottomRadius = bottomRadius
-        nsView.updateGeometry()
         nsView.rebuild()
     }
 }

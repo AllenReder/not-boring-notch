@@ -1,5 +1,4 @@
 import SwiftUI
-import UniformTypeIdentifiers
 
 struct HermesBotOrderSettings: View {
     private let store = ChatCoordinator.shared
@@ -22,23 +21,26 @@ struct HermesBotOrderSettings: View {
     }
 }
 
-/// A drag belongs only to the open editor. No names, addresses or credentials
-/// are shared with other apps, and a drop after switching gateways is ignored.
-private struct BotDrag: Codable, Transferable {
-    let editor: UUID
-    let id: String
-
-    static var transferRepresentation: some TransferRepresentation {
-        CodableRepresentation(contentType: .json).visibility(.ownProcess)
-    }
-}
-
 private struct BotOrderEditor: View {
     let gateway: String
     let bots: [ChatSettingsBot]
     let order: HermesBotOrder
-    @State private var editor = UUID()
-    @State private var target: String?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Namespace private var list
+    @State private var frames: [String: CGRect] = [:]
+    @GestureState private var drag: (id: String, location: CGPoint)?
+
+    private func destination(at point: CGPoint, in visible: [ChatSettingsBot]) -> Int? {
+        guard let first = visible.first, let last = visible.last,
+              let top = frames[first.id], let bottom = frames[last.id],
+              point.x >= top.minX - 8, point.x <= top.maxX + 8 else { return nil }
+        if point.y < top.minY { return 0 }
+        if point.y > bottom.maxY { return visible.count - 1 }
+        return visible.indices.first { index in
+            guard let frame = frames[visible[index].id] else { return false }
+            return frame.insetBy(dx: -8, dy: -1).contains(point)
+        }
+    }
 
     var body: some View {
         let visible = bots.filter { !order.hidden.contains($0.id) }
@@ -56,9 +58,27 @@ private struct BotOrderEditor: View {
         }
 
         Section {
-            ForEach(visible.enumerated(), id: \.element.id) { index, bot in
-                row(bot, at: index, in: visible)
+            // One coordinate space even when Form hosts each child in a separate cell.
+            VStack(spacing: 0) {
+                ForEach(visible.enumerated(), id: \.element.id) { index, bot in
+                    if index > 0 { Divider() }
+                    row(bot, at: index, in: visible)
+                        .padding(.vertical, 9)
+                        .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(list)) } action: {
+                            frames[bot.id] = $0
+                        }
+                        .opacity(drag?.id == bot.id ? 0.5 : 1)
+                        .overlay {
+                            if let drag, let from = visible.firstIndex(where: { $0.id == drag.id }),
+                               from != index, destination(at: drag.location, in: visible) == index {
+                                Capsule().fill(Color.accentColor).frame(height: 2)
+                                    .frame(maxHeight: .infinity, alignment: index < from ? .top : .bottom)
+                                    .allowsHitTesting(false)
+                            }
+                        }
+                }
             }
+            .coordinateSpace(name: list)
         } header: {
             HStack {
                 Text("Bot order")
@@ -93,9 +113,14 @@ private struct BotOrderEditor: View {
                 identity(bot)
             }
             .contentShape(Rectangle())
-            .draggable(BotDrag(editor: editor, id: bot.id)) {
-                Label(bot.name, systemImage: "bubble.left.fill").padding(8)
-            }
+            .highPriorityGesture(
+                DragGesture(minimumDistance: 3, coordinateSpace: .named(list))
+                    .updating($drag) { value, state, _ in state = (bot.id, value.location) }
+                    .onEnded { value in
+                        guard let to = destination(at: value.location, in: visible), to != index else { return }
+                        move(bot.id, to: visible[to].id)
+                    }
+            )
             if index < 9 {
                 Text(verbatim: "⌘\(index + 1)")
                     .font(.system(size: 11, weight: .medium).monospacedDigit())
@@ -123,21 +148,9 @@ private struct BotOrderEditor: View {
         }
         .buttonStyle(.plain)
         .contentShape(Rectangle())
-        .background {
-            if target == bot.id {
-                RoundedRectangle(cornerRadius: 7).fill(Color.accentColor.opacity(0.14)).padding(-4)
-            }
-        }
-        .dropDestination(for: BotDrag.self, isEnabled: visible.count > 1) { items, session in
-            target = nil
-            guard session.localSession != nil, let item = items.first, item.editor == editor else { return }
-            move(item.id, to: bot.id)
-        }
-        .onDropSessionUpdated { session in
-            switch session.phase {
-            case .entering, .active: if session.localSession != nil { target = bot.id }
-            default: if target == bot.id { target = nil }
-            }
+        .accessibilityActions {
+            if index > 0 { Button("Move up") { move(bot.id, to: visible[index - 1].id) } }
+            if index + 1 < visible.count { Button("Move down") { move(bot.id, to: visible[index + 1].id) } }
         }
         .contextMenu {
             Button("Move up") { move(bot.id, to: visible[index - 1].id) }.disabled(index == 0)
@@ -160,7 +173,7 @@ private struct BotOrderEditor: View {
     private func update(_ edit: (inout HermesBotOrder) -> Void) {
         var value = ChatCoordinator.shared.botOrder
         edit(&value)
-        withAnimation(.snappy) { ChatCoordinator.shared.setBotOrder(value, for: gateway) }
+        withAnimation(reduceMotion ? nil : .snappy) { ChatCoordinator.shared.setBotOrder(value, for: gateway) }
     }
 
     private func toggleHidden(_ bot: ChatSettingsBot) {
