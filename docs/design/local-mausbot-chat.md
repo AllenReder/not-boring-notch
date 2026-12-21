@@ -15,6 +15,18 @@ preferences for each backend. On first use, MausBot inherits the existing notifi
 settings to preserve preview privacy. Bot order, pins, hidden bots and the default bot
 are scoped to the paired device. No server changes are required.
 
+## Static bot portraits
+
+Chat, settings, activity and notifications share the same portrait. A custom photo uses
+the companion attachment route, crop, zoom and focal point. Mascots use the bundled
+OpenMausBot outlines, face anchors and palette. Static expressions and gradients
+approximate the live client without pointer tracking, animation or a WebView.
+
+To update the catalog, run `node scripts/import-maus-avatars.mjs /path/to/OpenMausBot`
+with Node 24 or newer and a trusted checkout. Commit the generated JSON and license
+files together. The app build needs neither Node nor the checkout. Run
+`Tests/MausAvatarTests.swift` through the standalone test suite to check rasterization.
+
 ## Test on macOS
 
 From the feature branch, before replacing the installed build:

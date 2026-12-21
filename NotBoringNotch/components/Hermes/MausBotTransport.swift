@@ -12,11 +12,21 @@ struct MausBot: Decodable, Identifiable, Equatable {
     let id: String
     let name: String
     let threadId: String
-    let mainThreadId: String?
+    private(set) var mainThreadId: String?
     let avatarUrl: String?
+    let avatarCrop: String?
+    let avatarZoom: Double?
+    let avatarFocusX: Double?
+    let avatarFocusY: Double?
+    let color: String?
+    let mascotBody: String?
+    let mascotBodyColor: String?
+    let mascotFaceColor: String?
+    let mascotMaterial: String?
+    let mascotExpression: String?
     let replyStyle: String?
     var conversational: Bool { replyStyle == "conversational" }
-    let tasks: [Thread]?
+    private(set) var tasks: [Thread]?
     let busy: Bool?
     let activity: String?
     let unread: Bool?
@@ -27,9 +37,10 @@ struct MausBot: Decodable, Identifiable, Equatable {
     func mergingTasks(from previous: MausBot) -> MausBot {
         let incoming = tasks ?? []
         let ids = Set(incoming.map(\.threadId))
-        return MausBot(id: id, name: name, threadId: threadId, mainThreadId: mainThreadId ?? previous.mainThreadId,
-                       avatarUrl: avatarUrl, replyStyle: replyStyle, tasks: incoming + (previous.tasks ?? []).filter { !ids.contains($0.threadId) },
-                       busy: busy, activity: activity, unread: unread)
+        var merged = self
+        merged.mainThreadId = mainThreadId ?? previous.mainThreadId
+        merged.tasks = incoming + (previous.tasks ?? []).filter { !ids.contains($0.threadId) }
+        return merged
     }
     var main: String? { mainThreadId.flatMap { $0.isEmpty ? nil : $0 } }
     var mainActivity: String? {

@@ -62,8 +62,9 @@ final class MausBotStore {
         return cache
     }()
     @ObservationIgnored private var attachmentLoads: [String: Task<Data, Error>] = [:]
-    @ObservationIgnored private let avatarCache = NSCache<NSString, NSData>()
-    @ObservationIgnored private var avatarLoads: [String: Task<Data?, Never>] = [:]
+    @ObservationIgnored private let avatarCache = NSCache<NSString, CGImage>()
+    @ObservationIgnored private var failedAvatars: Set<String> = []
+    @ObservationIgnored private var avatarLoads: [String: Task<CGImage?, Never>] = [:]
     @ObservationIgnored private var connection: Task<Void, Never>?
     @ObservationIgnored private var generation = UUID()
     @ObservationIgnored private var visit = UUID()
@@ -170,7 +171,7 @@ final class MausBotStore {
         attachmentLoads.values.forEach { $0.cancel() }
         attachmentLoads.removeAll()
         attachmentCache.removeAllObjects()
-        avatarLoads.values.forEach { $0.cancel() }; avatarLoads = [:]; avatarCache.removeAllObjects()
+        avatarLoads.values.forEach { $0.cancel() }; avatarLoads = [:]; avatarCache.removeAllObjects(); failedAvatars.removeAll()
         connection?.cancel(); connection = nil
         transport?.session.invalidateAndCancel()
         transport = nil
@@ -215,6 +216,7 @@ final class MausBotStore {
                     let (bytes, response) = try await transport.session.bytes(for: req)
                     try transport.check(response)
                     guard self.generation == key else { return }
+                    self.failedAvatars.removeAll()
                     self.online = true; self.connecting = false; self.refreshActivity()
                     self.connectionError = nil
                     delay = 1
@@ -603,23 +605,36 @@ final class MausBotStore {
         guard let transport, let route = MausEndpoint.mediaRoute(path) else { throw MausError.invalidRoute }
         return try await transport.data(transport.request(route))
     }
-    func avatarData(_ path: String) async -> Data? {
-        if let data = avatarCache.object(forKey: path as NSString) { return data as Data }
+    func cachedAvatar(_ path: String) -> CGImage? {
+        avatarCache.object(forKey: path as NSString)
+    }
+
+    func avatar(_ path: String) async -> CGImage? {
+        if let image = cachedAvatar(path) { return image }
+        guard online, !failedAvatars.contains(path) else { return nil }
         if let existing = avatarLoads[path] { return await existing.value }
         let identity = mediaIdentity
         avatarCache.countLimit = 48
-        avatarCache.totalCostLimit = 8 * 1024 * 1024
-        let task: Task<Data?, Never> = Task { [weak self] in
-            guard let self, let data = try? await self.media(path),
-                  self.mediaIdentity == identity, !Task.isCancelled else { return nil }
-            return data
+        avatarCache.totalCostLimit = 24 * 1024 * 1024
+        let task = Task<CGImage?, Never> { [weak self] in
+            guard let self else { return nil }
+            do {
+                let data = try await self.media(path)
+                guard !Task.isCancelled else { return nil }
+                let image = await MausAvatarArt.decodePhoto(data)
+                if image == nil, self.mediaIdentity == identity { self.failedAvatars.insert(path) }
+                return image
+            } catch MausError.http(404) {
+                if self.mediaIdentity == identity { self.failedAvatars.insert(path) }
+            } catch {}
+            return nil
         }
         avatarLoads[path] = task
-        let data = await task.value
+        let image = await task.value
         guard mediaIdentity == identity else { return nil }
         avatarLoads[path] = nil
-        if let data { avatarCache.setObject(data as NSData, forKey: path as NSString, cost: data.count) }
-        return data
+        if let image { avatarCache.setObject(image, forKey: path as NSString, cost: image.height * image.bytesPerRow) }
+        return image
     }
     func refreshActivity() {
         let channel = NotchChannel.shared

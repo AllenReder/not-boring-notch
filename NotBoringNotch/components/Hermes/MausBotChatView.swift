@@ -140,7 +140,7 @@ struct MausBotChatView: View {
             case "waiting-on-you": .waiting
             default: bot.mainUnread ? .unread : .idle
             }
-            return .init(id: bot.id, name: bot.name, handle: bot.id, attention: attention)
+            return .init(id: bot.id, name: bot.name, handle: bot.id, attention: attention, borderRadius: bot.portraitBorderRadius)
         }
     }
     private var connectionStatus: ChatConnectionStatus {

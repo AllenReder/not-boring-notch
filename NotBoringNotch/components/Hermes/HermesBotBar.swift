@@ -25,6 +25,7 @@ struct ChatBotTab: Identifiable {
     let name: String
     let handle: String
     let attention: ChatBotAttention
+    var borderRadius: CGFloat = 0.5
 }
 
 enum ChatConnectionStatus {
@@ -184,7 +185,8 @@ private struct TelegramBotTab<Avatar: View>: View {
                         .replyLanding(selected ? .avatar(bot.id) : nil)
                         .padding(4)
                         .overlay {
-                            Circle().strokeBorder(selected ? Color.accentColor : .white.opacity(hovering ? 0.42 : 0), lineWidth: 2)
+                            RoundedRectangle(cornerRadius: 36 * bot.borderRadius + 4, style: .circular)
+                                .strokeBorder(selected ? Color.accentColor : .white.opacity(hovering ? 0.42 : 0), lineWidth: 2)
                         }
                         .overlay(alignment: .bottomTrailing) {
                             if let indicator = bot.attention.indicator {
