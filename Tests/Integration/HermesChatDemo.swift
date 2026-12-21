@@ -155,7 +155,7 @@ struct HermesChatDemo {
         // The same key changes recipient as rows move or disappear in local settings.
         var local = HermesBotOrder()
         local.move(order[1], to: order[0], in: order)
-        local.toggleAvatar(order[1])
+        local.setAvatar(order[1], shown: false)
         store.setBotOrder(local, for: gateway)
         host.layoutSubtreeIfNeeded()
         pressDigit("1", code: 18)

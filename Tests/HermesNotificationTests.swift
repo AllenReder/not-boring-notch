@@ -61,10 +61,12 @@ struct HermesNotificationTests {
         }
         precondition(queue.visible == reply && queue.waiting == [request, external, failure])
         var order = HermesBotOrder()
-        order.togglePreviews("atlas")
+        order.setPreviews("atlas", enabled: false)
         var filteredQueue = queue
         var filteredInbox = inbox
         filteredQueue.update { prefs.applying(to: $0, order: order) }
+        filteredInbox.update { prefs.applying(to: $0, order: order) }
+        precondition(filteredInbox.items == [request, failure, external])
         precondition(filteredQueue.visible == request && !filteredQueue.waiting.contains(reply))
         order.toggleHidden("atlas", in: ["atlas", "ops"])
         filteredQueue.update { prefs.applying(to: $0, order: order) }

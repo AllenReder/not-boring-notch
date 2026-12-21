@@ -86,11 +86,21 @@ final class MausBotStore {
         guard let selectionKey else { return }
         botOrder = order
         UserDefaults.standard.set(try? JSONEncoder().encode(order), forKey: selectionKey + ".order")
-        if let selectedID, !order.hidden.contains(selectedID) { return }
-        if let first = preferredBot { select(first.id) }
+        guard selected == nil else { return }
+        if let first = preferredBot {
+            select(first.id)
+        } else {
+            saveDraft()
+            selectedID = nil
+            resetHistory()
+            restoreDraft()
+        }
     }
 
-    var selected: MausBot? { bots.first { $0.id == selectedID } }
+    var selected: MausBot? {
+        guard let selectedID, !botOrder.hidden.contains(selectedID) else { return nil }
+        return bots.first { $0.id == selectedID }
+    }
     var thread: String? { selected?.main }
     var busy: Bool { sending || turnID != nil || selected?.mainActivity == "working" ||
         thread.map { expectingReply.contains($0) || outbox.hasQueuedSend($0) } == true }

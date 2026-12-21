@@ -160,7 +160,12 @@ struct ChatMediaVoice: View {
             clip = nil
             attempt += 1
         } else {
-            clip?.toggle()
+            if case let .part(bot, _, _) = previewElement {
+                guard source.isCurrent() else { return }
+                clip?.toggle(previewBot: bot)
+            } else {
+                clip?.toggle()
+            }
         }
     }
 

@@ -139,7 +139,7 @@ private struct BotOrderEditor: View {
             .accessibilityLabel(pinned ? Text("Unpin") : Text("Pin"))
             let previews = order.allowsAlert(bot.id, request: false)
             let avatar = order.showsAvatar(bot.id)
-            Button { update { $0.togglePreviews(bot.id) } } label: {
+            Button { update { $0.setPreviews(bot.id, enabled: !previews) } } label: {
                 Image(systemName: previews ? "text.bubble.fill" : "text.bubble")
                     .foregroundStyle(previews ? Color.accentColor : .secondary)
                     .frame(width: 22, height: 24).contentShape(Rectangle())
@@ -147,7 +147,7 @@ private struct BotOrderEditor: View {
             .help(previews ? Text("Turn off reply banners") : Text("Turn on reply banners"))
             .accessibilityLabel("Reply banners")
             .accessibilityValue(previews ? Text("On") : Text("Off"))
-            Button { update { $0.toggleAvatar(bot.id) } } label: {
+            Button { update { $0.setAvatar(bot.id, shown: !avatar) } } label: {
                 Image(systemName: avatar ? "person.crop.circle.fill" : "person.crop.circle")
                     .foregroundStyle(avatar ? Color.accentColor : .secondary)
                     .frame(width: 22, height: 24).contentShape(Rectangle())

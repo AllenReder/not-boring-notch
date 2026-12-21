@@ -29,8 +29,15 @@ struct HermesBotOrder: Codable, Equatable {
         !hidden.contains(id) && (request || !previewsOff.contains(id))
     }
 
-    mutating func togglePreviews(_ id: String) { previewsOff.formSymmetricDifference([id]) }
-    mutating func toggleAvatar(_ id: String) { avatarsOff.formSymmetricDifference([id]) }
+    mutating func setPreviews(_ id: String, enabled: Bool) {
+        guard !hidden.contains(id) else { return }
+        if enabled { previewsOff.remove(id) } else { previewsOff.insert(id) }
+    }
+
+    mutating func setAvatar(_ id: String, shown: Bool) {
+        guard !hidden.contains(id) else { return }
+        if shown { avatarsOff.remove(id) } else { avatarsOff.insert(id) }
+    }
 
     func arranged(_ roster: [String]) -> [String] {
         var remaining = Set(roster)

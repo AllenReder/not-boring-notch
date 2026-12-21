@@ -62,7 +62,7 @@ struct TelegramBotBar<Avatar: View>: View {
     var body: some View {
         let recipients = visible
         let slots = recipients.filter { order.showsAvatar($0.id) || selected == $0.id }
-        let byName = Dictionary(grouping: recipients, by: \.name)
+        let byName = Dictionary(grouping: bots, by: \.name)
         GeometryReader { geometry in
             let width = geometry.size.width
             let slot = HermesChatLayout.botSlotWidth(count: slots.count, available: width)
@@ -70,16 +70,11 @@ struct TelegramBotBar<Avatar: View>: View {
                 ScrollView(.horizontal) {
                     HStack(spacing: 0) {
                         ForEach(recipients.enumerated(), id: \.element.id) { index, bot in
-                            if order.showsAvatar(bot.id) {
+                            if order.showsAvatar(bot.id) || selected == bot.id {
                                 TelegramBotTab(bot: bot, position: index + 1, width: slot, selected: selected == bot.id,
                                                duplicate: (byName[bot.name]?.count ?? 0) > 1,
+                                               showAvatar: order.showsAvatar(bot.id),
                                                select: { select(bot.id) }, avatar: { avatar(bot) })
-                                    .contextMenu { actions(bot, index: index, recipients: recipients) }
-                            } else if selected == bot.id {
-                                Text(verbatim: (byName[bot.name]?.count ?? 0) > 1 ? "@" + bot.handle : bot.name)
-                                    .lineLimit(1).font(.callout.bold())
-                                    .foregroundStyle(Color.accentColor).frame(width: slot, height: 62)
-                                    .contentShape(Rectangle())
                                     .contextMenu { actions(bot, index: index, recipients: recipients) }
                             }
                         }
@@ -110,7 +105,9 @@ struct TelegramBotBar<Avatar: View>: View {
                         Section("Show hidden bot") {
                             ForEach(hidden) { bot in
                                 Button { order.toggleHidden(bot.id, in: bots.map(\.id)) } label: {
-                                    Label { Text(verbatim: bot.name) } icon: { Image(systemName: "eye") }
+                                    Label {
+                                        Text(verbatim: (byName[bot.name]?.count ?? 0) > 1 ? "@" + bot.handle : bot.name)
+                                    } icon: { Image(systemName: "eye") }
                                 }
                             }
                         }
@@ -140,9 +137,9 @@ struct TelegramBotBar<Avatar: View>: View {
         Button("Move down") { order.move(id, to: ids[index + 1], in: roster) }.disabled(index + 1 == ids.count)
         Divider()
         Toggle("Reply banners", isOn: Binding(get: { order.allowsAlert(id, request: false) },
-                                                set: { _ in order.togglePreviews(id) }))
+                                                set: { order.setPreviews(id, enabled: $0) }))
         Toggle("Show avatar in chat bar", isOn: Binding(get: { order.showsAvatar(id) },
-                                                       set: { _ in order.toggleAvatar(id) }))
+                                                       set: { order.setAvatar(id, shown: $0) }))
         Divider()
         Button("Hide bot", systemImage: "eye.slash") { order.toggleHidden(id, in: roster) }
             .disabled(ids.count < 2)
@@ -171,6 +168,7 @@ private struct TelegramBotTab<Avatar: View>: View {
     let width: CGFloat
     let selected: Bool
     let duplicate: Bool
+    let showAvatar: Bool
     let select: () -> Void
     @ViewBuilder let avatar: Avatar
     @State private var hovering = false
@@ -180,28 +178,42 @@ private struct TelegramBotTab<Avatar: View>: View {
         let title = duplicate ? handle : bot.name
         let hint = position <= 9 ? "   ⌘\(position)" : ""
         Button(action: select) {
-            VStack(spacing: 3) {
-                avatar
-                    .replyLanding(selected ? .avatar(bot.id) : nil)
-                    .padding(4)
-                    .overlay {
-                        Circle().strokeBorder(selected ? Color.accentColor : .white.opacity(hovering ? 0.42 : 0), lineWidth: 2)
-                    }
-                    .overlay(alignment: .bottomTrailing) {
-                        if let indicator = bot.attention.indicator {
-                            Circle().fill(indicator).frame(width: 11, height: 11)
-                                .overlay(Circle().strokeBorder(.black, lineWidth: 1.8)).padding(2)
+            if showAvatar {
+                VStack(spacing: 3) {
+                    avatar
+                        .replyLanding(selected ? .avatar(bot.id) : nil)
+                        .padding(4)
+                        .overlay {
+                            Circle().strokeBorder(selected ? Color.accentColor : .white.opacity(hovering ? 0.42 : 0), lineWidth: 2)
                         }
+                        .overlay(alignment: .bottomTrailing) {
+                            if let indicator = bot.attention.indicator {
+                                Circle().fill(indicator).frame(width: 11, height: 11)
+                                    .overlay(Circle().strokeBorder(.black, lineWidth: 1.8)).padding(2)
+                            }
+                        }
+                    Text(verbatim: title)
+                        .replyLanding(selected ? .name(bot.id) : nil)
+                        .font(.system(size: 12, weight: selected ? .semibold : .medium))
+                        .lineLimit(1)
+                        .padding(.horizontal, 3)
+                        .foregroundStyle(selected ? Color.accentColor : .white.opacity(hovering ? 1 : 0.65))
+                }
+                .frame(width: width, height: 62)
+                .contentShape(Rectangle())
+            } else {
+                HStack(spacing: 6) {
+                    if let indicator = bot.attention.indicator {
+                        Circle().fill(indicator).frame(width: 8, height: 8)
                     }
-                Text(verbatim: title)
-                    .replyLanding(selected ? .name(bot.id) : nil)
-                    .font(.system(size: 12, weight: selected ? .semibold : .medium))
-                    .lineLimit(1)
-                    .padding(.horizontal, 3)
-                    .foregroundStyle(selected ? Color.accentColor : .white.opacity(hovering ? 1 : 0.65))
+                    Text(verbatim: title)
+                        .replyLanding(.name(bot.id))
+                        .font(.callout.bold()).lineLimit(1).foregroundStyle(Color.accentColor)
+                }
+                .padding(.horizontal, 8)
+                .frame(minWidth: width, maxWidth: 240, minHeight: 62)
+                .contentShape(Rectangle())
             }
-            .frame(width: width, height: 62)
-            .contentShape(Rectangle())
         }
         .onHover { hovering = $0 }
         .help(Text(verbatim: "\(bot.name) · \(handle)\(hint)"))

@@ -111,6 +111,7 @@ final class HermesActivityBridge: ObservableObject {
         let order = ChatCoordinator.shared.botOrder
         if order != lastOrder {
             lastOrder = order
+            HermesVoiceClip.stopPreviewIfNeeded { order.allowsAlert($0, request: false) }
             channel.updateNotifications(filtered)
         }
         guard ChatCoordinator.shared.provider == .hermes else {

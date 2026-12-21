@@ -84,7 +84,14 @@ struct MausBotChatView: View {
                 if !HermesAppearance.shared.hideBotBar { botBar }
                 else if !store.online { ChatConnectionIndicator(status: connectionStatus) { store.reconnect() } }
                 if store.selected == nil {
-                    Spacer(); Text("No bots available").foregroundStyle(.secondary); Spacer()
+                    Spacer()
+                    if !store.bots.isEmpty && store.visibleBots.isEmpty {
+                        Text("All bots are hidden on this Mac.").foregroundStyle(.secondary)
+                        Button("Open Chat Settings") { onClose(); SettingsWindowController.shared.showHermesSettings() }
+                    } else {
+                        Text("No bots available").foregroundStyle(.secondary)
+                    }
+                    Spacer()
                 } else if store.thread == nil {
                     Spacer()
                     Text("Open or select this bot’s main conversation in MausBot first.").foregroundStyle(.secondary)
