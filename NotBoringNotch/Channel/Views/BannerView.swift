@@ -155,16 +155,17 @@ struct BannerView: View {
     }
 
     private func replyBubble(_ text: String) -> some View {
+        let appearance = HermesAppearance.shared
         let available = 2 * wingWidth + vm.closedNotchGap - 2 * Self.peekInset
         return Text(verbatim: text)
             .font(.system(size: 15, weight: .medium))
-            .foregroundStyle(.white)
+            .foregroundStyle(appearance.agentNeedsDarkText ? Color.black : .white)
             .lineSpacing(2)
             .lineLimit(3)
             .fixedSize(horizontal: false, vertical: true)
             .padding(.horizontal, 12)
             .padding(.vertical, 9)
-            .background(Color(white: 0.17), in: UnevenRoundedRectangle(
+            .background(appearance.agentFill, in: UnevenRoundedRectangle(
                 topLeadingRadius: 5, bottomLeadingRadius: 15, bottomTrailingRadius: 15, topTrailingRadius: 15))
             // Keep the bubble intrinsic for a short reply even when the camera
             // and the two wings require a wider black surface.

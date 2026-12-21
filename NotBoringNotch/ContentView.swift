@@ -48,7 +48,7 @@ struct ContentView: View {
     @State private var isHovering: Bool = false
     @State private var anyDropDebounceTask: Task<Void, Never>?
 
-    @State private var closedSurfaceWidth: CGFloat?
+    @State private var closedSurface: CGSize?
     @State private var gestureProgress: CGFloat = .zero
 
     @State private var haptics: Bool = false
@@ -185,12 +185,20 @@ struct ContentView: View {
         }
     }
 
+    private var expansionSpeed: Double { min(2, max(0.5, openSpeed)) }
+
+    private var replyTransition: AnyTransition {
+        guard !reduceMotion else { return .identity }
+        return .asymmetric(insertion: .opacity,
+                           removal: .opacity.animation(.easeInOut(duration: 0.14 / expansionSpeed)))
+    }
+
     var body: some View {
         let chatOpen = vm.notchState == .open && vm.currentView == .chat && !coordinator.screenLocked
         let isOpen = vm.notchState == .open
         let surface = vm.notchSize
         let previewing = chatOpen && !vm.chatExpanded && !vm.presentingChatPanel
-        let speed = min(2, max(0.5, openSpeed))
+        let speed = expansionSpeed
         let closeAnimation = Animation.spring(response: 0.45, dampingFraction: 1, blendDuration: 0)
         let widthAnimation = Animation.spring(response: 0.32 / speed, dampingFraction: 0.86)
         // Calculate scale based on gesture progress only
@@ -207,13 +215,20 @@ struct ContentView: View {
                     .padding(.horizontal, wallInset)
                     .padding([.horizontal, .bottom], contentInset)
                     .frame(height: chatOpen ? surface.height - vm.bottomClearance : nil, alignment: .top)
-                    .overlay(alignment: .top) { chatLayer(open: chatOpen, surface: surface) }
+                    .overlay(alignment: .top) {
+                        // The reply already extends below the camera. Start the
+                        // composer at the edge the user actually clicked.
+                        chatLayer(open: chatOpen, surface: isOpen ? surface : (closedSurface ?? surface))
+                            .animation(reduceMotion ? nil : .easeOut(duration: 0.20 / speed).delay(0.045 / speed)) {
+                                $0.opacity(showingReply ? 0 : 1)
+                            }
+                    }
                     // Keep the content at its destination width while the surface
                     // opens, so text and bubble measurements don't reflow each frame.
                     .frame(width: vm.notchState == .open ? surface.width : nil)
                     .animation(reduceMotion ? nil : (vm.notchState == .open ? widthAnimation : closeAnimation)) {
                         $0.modifier(NotchWidth(animatableData: vm.notchState == .open
-                            ? surface.width : (closedSurfaceWidth ?? vm.closedNotchSize.width),
+                            ? surface.width : (closedSurface?.width ?? vm.closedNotchSize.width),
                             open: vm.notchState == .open))
                     }
                     .allowsHitTesting(!vm.presentingChatPanel)
@@ -250,7 +265,7 @@ struct ContentView: View {
                     .onGeometryChange(for: CGSize.self) { proxy in
                         isOpen ? surface : proxy.size
                     } action: { size in
-                        if !isOpen && size.width > 0 { closedSurfaceWidth = size.width }
+                        if !isOpen && size.width > 0 { closedSurface = size }
                         vm.surfaceChanged?(size)
                     }
                     .mask {
@@ -509,7 +524,7 @@ struct ContentView: View {
                             BannerView(notification: banner)
                                 .id(banner.id)
                                 .frame(alignment: .center)
-                                .transition(.opacity)
+                                .transition(banner.chatReplyPreview == nil ? .opacity : replyTransition)
                         case let .residents(.music, secondary):
                             MusicLiveActivity(trailingAgents: secondary == .agents ? channel.agents.summary : nil)
                                 .frame(alignment: .center)
