@@ -462,6 +462,7 @@ final class MausBotStore {
         guard canSend, let client = transport, let bot = selected, let thread = bot.main else { return false }
         guard let draftKey else { return false }
         let key = generation, attached = files
+        let restartOnSend = UserDefaults.standard.bool(forKey: MausTransport.restartOnSendKey)
         let pending = MausPendingSend(id: id, thread: thread, text: draft, replyTo: replyTo?.id,
                                       at: Date().timeIntervalSince1970 * 1000, fileIDs: attached.map(\.id))
         outbox.begin(pending, key: draftKey)
@@ -482,8 +483,10 @@ final class MausBotStore {
                     guard generation == key else { return }
                     parts.append(uploaded.tag(for: file))
                 }
-                var payload: [String: Any] = ["threadId": thread, "text": parts.filter { !$0.isEmpty }.joined(separator: "\n\n"), "sendId": id]
-                if let replying = pending.replyTo { payload["replyToId"] = replying }
+                let payload = MausTransport.messageBody(
+                    threadID: thread, text: parts.filter { !$0.isEmpty }.joined(separator: "\n\n"),
+                    sendID: id, replyToID: pending.replyTo, restartOnSend: restartOnSend
+                )
                 outbox.submitted(thread)
                 expectingReply.insert(thread)
                 let receipt = try await client.json(MausReceipt.self, "/api/bots/\(botID)/messages", method: "POST", body: payload)

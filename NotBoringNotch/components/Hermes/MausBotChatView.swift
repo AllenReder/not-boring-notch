@@ -19,6 +19,7 @@ struct ChatBackendSettings: View {
 
 struct MausBotSettings: View {
     private let store = MausBotStore.shared
+    @AppStorage(MausTransport.restartOnSendKey) private var restartOnSend = false
     @State private var address = ""
     @State private var code = ""
     var body: some View {
@@ -39,6 +40,14 @@ struct MausBotSettings: View {
                 Text("In MausBot Settings → Devices, create a phone pairing code. Use the direct HTTPS address (or localhost companion address), not a Bot API key. Relay-only pairing is not supported.").font(.caption)
             }
             if let error = store.error { Text(error).foregroundStyle(.orange) }
+            Toggle(isOn: $restartOnSend) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Interrupt the current turn when sending")
+                    Text("If your bot is busy, send the new message in a fresh turn instead of steering the current one. Work delegated by that turn also stops.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
         }
     }
 }

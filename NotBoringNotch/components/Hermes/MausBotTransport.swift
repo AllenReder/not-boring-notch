@@ -526,6 +526,17 @@ final class MausTransport: @unchecked Sendable {
         let bytes = try await data(request(path, query: query, method: method, body: body))
         return try JSONDecoder().decode(type, from: bytes)
     }
+    static let restartOnSendKey = "mausbot.restartOnSend"
+
+    static func messageBody(threadID: String, text: String, sendID: String, replyToID: String?,
+                            restartOnSend: Bool) -> [String: Any] {
+        var body: [String: Any] = ["threadId": threadID, "text": text, "sendId": sendID]
+        if let replyToID { body["replyToId"] = replyToID }
+        // Only the server knows whether the thread is still busy when the message arrives.
+        if restartOnSend { body["followUp"] = "restart" }
+        return body
+    }
+
     func upload(_ file: MausDraftFile) async throws -> MausUploadedFile {
         var query = [URLQueryItem(name: "uploadId", value: file.id.uuidString)]
         if !file.image { query.append(.init(name: "name", value: file.name)) }
