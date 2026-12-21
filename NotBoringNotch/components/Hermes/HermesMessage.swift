@@ -93,6 +93,7 @@ struct HermesBubble<Content: View>: View {
 
 /// Identical avatar, tail, timestamp, footer and animation geometry for both backends.
 struct TelegramMessageBubble<Avatar: View, Content: View>: View {
+    @Environment(\.replyElement) private var replyElement
     let outgoing: Bool
     var joined = false
     var joinsNext = false
@@ -159,6 +160,7 @@ struct TelegramMessageBubble<Avatar: View, Content: View>: View {
             .padding(.vertical, 10)
             .frame(minWidth: 46, minHeight: 35)
             .hermesFlightTarget(id: outgoing ? target : nil, shape: shape, color: fill)
+            .replyLanding(replyElement)
     }
 }
 
@@ -372,6 +374,7 @@ struct HermesMessage: View {
                     }
                 }
             }
+            .environment(\.replyElement, isMine ? nil : .part(bot: chat.contactID, message: String(item.id), index: index))
         }
     }
 }

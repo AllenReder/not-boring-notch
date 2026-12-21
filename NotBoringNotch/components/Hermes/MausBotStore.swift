@@ -596,8 +596,24 @@ final class MausBotStore {
         // Use the existing transient banner queue and local privacy preferences.
         let activity = HermesActivity(gatewayID: gatewayID, botID: bot.id, name: bot.name)
         let notice = activity.notice(badge: .finished, subtitle: "New reply", preview: message.text)
-        if let filtered = HermesActivityBridge.shared.preferences.applying(to: notice) {
-            NotchChannel.shared.deliver(filtered)
+        let prefs = HermesActivityBridge.shared.preferences
+        guard var filtered = prefs.applying(to: notice) else { return }
+        if prefs.showPreviews {
+            let parsed = MausTranscript(text: message.text ?? "")
+            let segments = message.replySegments(parsed.text, conversational: bot.conversational)
+            var kinds = segments.map { ChannelNotification.ReplyPart.Kind.text(String($0.prefix(160))) }
+            for attachment in parsed.files + (message.attachments ?? []) {
+                switch attachment.kind {
+                case "image": kinds.append(.image(attachment.path))
+                case "audio": kinds.append(.voice(attachment.path))
+                default: kinds.append(.file(attachment.name ?? "File"))
+                }
+            }
+            filtered.setReplyParts(kinds.enumerated().map { index, kind in
+                .init(owner: .maus(account: mediaIdentity, thread: thread),
+                      id: .init(message: message.id, index: index), kind: kind)
+            })
         }
+        NotchChannel.shared.deliver(filtered)
     }
 }

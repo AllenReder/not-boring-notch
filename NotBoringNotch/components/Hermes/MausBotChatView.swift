@@ -448,6 +448,7 @@ private struct MausMessageBubble: View {
                     }
                 }
             }
+            .environment(\.replyElement, row.outgoing ? nil : bot.map { .part(bot: $0.id, message: row.id, index: index) })
         }
     }
 }

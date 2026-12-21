@@ -238,6 +238,7 @@ struct HermesChatDemo {
         try await checkLiveReplies(in: window, host: host, chat: chat)
         try await HermesHistoryTests.run()
         try await HermesHistoryTests.checkSegmentedReply()
+        try await HermesHistoryTests.checkReplyMotion()
         try await checkReopening(store: store, chat: chat)
         if let path = ProcessInfo.processInfo.environment["NOTCH_DEMO_SCREENSHOT"] {
             // Use a fresh view for the short documentation fixture. Its lazy row

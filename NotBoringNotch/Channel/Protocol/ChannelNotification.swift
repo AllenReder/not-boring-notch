@@ -64,6 +64,57 @@ struct ChannelNotification: Codable, Equatable, Hashable, Identifiable {
         return text.isEmpty ? nil : text
     }
 
+    // Only in-process chat adapters can supply media references. Never
+    // decode them from channel JSON or write them to the persisted inbox.
+    enum CodingKeys: String, CodingKey {
+        case id, source, thread, level, icon, title, subtitle, body, duration, banner, sound, open, actions, deliveredAt
+    }
+
+    struct ReplyPart: Hashable, Identifiable {
+        enum Owner: Hashable {
+            case maus(account: UUID, thread: String)
+            case hermes(session: String, profile: String)
+        }
+        enum Kind: Hashable {
+            case text(String), image(String), voice(String), file(String)
+        }
+        struct ID: Hashable {
+            let message: String
+            let index: Int
+        }
+        let owner: Owner
+        let id: ID
+        let kind: Kind
+    }
+    var replyParts: [ReplyPart] = []
+    var earlierPartCount = 0
+
+    mutating func setReplyParts(_ parts: [ReplyPart]) {
+        guard !parts.isEmpty else { return }
+        earlierPartCount = max(0, parts.count - 2)
+        replyParts = Array(parts.suffix(2))
+        body = String(parts.map { part -> String in
+            switch part.kind {
+            case .text(let text): text
+            case .image: String(localized: "Image")
+            case .voice: String(localized: "Voice message")
+            case .file(let name): name
+            }
+        }.joined(separator: " · ").prefix(160))
+    }
+
+    func combiningReply(with previous: Self) -> Self {
+        guard let first = replyParts.first, previous.replyParts.last?.owner == first.owner,
+              previous.open == open, previous.id == id, (0...6).contains(deliveredAt.timeIntervalSince(previous.deliveredAt)),
+              previous.chatReplyPreview != nil, chatReplyPreview != nil else { return self }
+        var result = self
+        let prior = previous.replyParts.filter { $0.id.message != first.id.message }
+        let parts = prior + replyParts
+        result.earlierPartCount += previous.earlierPartCount + max(0, parts.count - 2)
+        result.replyParts = Array(parts.suffix(2))
+        return result
+    }
+
     // MARK: - v1: POST /reminder
 
     /// Decodes a v1 Reminder Channel request body, the format the channel shipped with.

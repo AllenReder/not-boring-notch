@@ -63,7 +63,11 @@ struct HermesNotificationPreferences: Codable, Equatable {
         }
         guard notifyReplies else { return nil }
         var reply = notification
-        if !showPreviews { reply.body = nil }
+        if !showPreviews {
+            reply.body = nil
+            reply.replyParts = []
+            reply.earlierPartCount = 0
+        }
         reply.duration = ChannelNotification.duration(Double(replySeconds))
         return reply
     }

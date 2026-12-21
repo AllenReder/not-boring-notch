@@ -30,15 +30,15 @@ struct BannerQueue {
     /// ahead of everyone else. A time-sensitive banner is the exception: it goes to the front —
     /// including a waiter that becomes time-sensitive when it is replaced.
     mutating func enqueue(_ notification: ChannelNotification) {
-        if visible?.id == notification.id {
-            visible = notification
+        if let previous = visible, previous.id == notification.id {
+            visible = notification.combiningReply(with: previous)
             isHolding = false
             return
         }
 
         if let index = waiting.firstIndex(where: { $0.id == notification.id }) {
             if waiting[index].level == notification.level {
-                waiting[index] = notification
+                waiting[index] = notification.combiningReply(with: waiting[index])
                 return
             }
             // A change of level is a change of place: take it out and queue it afresh.

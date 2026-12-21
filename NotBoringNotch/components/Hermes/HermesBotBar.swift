@@ -117,6 +117,7 @@ private struct TelegramBotTab<Avatar: View>: View {
         Button(action: select) {
             VStack(spacing: 3) {
                 avatar
+                    .replyLanding(selected ? .avatar(bot.id) : nil)
                     .padding(4)
                     .overlay {
                         Circle().strokeBorder(selected ? Color.accentColor : .white.opacity(hovering ? 0.42 : 0), lineWidth: 2)
@@ -128,6 +129,7 @@ private struct TelegramBotTab<Avatar: View>: View {
                         }
                     }
                 Text(verbatim: title)
+                    .replyLanding(selected ? .name(bot.id) : nil)
                     .font(.system(size: 12, weight: selected ? .semibold : .medium))
                     .lineLimit(1)
                     .padding(.horizontal, 3)

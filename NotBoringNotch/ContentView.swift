@@ -48,6 +48,7 @@ struct ContentView: View {
     @State private var isHovering: Bool = false
     @State private var anyDropDebounceTask: Task<Void, Never>?
 
+    @State private var replyMotion = ReplyMotion()
     @State private var closedSurface: CGSize?
     @State private var gestureProgress: CGFloat = .zero
 
@@ -219,7 +220,7 @@ struct ContentView: View {
                         // The reply already extends below the camera. Start the
                         // composer at the edge the user actually clicked.
                         chatLayer(open: chatOpen, surface: isOpen ? surface : (closedSurface ?? surface))
-                            .animation(reduceMotion ? nil : .easeOut(duration: 0.20 / speed).delay(0.045 / speed)) {
+                            .animation(reduceMotion ? nil : .easeOut(duration: 0.20 / speed).delay((replyMotion.flight == nil ? 0.045 : 0.105) / speed)) {
                                 $0.opacity(showingReply ? 0 : 1)
                             }
                     }
@@ -387,6 +388,7 @@ struct ContentView: View {
         }
         .padding(.bottom, 8)
         .frame(maxWidth: windowSize.width, maxHeight: windowSize.height, alignment: .top)
+        .replyOverlay(replyMotion, enabled: chatOpen && !reduceMotion)
         .compositingGroup()
         .scaleEffect(
             x: gestureScale,
@@ -402,6 +404,7 @@ struct ContentView: View {
             // A closing tab can remain mounted until its exit animation ends.
             if !open {
                 vm.attachmentPicker.cancel()
+                replyMotion.end()
                 vm.resetChatPreview()
             }
         }
@@ -778,6 +781,7 @@ struct ContentView: View {
     private func handleClosedTap() {
         guard vm.notchState == .closed, !vm.currentView.usesKeyboard else { return }
         if case let .banner(banner) = closedContent, channel.openHermes(banner, on: vm) {
+            if !reduceMotion { replyMotion.begin(elements: banner.replyElements, speed: expansionSpeed) }
             doOpen()
         } else {
             openAtPointer(tapped: true)

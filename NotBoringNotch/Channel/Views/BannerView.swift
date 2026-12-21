@@ -100,7 +100,7 @@ struct BannerView: View {
     /// line of the body as a preview, otherwise nothing.
     static func previewText(for notification: ChannelNotification) -> String? {
         if let subtitle = notification.subtitle, !subtitle.isEmpty {
-            return subtitle
+            return notification.earlierPartCount > 0 ? "+\(notification.earlierPartCount) · " + subtitle : subtitle
         }
         guard let body = notification.body else { return nil }
         return body.components(separatedBy: .newlines)
@@ -146,34 +146,44 @@ struct BannerView: View {
     static func width(for notification: ChannelNotification, gap: CGFloat) -> CGFloat {
         let header = gap + 2 * wingWidth(for: notification)
         guard let text = notification.chatReplyPreview else { return header }
-        let textWidth = ScrollableBannerText.measureWidth(text, size: 15)
-        return max(header, min(480, textWidth + 2 * (peekInset + 12)))
+        let widths = notification.replyParts.map { part -> CGFloat in
+            switch part.kind {
+            case .text(let text), .file(let text): ScrollableBannerText.measureWidth(text, size: 15) + 24
+            case .image: 218
+            case .voice: 294
+            }
+        }
+        let content = widths.max() ?? (ScrollableBannerText.measureWidth(text, size: 15) + 24)
+        return max(header, min(480, content + 2 * peekInset))
     }
 
     private var wingWidth: CGFloat {
         (Self.width(for: notification, gap: vm.closedNotchGap) - vm.closedNotchGap) / 2
     }
 
+    private var replyBot: String? {
+        guard notification.chatReplyPreview != nil, case let .hermes(_, bot) = notification.open else { return nil }
+        return bot
+    }
+
     private func replyBubble(_ text: String) -> some View {
-        let appearance = HermesAppearance.shared
         let available = 2 * wingWidth + vm.closedNotchGap - 2 * Self.peekInset
-        return Text(verbatim: text)
-            .font(.system(size: 15, weight: .medium))
-            .foregroundStyle(appearance.agentNeedsDarkText ? Color.black : .white)
-            .lineSpacing(2)
-            .lineLimit(3)
-            .fixedSize(horizontal: false, vertical: true)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 9)
-            .background(appearance.agentFill, in: UnevenRoundedRectangle(
-                topLeadingRadius: 5, bottomLeadingRadius: 15, bottomTrailingRadius: 15, topTrailingRadius: 15))
-            // Keep the bubble intrinsic for a short reply even when the camera
-            // and the two wings require a wider black surface.
-            .frame(width: available, alignment: .leading)
-            .padding(.horizontal, Self.peekInset)
-            .padding(.bottom, 10)
-            .contentTransition(.opacity)
-            .animation(.easeOut(duration: 0.18), value: text)
+        return Group {
+            if !notification.replyParts.isEmpty, case let .hermes(gateway, bot) = notification.open {
+                ChatReplyPreview(notification: notification, gateway: gateway, bot: bot)
+            } else {
+                Text(verbatim: text)
+                    .font(.system(size: 15, weight: .medium))
+                    .lineSpacing(2).lineLimit(3)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .replyBubble()
+            }
+        }
+        .frame(width: available, alignment: notification.isSingleReplyImage ? .center : .leading)
+        .padding(.horizontal, Self.peekInset)
+        .padding(.bottom, 10)
+        .contentTransition(.opacity)
+        .animation(.easeOut(duration: 0.18), value: notification.replyParts)
     }
 
     var body: some View {
@@ -226,6 +236,7 @@ struct BannerView: View {
         HStack(spacing: 6) {
             ChannelIconView(notification: notification)
                 .frame(width: 18, height: 18)
+                .optionalReplyOrigin(replyBot.map(ReplyElement.avatar))
 
             ScrollableBannerText(
                 text: notification.title,
@@ -235,6 +246,7 @@ struct BannerView: View {
                 textColor: .white,
                 frameWidth: max(20, wingWidth - 38)
             )
+            .optionalReplyOrigin(replyBot.map(ReplyElement.name))
         }
         .padding(.leading, 8)
         .padding(.trailing, 6)

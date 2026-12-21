@@ -11,6 +11,8 @@ struct ChatMediaVoice: View {
     private static let buttonSize: CGFloat = 34
     private static let controlSpacing: CGFloat = 10
 
+    @Environment(\.replyMotion) private var motion
+    @Environment(\.voicePreviewElement) private var previewElement
     @Environment(\.hermesBubbleFill) private var bubbleFill
 
     let key: HermesVoiceClip.Key
@@ -34,7 +36,20 @@ struct ChatMediaVoice: View {
     var body: some View {
         // Reusing the current clip never makes a new request to a web host.
         HermesMediaConsent(path: source.webConsentPath ?? "", available: clip != nil) {
-            controls.task(id: source.isCurrent() ? attempt : nil) { await load() }
+            Group {
+                if let previewElement {
+                    controls.padding(.horizontal, 12).padding(.vertical, 9)
+                        .background(bubbleFill, in: RoundedRectangle(cornerRadius: 15))
+                        .replyOrigin(previewElement)
+                        .id(clip != nil)
+                } else {
+                    controls
+                }
+            }
+            .task(id: source.isCurrent() ? attempt : nil) { await load() }
+            .onDisappear {
+                if previewElement != nil && motion?.flight == nil { motion?.audio[key] = nil }
+            }
         }
     }
 
@@ -154,6 +169,10 @@ struct ChatMediaVoice: View {
 
     private func load() async {
         guard clip == nil, source.isCurrent() else { return }
+        if let ready = motion?.audio[key] {
+            clip = ready
+            return
+        }
         loadFailed = false
         do {
             let bytes = try await source.data()
@@ -171,6 +190,7 @@ struct ChatMediaVoice: View {
             let player = try AVAudioPlayer(data: bytes)
             guard player.duration.isFinite, player.duration > 0 else { throw GatewayError.invalidResponse }
             clip = HermesVoiceClip(key: key, player: player, levels: waveform)
+            if previewElement != nil { motion?.audio[key] = clip }
         } catch {
             if !Task.isCancelled { loadFailed = true }
         }

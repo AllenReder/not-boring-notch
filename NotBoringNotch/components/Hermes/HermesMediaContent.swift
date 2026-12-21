@@ -247,11 +247,24 @@ enum ChatImageTransparency: PreferenceKey {
 
 struct ChatMediaImage: View {
     let source: ChatMediaSource
-    private struct Loaded {
+    struct Loaded {
         let thumbnail: CGImage
         let transparent: Bool
         let original: HermesImageAsset
+
+        @MainActor static func read(_ source: ChatMediaSource) async throws -> Self {
+            guard source.isCurrent() else { throw GatewayError.disconnected }
+            let data = try await source.data()
+            try Task.checkCancellation()
+            guard let decoded = await HermesMediaLoader.thumbnail(data),
+                  let original = HermesImageAsset(data: data, path: source.path) else { throw GatewayError.invalidResponse }
+            let transparent = await ChatImageTransparency.containsTransparency(decoded)
+            try Task.checkCancellation()
+            guard source.isCurrent() else { throw GatewayError.disconnected }
+            return Self(thumbnail: decoded, transparent: transparent, original: original)
+        }
     }
+    @Environment(\.replyMotion) private var motion
 
     @Environment(HermesImagePreview.self) private var preview
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -299,14 +312,11 @@ struct ChatMediaImage: View {
         guard image == nil, source.isCurrent() else { return }
         failed = false
         do {
-            let data = try await source.data()
-            try Task.checkCancellation()
-            guard let decoded = await HermesMediaLoader.thumbnail(data),
-                  let original = HermesImageAsset(data: data, path: source.path) else { throw GatewayError.invalidResponse }
-            let transparent = await ChatImageTransparency.containsTransparency(decoded)
-            try Task.checkCancellation()
-            guard source.isCurrent() else { return }
-            image = Loaded(thumbnail: decoded, transparent: transparent, original: original)
+            if let warmed = motion?.thumbnails[source.id] {
+                image = warmed
+            } else {
+                image = try await Loaded.read(source)
+            }
         } catch {
             if !Task.isCancelled { failed = true }
         }

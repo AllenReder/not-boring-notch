@@ -478,6 +478,7 @@ struct TelegramHistory<Row: Identifiable, RowContent: View, LiveContent: View, E
             if resized && previewing && following && !scrolling { position.scrollTo(edge: .bottom) }
         }
         .hermesFlightViewport()
+        .replyLanding(.viewport)
         .scrollPosition($position)
         .defaultScrollAnchor(.bottom, for: .alignment)
         .defaultScrollAnchor(.bottom, for: .initialOffset)

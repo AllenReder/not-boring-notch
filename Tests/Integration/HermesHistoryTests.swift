@@ -338,3 +338,79 @@ extension HermesHistoryTests {
         print("Passed: segmented live reply, code block and following bubble stay separate on expansion")
     }
 }
+
+@Observable @MainActor private final class PreviewMotionState {
+    var open = false
+    let motion = ReplyMotion()
+}
+
+private struct MotionMarker: NSViewRepresentable {
+    let name: String
+    final class Marker: NSView { var name = "" }
+    func makeNSView(context: Context) -> Marker { Marker() }
+    func updateNSView(_ v: Marker, context: Context) { v.name = name }
+}
+
+private struct MotionFixture: View {
+    let model: PreviewMotionState
+    var body: some View {
+        ZStack(alignment: .topLeading) {
+            if model.open {
+                VStack(alignment: .leading, spacing: 24) {
+                    Color.clear.frame(width: 30, height: 30).replyLanding(.avatar("bot"))
+                    ScrollView {
+                        VStack(spacing: 24) {
+                            Color.clear.frame(width: 220, height: 50).replyLanding(.part(bot: "bot", message: "a", index: 0))
+                            Color.clear.frame(width: 170, height: 140).replyLanding(.part(bot: "bot", message: "b", index: 0))
+                        }
+                    }.frame(width: 250, height: 250).replyLanding(.viewport)
+                }.frame(width: 300, height: 320).offset(x: 120, y: 40)
+            } else {
+                VStack(alignment: .leading, spacing: 4) {
+                    MotionMarker(name: "avatar").frame(width: 18, height: 18).replyOrigin(.avatar("bot"))
+                    MotionMarker(name: "text").frame(width: 135, height: 28).replyOrigin(.part(bot: "bot", message: "a", index: 0))
+                    MotionMarker(name: "image").frame(width: 84, height: 64).replyOrigin(.part(bot: "bot", message: "b", index: 0))
+                }
+            }
+            Color.clear.frame(width: 560, height: 400)
+        }.replyOverlay(model.motion, enabled: model.open)
+    }
+}
+
+extension HermesHistoryTests {
+    /// AppKit markers verify that each element actually moves through the
+    /// window, including the targets nested inside a clipped scroll view.
+    static func checkReplyMotion() async throws {
+        let state = PreviewMotionState()
+        let host = NSHostingView(rootView: MotionFixture(model: state))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 560, height: 400),
+                              styleMask: .borderless, backing: .buffered, defer: false)
+        window.alphaValue = 0
+        window.ignoresMouseEvents = true
+        window.contentView = host
+        window.orderFrontRegardless()
+        defer { window.orderOut(nil); window.contentView = nil }
+        func markers(_ view: NSView) -> [MotionMarker.Marker] {
+            if let marker = view as? MotionMarker.Marker { return [marker] }
+            return view.subviews.flatMap { markers($0) }
+        }
+        for _ in 0..<30 where state.motion.sources.count < 3 {
+            host.layoutSubtreeIfNeeded()
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        precondition(state.motion.sources.count == 3)
+        state.motion.begin(elements: Set(state.motion.sources.keys), speed: 0.5)
+        state.open = true
+        var moved = Set<String>()
+        for _ in 0..<60 {
+            try await Task.sleep(for: .milliseconds(20))
+            host.layoutSubtreeIfNeeded()
+            if state.motion.flight == nil { break }
+            for marker in markers(host) where marker.convert(marker.bounds, to: host).minX > 60 {
+                moved.insert(marker.name)
+            }
+        }
+        precondition(moved == ["avatar", "text", "image"] && state.motion.flight == nil)
+        print("Passed: preview avatar, text and image travel to separate conversation targets")
+    }
+}
