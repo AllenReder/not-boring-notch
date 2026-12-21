@@ -6,11 +6,17 @@ import SwiftUI
 struct ChatBotPortrait: View {
     let destination: ChannelOpenTarget
     let size: CGFloat
+    private var mausBot: MausBot? {
+        guard case let .hermes(gatewayID, botID) = destination,
+              ChatCoordinator.shared.provider == .mausBot,
+              MausBotStore.shared.gatewayID == gatewayID else { return nil }
+        return MausBotStore.shared.bots.first { $0.id == botID }
+    }
+    var borderRadius: CGFloat { size * (mausBot?.portraitBorderRadius ?? 0.5) }
+
     var body: some View {
         if case let .hermes(gatewayID, botID) = destination {
-            if ChatCoordinator.shared.provider == .mausBot,
-               MausBotStore.shared.gatewayID == gatewayID,
-               let bot = MausBotStore.shared.bots.first(where: { $0.id == botID }) {
+            if let bot = mausBot {
                 MausBotAvatar(bot: bot, size: size)
             } else if ChatCoordinator.shared.provider == .hermes,
                       let bot = HermesChatStore.shared.bot(for: botID, on: gatewayID) {
@@ -29,22 +35,23 @@ struct ChatBotPortrait: View {
     }
 }
 
-/// MausBot's profile image shares the same thumbnail cache as Hermes. The
-/// backend coalesces network fetches; scrolling or breathing can't refetch it.
+/// Share decoded photos across the chat, banners and settings.
 struct MausBotAvatar: View {
     let bot: MausBot
     let size: CGFloat
-    @State private var photo: (key: PictureKey, image: NSImage)?
+    @State private var photo: (key: PictureKey, image: CGImage)?
     private struct PictureKey: Equatable {
         let account: UUID
         let url: String?
     }
     var body: some View {
-        let key = PictureKey(account: MausBotStore.shared.mediaIdentity, url: bot.portraitPath)
+        let store = MausBotStore.shared
+        let key = PictureKey(account: store.mediaIdentity, url: bot.portraitPath)
+        let picture = photo?.key == key ? photo?.image : key.url.flatMap(store.cachedAvatar)
         Group {
-            if let photo, photo.key == key {
-                let rect = bot.portraitFrame(image: photo.image.size, side: size)
-                Image(nsImage: photo.image).resizable().interpolation(.high)
+            if let picture {
+                let rect = bot.portraitFrame(image: CGSize(width: picture.width, height: picture.height), side: size)
+                Image(decorative: picture, scale: 1).resizable().interpolation(.high)
                     .frame(width: rect.width, height: rect.height)
                     .offset(x: rect.minX, y: rect.minY)
                     .frame(width: size, height: size, alignment: .topLeading)
@@ -57,10 +64,10 @@ struct MausBotAvatar: View {
         }
         .frame(width: size, height: size)
         .accessibilityHidden(true)
-        .task(id: key) {
-            photo = nil
-            guard let path = key.url, let data = await MausBotStore.shared.avatarData(path),
-                  !Task.isCancelled, let image = AvatarImages.photo(data) else { return }
+        .task(id: store.online ? key : nil) {
+            if photo?.key != key { photo = nil }
+            guard store.online, let path = key.url, let image = await store.avatar(path),
+                  !Task.isCancelled, key.account == store.mediaIdentity else { return }
             photo = (key, image)
         }
     }

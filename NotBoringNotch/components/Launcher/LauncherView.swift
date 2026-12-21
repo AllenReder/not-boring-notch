@@ -178,8 +178,9 @@ struct LauncherView: View {
         }
         ForEach(Array(search.matches.enumerated()), id: \.element.id) { index, bot in
             HStack(spacing: 9) {
-                Image(systemName: "bubble.left.fill").foregroundStyle(.cyan)
-                    .frame(width: metrics.icon)
+                if let gateway = ChatCoordinator.shared.gatewayID {
+                    ChatBotPortrait(destination: .hermes(gatewayID: gateway, botID: bot.id), size: metrics.icon)
+                }
                 Text(bot.name).fontWeight(.medium)
                 Text(verbatim: "@" + bot.profile).foregroundStyle(.secondary)
                 Spacer()

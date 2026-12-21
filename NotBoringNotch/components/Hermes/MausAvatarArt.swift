@@ -2,13 +2,14 @@ import AppKit
 
 extension MausBot {
     var portraitPath: String? {
-        // Older companions supplied only the picture URL. An explicit mascot
-        // choice keeps the saved photo on the server without displaying it.
-        guard avatarCrop != "mascot", let path = avatarUrl,
+        // A saved URL may outlive the user's choice to switch back to a mascot.
+        guard let avatarCrop, ["circle", "rounded", "square"].contains(avatarCrop), let path = avatarUrl,
               path == MausEndpoint.mediaRoute(path),
               ["png", "jpg", "gif", "webp"].contains((path as NSString).pathExtension) else { return nil }
         return path
     }
+
+    var portraitBorderRadius: CGFloat { portraitPath == nil ? 0.28 : portraitRadius }
 
     var portraitRadius: CGFloat {
         switch avatarCrop {
@@ -59,17 +60,48 @@ final class MausAvatarArt {
         images.countLimit = 96
     }
 
+    // 58pt × 2 Retina × 3 zoom needs 348 pixels on the short edge.
+    @concurrent static func decodePhoto(_ data: Data) async -> CGImage? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceThumbnailMaxPixelSize: 768
+        ]
+        return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
+    }
+
+    private static func pose(_ value: String?) -> String {
+        switch value {
+        case "sleeping", "powering-down": "sleeping"
+        case "sleepy", "drowsy", "bored": "drowsy"
+        case "alerting", "surprised", "notifying", "scared", "excited", "celebrate", "waking", "worried": "surprised"
+        case "working", "focused", "writing", "loading": "working"
+        case "skeptical", "suspicious": "suspicious"
+        case "sad", "blocked": "sad"
+        case "happy", "friendly", "laughing", "proud", "playful", "mischievous": "happy"
+        case "thinking": "thinking"
+        case "curious": "curious"
+        case "listening": "listening"
+        default: "idle"
+        }
+    }
+
     func image(for bot: MausBot) -> NSImage? {
         let id = bot.mascotBody.flatMap { bodies[$0] == nil ? nil : $0 } ?? "cursor"
         guard let body = bodies[id] else { return nil }
         var color = Self.colors[bot.color ?? ""] ?? "#009957"
-        if let hex = bot.mascotBodyColor, hex.utf8.count == 7,
-           hex.range(of: "^#[0-9a-fA-F]{6}$", options: .regularExpression) != nil { color = hex }
+        if body.paint == nil, let hex = bot.mascotBodyColor, hex.utf8.count == 7,
+           hex.range(of: "^#[0-9a-fA-F]{6}$", options: .regularExpression) != nil { color = hex.lowercased() }
         let override = ["white": "#ffffff", "black": "#000000"][bot.mascotFaceColor ?? ""]
         let ink = override ?? body.eyes.ink ?? "#151515"
         let mouthInk = override ?? body.eyes.mouthInk ?? ink
-        let material = bot.mascotMaterial ?? (id == "cursor" ? "matte" : "flat")
-        let expression = bot.mascotExpression ?? "happy"
+        let material: String
+        if body.paint != nil { material = "flat" }
+        else if let style = bot.mascotMaterial, ["matte", "metallic", "fluffy"].contains(style) { material = style }
+        else { material = id == "cursor" ? "matte" : "flat" }
+        let expression = Self.pose(bot.mascotExpression)
         let key = [id, color, ink, mouthInk, material, expression].joined(separator: "|") as NSString
         if let image = images.object(forKey: key) { return image }
 
@@ -91,16 +123,28 @@ final class MausAvatarArt {
             svg += "<path fill='\(paint)' d='\(part.d)'/>"
         }
         let e = body.eyes
-        let sleepy = ["sleeping", "drowsy", "bored", "powering-down"].contains(expression)
-        let surprised = ["alerting", "surprised", "notifying", "scared", "excited", "celebrate", "waking"].contains(expression)
-        let height = sleepy ? e.h * 0.18 : surprised ? e.w * 1.3 : e.h
-        let glance = expression == "thinking" ? e.w * 0.4 : 0
+        let sleepy = expression == "sleeping" || expression == "drowsy"
+        let surprised = expression == "surprised"
+        let glance = expression == "thinking" ? e.w * 0.25 : 0
         for x in [e.x - e.dx, e.x + e.dx] {
+            let height: Double = switch expression {
+            case "sleeping": e.h * 0.18
+            case "drowsy": e.h * 0.45
+            case "surprised": e.w * 1.3
+            case "suspicious": e.h * 0.58
+            case "curious" where x < e.x: e.h * 0.65
+            case "listening": e.h * 0.88
+            default: e.h
+            }
+            if expression == "happy" {
+                svg += "<path d='M\(x - e.w * 0.65) \(e.y) q\(e.w * 0.65) \(-e.w * 1.5) \(e.w * 1.3) 0' fill='none' stroke='\(ink)' stroke-width='\(e.w * 0.56)' stroke-linecap='round'/>"
+                continue
+            }
             svg += "<rect x='\(x + glance - e.w / 2)' y='\(e.y - glance - height / 2)' width='\(e.w)' height='\(height)' rx='\(min(e.w, height)/2)' fill='\(ink)'/>"
         }
         if let y = e.mouth {
             let half = e.dx * (body.box == 100 ? 0.6 : 0.46)
-            let bend = ["sad", "blocked", "worried"].contains(expression) ? -half : sleepy ? 0 : half * 0.8
+            let bend = expression == "sad" ? -half : (sleepy || expression == "working") ? 0 : half * 0.8
             if surprised {
                 svg += "<circle cx='\(e.x)' cy='\(y)' r='\(half * 0.55)' fill='\(mouthInk)'/>"
             } else {

@@ -3,7 +3,7 @@ import AppKit
 
 @main
 struct MausAvatarTests {
-    @MainActor static func main() throws {
+    @MainActor static func main() async throws {
         let url = URL(fileURLWithPath: "NotBoringNotch/components/Hermes/MausAvatars/MausBodies.json")
         let art = MausAvatarArt(catalog: url)
         func bot(_ fields: [String: Any]) throws -> MausBot {
@@ -17,18 +17,33 @@ struct MausAvatarTests {
         precondition(photo.portraitPath == path && photo.portraitRadius == 0.22)
         precondition(photo.portraitFrame(image: .init(width: 200, height: 100), side: 40)
                      == CGRect(x: -30, y: -40, width: 160, height: 80))
-        let square = try bot(["avatarCrop": "square", "avatarZoom": 8, "avatarFocusX": -1])
+        let square = try bot(["avatarUrl": path, "avatarCrop": "square", "avatarZoom": 8, "avatarFocusX": -1])
         precondition(square.portraitRadius == 0 && square.portraitFrame(image: .init(width: 1, height: 1), side: 10)
                      == CGRect(x: 0, y: -10, width: 30, height: 30))
         let legacy = try bot(["avatarUrl": path])
-        precondition(legacy.portraitPath == path && legacy.portraitRadius == 0.5)
-        let external = try bot(["avatarUrl": "https://example.org" + path])
+        let unknown = try bot(["avatarUrl": path, "avatarCrop": "hexagon"])
+        let circle = try bot(["avatarUrl": path, "avatarCrop": "circle"])
+        precondition(legacy.portraitPath == nil && unknown.portraitPath == nil)
+        precondition(circle.portraitPath == path && circle.portraitBorderRadius == 0.5)
+        precondition(square.portraitBorderRadius == 0 && photo.portraitBorderRadius == 0.22)
+        let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 1600, pixelsHigh: 900,
+            bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+            colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+        let thumbnail = await MausAvatarArt.decodePhoto(bitmap.representation(using: .png, properties: [:])!)
+        precondition(thumbnail?.width == 768 && thumbnail!.height >= 348)
+        let external = try bot(["avatarCrop": "circle", "avatarUrl": "https://example.org" + path])
         let mascot = try bot(["avatarUrl": path, "avatarCrop": "mascot", "mascotBody": "obj-rocket", "color": "orange"])
         precondition(external.portraitPath == nil && mascot.portraitPath == nil)
         let merged = mascot.mergingTasks(from: photo)
         precondition(merged.mascotBody == "obj-rocket" && merged.color == "orange")
         let invalid = try bot(["mascotBody": "missing", "mascotBodyColor": "'/>", "color": "unknown"])
         precondition(art.image(for: invalid) === art.image(for: legacy))
+        let festival = try bot(["mascotBody": "pumpkin"])
+        let tinted = try bot(["mascotBody": "pumpkin", "mascotBodyColor": "#ffffff", "mascotMaterial": "metallic"])
+        precondition(art.image(for: festival) === art.image(for: tinted))
+        let sleepy = try bot(["mascotExpression": "sleepy", "mascotBodyColor": "#aAbBcC"])
+        let drowsy = try bot(["mascotExpression": "drowsy", "mascotBodyColor": "#aabbcc"])
+        precondition(art.image(for: sleepy) === art.image(for: drowsy))
         let catalog = try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as! [String: Any]
         precondition(catalog.count == 51)
         var images = Set<Data>()

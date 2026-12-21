@@ -224,8 +224,9 @@ private struct ChatReplyAvatars: View {
     var body: some View {
         HStack(spacing: -Self.overlap) {
             ForEach(portraits) { portrait in
-                ChatBotPortrait(destination: portrait.destination, size: size)
-                    .background(Circle().fill(.black).padding(-1))
+                let avatar = ChatBotPortrait(destination: portrait.destination, size: size)
+                avatar
+                    .background(RoundedRectangle(cornerRadius: avatar.borderRadius + 1, style: .circular).fill(.black).padding(-1))
                     .modifier(AgentBreathing(isActive: portrait.isWorking))
                     .accessibilityElement(children: .ignore)
                     .accessibilityLabel(Text(verbatim: portrait.name))
