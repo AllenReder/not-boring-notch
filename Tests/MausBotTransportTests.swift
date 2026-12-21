@@ -56,16 +56,29 @@ struct MausBotTransportTests {
         precondition(MausTranscript(text: indented).text == indented)
         let unicodeList = "- 🌸 昔涟  \n\n\n- 第二项"
         precondition(MausReplyStyle.segments(unicodeList + "\n\nFinish") == [unicodeList, "Finish"])
+        let queuedReceipt = try JSONDecoder().decode(MausReceipt.self, from: Data(#"{"queued":true,"queueId":"q"}"#.utf8))
+        let snapshot = try JSONDecoder().decode(MausRoster.self, from: Data(#"{"bots":[],"botQueuedMessages":{"t":[{"queueId":"q"}]}}"#.utf8))
+        let cancelled = try JSONDecoder().decode(MausEvent.self, from: Data(#"{"kind":"bot.queued","queues":{}}"#.utf8))
+        precondition(queuedReceipt.queueId == "q" && snapshot.botQueuedMessages?["t"]?.first?.queueId == "q")
+        precondition(cancelled.queues?.isEmpty == true)
         let delta = try JSONDecoder().decode(MausEvent.self, from: Data("""
         {"kind":"runtime","event":{"type":"content.delta","threadId":"main","streamKind":"assistant_text","delta":"hi","itemId":"i"}}
         """.utf8))
         precondition(delta.event?.delta == "hi")
         let client = MausTransport(endpoint: endpoint, token: "test-fixture")
-        let request = try client.request("/api/bots/b/messages", method: "POST",
-                                         body: ["threadId":"main","sendId":"test-id","text":"sample"])
-        precondition(request.value(forHTTPHeaderField: "Authorization") == "Bearer test-fixture")
-        let body = try JSONSerialization.jsonObject(with: request.httpBody!) as! [String: String]
-        precondition(body["threadId"] == "main" && body["sendId"] == "test-id")
+        for restart in [false, true] {
+            for reply in [nil, "r"] {
+                let payload = MausTransport.messageBody(threadID: "main", text: "sample", sendID: "test-id",
+                                                        replyToID: reply, restartOnSend: restart)
+                let request = try client.request("/api/bots/b/messages", method: "POST", body: payload)
+                precondition(request.value(forHTTPHeaderField: "Authorization") == "Bearer test-fixture")
+                let body = try JSONSerialization.jsonObject(with: request.httpBody!) as! [String: String]
+                var expected = ["threadId": "main", "sendId": "test-id", "text": "sample"]
+                expected["replyToId"] = reply
+                expected["followUp"] = restart ? "restart" : nil
+                precondition(body == expected)
+            }
+        }
         let file = MausDraftFile(name: "A & B.png", mime: "image/png", bytes: Data([1,2,3]))
         let uploaded = MausUploadedFile(path: "/api/attachments/abc.png", mime: "image/png", bytes: 3, name: nil)
         let rendered = MausTranscript(text: "caption\n" + uploaded.tag(for: file))

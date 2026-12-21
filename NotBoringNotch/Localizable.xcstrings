@@ -1,6 +1,28 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "Interrupt the current turn when sending" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "发送时打断当前轮次"
+          }
+        }
+      }
+    },
+    "If your bot is busy, send the new message in a fresh turn instead of steering the current one. Work delegated by that turn also stops." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "机器人忙时，打断当前轮次并用新消息开启下一轮，而不是插话。这一轮委派出去的工作也会停止。"
+          }
+        }
+      }
+    },
     "Drafts and unsent messages could not be saved on this Mac." : {
       "extractionState" : "manual",
       "localizations" : {
