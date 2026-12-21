@@ -183,12 +183,20 @@ struct MausBotChatView: View {
         case .tools(let rows): MausToolSummary(rows: rows)
         case .message(let row):
             if row.kind == "digest" { MausToolSummary(rows: [row]) }
-            else {
+            else if let card = row.card, row.kind == "options", !row.outgoing,
+                    row.attachments?.isEmpty != false, row.replyToId == nil,
+                    let summary = card.receipt(botName: store.selected?.name ?? "Bot", chinese: chinese)
+                        ?? card.decisionSummary(chinese: chinese) {
+                MausChangeReceipt(card: card, summary: summary, chinese: chinese)
+            } else {
                 MausMessageBubble(row: row, bot: store.selected,
                                   joined: MausChatRow.groups(previous, entry), joinsNext: MausChatRow.groups(entry, next))
             }
         }
     }
+
+    @Environment(\.locale) private var locale
+    private var chinese: Bool { locale.language.languageCode?.identifier == "zh" }
 
     private var pendingPanel: some View {
         let pending = MausMessage.pendingCards(store.messages)
@@ -440,6 +448,49 @@ private struct MausMessageBubble: View {
     }
 }
 
+private struct MausChangeReceipt: View {
+    let card: MausMessage.Card
+    let summary: String
+    let chinese: Bool
+    @State private var expanded = false
+    private var symbol: String {
+        if card.undone == true { return "arrow.uturn.backward" }
+        if card.expired == true || card.waitRequest?.settled == "expired" { return "clock" }
+        if card.stopped == true || card.answered != "allow" || card.waitRequest?.settled == "cancelled" { return "xmark" }
+        if let wait = card.waitRequest, wait.settled == nil { return "hourglass" }
+        return "checkmark"
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 7) {
+                Image(systemName: symbol)
+                    .foregroundStyle(symbol == "checkmark" ? Color.mint : .secondary)
+                Text(verbatim: summary).lineLimit(expanded ? nil : 2)
+                Button {
+                    expanded.toggle()
+                } label: {
+                    Text(verbatim: expanded ? (chinese ? "收起" : "Hide") : (chinese ? "详情" : "Details"))
+                        .font(.caption).fixedSize().padding(.horizontal, 8).padding(.vertical, 3)
+                        .overlay(Capsule().stroke(.secondary.opacity(0.35)))
+                }.buttonStyle(.plain)
+            }
+            if expanded {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(verbatim: card.title).fontWeight(.medium)
+                    Text(verbatim: card.subtitle)
+                }
+                .fixedSize(horizontal: false, vertical: true)
+                .textSelection(.enabled).padding(10)
+                .background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 10))
+            }
+        }
+        .font(.callout).foregroundStyle(.secondary)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.top, 9)
+    }
+}
+
 private struct MausCardView: View {
     let card: MausMessage.Card
     let botName: String?
@@ -458,8 +509,10 @@ private struct MausCardView: View {
                     ForEach(card.options, id: \.self) { option in
                         Button(option) { resolve("answer", message: option) }.disabled(answering)
                     }
-                    TextField("Answer", text: $response)
-                    Button("Send answer") { resolve("answer", message: response) }.disabled(answering || response.isEmpty)
+                    if card.acceptsFreeText {
+                        TextField("Answer", text: $response)
+                        Button("Send answer") { resolve("answer", message: response) }.disabled(answering || response.isEmpty)
+                    }
                 } else if card.requestType == "permission" {
                     HStack {
                         Button("Allow once…") { confirmAllow = true }.disabled(answering)
@@ -531,11 +584,12 @@ private struct MausToolSummary: View {
                 TelegramActivityStep(id: $0.name, name: "\($0.name) ×\($0.count)", detail: $0.sample ?? "", failed: $0.failed > 0)
             } ?? []
             let count = digestRow.digest?.toolCalls ?? digestRow.digest?.tools.reduce(0) { $0 + $1.count } ?? 0
+            let title = count == 1 ? "What I did · 1 tool call" : "What I did · \(count) tool calls"
             if !steps.isEmpty {
-                TelegramActivityRow(steps: steps, title: "What I did · \(count) tool calls")
+                TelegramActivityRow(steps: steps, title: title)
             } else if count > 0 {
                 TelegramActivityRow(steps: [.init(id: digestRow.id, name: "Tool details unavailable", detail: "", failed: false)],
-                                    title: "What I did · \(count) tool calls")
+                                    title: title)
             }
         } else {
             TelegramActivityRow(steps: rows.compactMap { row in

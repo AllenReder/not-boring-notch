@@ -61,6 +61,136 @@ struct MausMessage: Decodable, Identifiable, Equatable {
         let dismissed: Bool?
         let stopped: Bool?
         let approvalScope: String?
+        let autoApplied: Bool?
+        let undone: Bool?
+        let held: String?
+        let tool: String?
+        let fixedOptions: Bool?
+        var acceptsFreeText: Bool { requestType == "question" && fixedOptions != true }
+
+        struct Skill: Decodable, Equatable {
+            let action: String
+            let name: String
+        }
+        struct Model: Decodable, Equatable {
+            struct Selection: Decodable, Equatable { let model: String? }
+            let selection: Selection
+            let targetName: String?
+            let botId: String?
+            let targetBotId: String?
+        }
+        struct Setting: Decodable, Equatable { let label: String }
+        struct Wait: Decodable, Equatable {
+            let label: String
+            let settled: String?
+        }
+        let waitRequest: Wait?
+        let skillRequest: Skill?
+        let modelRequest: Model?
+        let appSettingRequest: Setting?
+
+        // Read only the display fields. The rest of the operation can include
+        // a full script and a previous revision, neither needed for the receipt.
+        struct Routine: Decodable, Equatable {
+            struct Schedule: Decodable, Equatable {
+                let type: String?
+                let everyMinutes: Int?
+            }
+            struct Summary: Decodable, Equatable {
+                let name: String?
+                let schedule: Schedule?
+            }
+            struct Operation: Decodable, Equatable {
+                let action: String?
+                let routine: Summary?
+                let webhook: Summary?
+                let forBot: Summary?
+            }
+            let operation: Operation?
+            let undo: Summary?
+        }
+        let routineRequest: Routine?
+        let webhookRequest: Routine?
+
+        // Approval is a decision, not proof that the operation succeeded.
+        private var decision: String? {
+            guard requestType != "question", answeredText == nil, held?.isEmpty != false,
+                  requestType == "permission" || tool != nil || routineRequest != nil || webhookRequest != nil ||
+                    skillRequest != nil || modelRequest != nil || appSettingRequest != nil else { return nil }
+            if expired == true { return "expired" }
+            if stopped == true { return "stopped" }
+            return answered
+        }
+
+        func decisionSummary(chinese: Bool) -> String? {
+            let status: String
+            switch decision {
+            case "allow": status = chinese ? "已允许" : "Allowed"
+            case "deny": status = chinese ? "已拒绝" : "Denied"
+            case "expired": status = chinese ? "已过期" : "Expired"
+            case "stopped": status = chinese ? "已停止" : "Stopped"
+            default: return nil
+            }
+            return (undone == true ? (chinese ? "已撤销" : "Undone") : status) + " · " + title
+        }
+
+        func receipt(botName: String, chinese: Bool) -> String? {
+            guard autoApplied == true, answered == "allow", answeredText == nil, held?.isEmpty != false,
+                  expired != true, stopped != true, requestType != "question" else { return nil }
+            let suffix = undone == true ? (chinese ? " · 已撤销" : " · Undone") : ""
+            func line(_ verb: String, _ subject: String) -> String {
+                botName + " " + verb + (chinese ? "：" : ": ") + subject + suffix
+            }
+            if let wait = waitRequest {
+                let verb: String = switch wait.settled {
+                case "fired": chinese ? "等到了" : "finished waiting for"
+                case "expired": chinese ? "等待超时" : "timed out waiting for"
+                case "cancelled": chinese ? "取消了等待" : "cancelled the wait for"
+                default: chinese ? "正在等待" : "is waiting for"
+                }
+                return line(verb, wait.label)
+            }
+            if let skill = skillRequest {
+                let verb: String = switch skill.action {
+                case "create": chinese ? "添加了技能" : "added skill"
+                case "enable": chinese ? "启用了技能" : "enabled skill"
+                case "disable": chinese ? "停用了技能" : "disabled skill"
+                case "delete": chinese ? "删除了技能" : "deleted skill"
+                default: chinese ? "更新了技能" : "updated skill"
+                }
+                return line(verb, skill.name)
+            }
+            if let model = modelRequest, let name = model.selection.model {
+                let target = model.targetBotId != model.botId ? model.targetName.map { "@\($0) · " } : nil
+                return line(chinese ? "更改了默认模型" : "changed default model", (target ?? "") + name)
+            }
+            if let setting = appSettingRequest {
+                return line(chinese ? "更改了设置" : "changed a setting", setting.label)
+            }
+            let request = routineRequest ?? webhookRequest
+            let operation = request?.operation
+            let action = operation?.action
+            let verb: String
+            switch action {
+            case "create": verb = chinese ? "创建了自动化" : "created automation"
+            case "update": verb = chinese ? "更改了自动化" : "updated automation"
+            case "pause": verb = chinese ? "暂停了自动化" : "paused automation"
+            case "resume": verb = chinese ? "恢复了自动化" : "resumed automation"
+            case "run_now": verb = chinese ? "运行了自动化" : "ran automation"
+            case "delete": verb = chinese ? "删除了自动化" : "deleted automation"
+            default: verb = chinese ? "已应用更改" : "applied a change"
+            }
+            let routine = request?.undo ?? operation?.routine ?? operation?.webhook
+            var subject = routine?.name ?? title
+            if let target = operation?.forBot?.name { subject += " · @\(target)" }
+            if action == "create" || action == "update" || action == "resume",
+               let schedule = routine?.schedule, schedule.type == "interval",
+               let minutes = schedule.everyMinutes, minutes > 0 {
+                subject += chinese ? "，每 \(minutes) 分钟" : (minutes == 1 ? ", every minute" : ", every \(minutes) minutes")
+            }
+            return line(verb, subject)
+        }
+
         func displayTitle(botName: String?) -> String {
             guard let name = botName?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty else { return title }
             switch title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
