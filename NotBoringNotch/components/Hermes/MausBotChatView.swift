@@ -19,7 +19,7 @@ struct ChatBackendSettings: View {
 
 struct MausBotSettings: View {
     private let store = MausBotStore.shared
-    @AppStorage(MausTransport.restartOnSendKey) private var restartOnSend = false
+    @AppStorage(MausBotStore.restartOnSendKey) private var restartOnSend = false
     @State private var address = ""
     @State private var code = ""
     var body: some View {

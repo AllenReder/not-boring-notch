@@ -62,13 +62,17 @@ struct MausBotTransportTests {
         precondition(delta.event?.delta == "hi")
         let client = MausTransport(endpoint: endpoint, token: "test-fixture")
         for restart in [false, true] {
-            let payload = MausTransport.messageBody(threadID: "main", text: "sample", sendID: "test-id",
-                                                    replyToID: restart ? "r" : nil, restartOnSend: restart)
-            let request = try client.request("/api/bots/b/messages", method: "POST", body: payload)
-            precondition(request.value(forHTTPHeaderField: "Authorization") == "Bearer test-fixture")
-            let body = try JSONSerialization.jsonObject(with: request.httpBody!) as! [String: String]
-            let base = ["threadId": "main", "sendId": "test-id", "text": "sample"]
-            precondition(body == (restart ? base.merging(["followUp": "restart", "replyToId": "r"]) { _, new in new } : base))
+            for reply in [nil, "r"] {
+                let payload = MausTransport.messageBody(threadID: "main", text: "sample", sendID: "test-id",
+                                                        replyToID: reply, restartOnSend: restart)
+                let request = try client.request("/api/bots/b/messages", method: "POST", body: payload)
+                precondition(request.value(forHTTPHeaderField: "Authorization") == "Bearer test-fixture")
+                let body = try JSONSerialization.jsonObject(with: request.httpBody!) as! [String: String]
+                var expected = ["threadId": "main", "sendId": "test-id", "text": "sample"]
+                expected["replyToId"] = reply
+                expected["followUp"] = restart ? "restart" : nil
+                precondition(body == expected)
+            }
         }
         let file = MausDraftFile(name: "A & B.png", mime: "image/png", bytes: Data([1,2,3]))
         let uploaded = MausUploadedFile(path: "/api/attachments/abc.png", mime: "image/png", bytes: 3, name: nil)

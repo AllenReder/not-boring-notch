@@ -21,6 +21,7 @@ struct MausOutbox {
     }
 
     private var entries: [String: Entry] = [:]
+    private var localEchoes: [String: [MausPendingSend]] = [:]
     private let defaults: UserDefaults
 
     init(defaults: UserDefaults = .standard) { self.defaults = defaults }
@@ -29,10 +30,20 @@ struct MausOutbox {
     func sending(_ thread: String) -> Bool { entries[thread]?.uncertain == false }
     func uncertain(_ thread: String) -> Bool { entries[thread]?.uncertain == true }
 
+    func echoes(in thread: String) -> [MausPendingSend] { localEchoes[thread] ?? [] }
+
+    mutating func removeEcho(_ id: String, thread: String) {
+        localEchoes[thread]?.removeAll { $0.id == id }
+        if localEchoes[thread]?.isEmpty == true { localEchoes[thread] = nil }
+    }
+
     mutating func begin(_ send: MausPendingSend, key: String) {
         entries[send.thread] = Entry(send: send, key: key)
         // Persist before clearing the editor. Uploads leave the original draft intact.
-        if send.textOnly { persist(send.thread) }
+        if send.textOnly {
+            localEchoes[send.thread, default: []].append(send)
+            persist(send.thread)
+        }
     }
 
     mutating func submitted(_ thread: String) {
@@ -47,6 +58,7 @@ struct MausOutbox {
 
     mutating func restore(_ send: MausPendingSend, key: String) {
         entries[send.thread] = Entry(send: send, key: key, submitted: true, uncertain: true)
+        if send.textOnly { localEchoes[send.thread, default: []].append(send) }
     }
 
     mutating func fail(_ thread: String) { entries[thread]?.uncertain = true }
@@ -59,7 +71,10 @@ struct MausOutbox {
     }
 
     /// A delayed acknowledgement owns only the caption originally submitted.
-    mutating func confirm(_ id: String, thread: String) -> Entry? {
+    mutating func confirm(_ id: String, thread: String, queued: Bool = false) -> Entry? {
+        // A queued receipt frees the composer. History or SSE retires the echo,
+        // even if another send has since taken the submission slot.
+        if !queued { removeEcho(id, thread: thread) }
         guard let entry = take(id, thread: thread) else { return nil }
         if !entry.send.textOnly, defaults.string(forKey: entry.key) == entry.send.text {
             defaults.removeObject(forKey: entry.key)

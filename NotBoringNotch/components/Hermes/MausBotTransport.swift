@@ -526,7 +526,6 @@ final class MausTransport: @unchecked Sendable {
         let bytes = try await data(request(path, query: query, method: method, body: body))
         return try JSONDecoder().decode(type, from: bytes)
     }
-    static let restartOnSendKey = "mausbot.restartOnSend"
 
     static func messageBody(threadID: String, text: String, sendID: String, replyToID: String?,
                             restartOnSend: Bool) -> [String: Any] {

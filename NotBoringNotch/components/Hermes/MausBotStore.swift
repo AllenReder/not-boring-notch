@@ -7,6 +7,7 @@ import UniformTypeIdentifiers
 @MainActor @Observable
 final class MausBotStore {
     static let shared = MausBotStore()
+    static let restartOnSendKey = "mausbot.restartOnSend"
     private(set) var endpoint: MausEndpoint?
     private(set) var paired = false
     private(set) var online = false
@@ -15,14 +16,13 @@ final class MausBotStore {
     private(set) var bots: [MausBot] = []
     private(set) var selectedID: String?
     private(set) var messages: [MausMessage] = []
-    private var localEchoes: [String: [MausMessage]] = [:]
     private var outbox = MausOutbox()
     private(set) var historyError: String?
     private var expectingReply: Set<String> = []
     var displayMessages: [MausMessage] {
-        let committed = Set(messages.compactMap(\.sendId))
-        return messages + (thread.flatMap { localEchoes[$0] } ?? []).filter {
-            $0.sendId.map { !committed.contains($0) } ?? true
+        guard let thread else { return messages }
+        return messages + outbox.echoes(in: thread).map {
+            MausMessage.provisional(id: $0.id, text: $0.text, replyTo: $0.replyTo, at: $0.at)
         }
     }
     private(set) var hasMore = false
@@ -166,7 +166,7 @@ final class MausBotStore {
         transport = nil
         endpoint = nil; sessionID = nil; paired = false; online = false; connecting = false
         botOrder = .init()
-        bots = []; selectedID = nil; messages = []; localEchoes = [:]; expectingReply = []
+        bots = []; selectedID = nil; messages = []; expectingReply = []
         draft = ""; files = []; replyTo = nil; connectionError = nil
         loadedThread = nil; lastRead = nil; loading = false; hasMore = false; liveText = ""; liveItem = nil; turnID = nil
         outbox = MausOutbox(); threadErrors = [:]; historyError = nil; notified = []
@@ -293,16 +293,10 @@ final class MausBotStore {
               let recovery = try? JSONDecoder().decode(MausPendingSend.self, from: data),
               recovery.thread == thread else { return }
         outbox.restore(recovery, key: draftKey)
-        if recovery.textOnly {
-            localEchoes[thread, default: []].append(.provisional(id: recovery.id, text: recovery.text,
-                                                                replyTo: recovery.replyTo, at: recovery.at))
-        }
     }
 
-    /// HTTP, history and SSE can confirm the same send in any order, even off screen.
-    private func confirm(_ id: String, thread: String) {
-        removeEcho(id, thread: thread)
-        guard let pending = outbox.confirm(id, thread: thread) else { return }
+    private func confirm(_ id: String, thread: String, queued: Bool = false) {
+        guard let pending = outbox.confirm(id, thread: thread, queued: queued) else { return }
         let key = pending.key
         guard let ids = pending.send.fileIDs, !ids.isEmpty else { return }
         fileDrafts[key]?.removeAll { ids.contains($0.id) }
@@ -388,10 +382,6 @@ final class MausBotStore {
             }
         }
     }
-    private func removeEcho(_ id: String, thread: String) {
-        localEchoes[thread]?.removeAll { $0.sendId == id }
-        if localEchoes[thread]?.isEmpty == true { localEchoes[thread] = nil }
-    }
     private func append(_ row: MausMessage) { messages = MausHistoryPages.unique(messages + [row]) }
 
     private func consume(_ frame: MausEvent) async {
@@ -462,12 +452,11 @@ final class MausBotStore {
         guard canSend, let client = transport, let bot = selected, let thread = bot.main else { return false }
         guard let draftKey else { return false }
         let key = generation, attached = files
-        let restartOnSend = UserDefaults.standard.bool(forKey: MausTransport.restartOnSendKey)
+        let restartOnSend = UserDefaults.standard.bool(forKey: Self.restartOnSendKey)
         let pending = MausPendingSend(id: id, thread: thread, text: draft, replyTo: replyTo?.id,
                                       at: Date().timeIntervalSince1970 * 1000, fileIDs: attached.map(\.id))
         outbox.begin(pending, key: draftKey)
         if attached.isEmpty {
-            localEchoes[thread, default: []].append(.provisional(id: id, text: draft, replyTo: pending.replyTo, at: pending.at))
             replyTo = nil
             editDraft("")
         }
@@ -491,7 +480,7 @@ final class MausBotStore {
                 expectingReply.insert(thread)
                 let receipt = try await client.json(MausReceipt.self, "/api/bots/\(botID)/messages", method: "POST", body: payload)
                 guard generation == key else { return }
-                confirm(id, thread: thread)
+                confirm(id, thread: thread, queued: receipt.queued == true && receipt.message == nil)
                 if let row = receipt.message, self.thread == thread,
                    !messages.contains(where: { $0.id == row.id }) { append(row) }
                 else if receipt.message == nil && self.thread == thread { await reload() }
@@ -517,7 +506,7 @@ final class MausBotStore {
             // Keep a newer draft intact. The previous text remains copyable in its bubble.
             if draft.isEmpty {
                 editDraft(send.text)
-                removeEcho(send.id, thread: thread)
+                outbox.removeEcho(send.id, thread: thread)
             }
         }
         _ = outbox.take(send.id, thread: thread)
