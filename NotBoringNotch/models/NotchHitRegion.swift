@@ -5,6 +5,13 @@ struct NotchHitRegion {
     let frame: CGRect
     let protectedWidth: CGFloat
 
+    static func acceptsPointer(at point: CGPoint, visible: CGRect, clipped: Bool, dragging: Bool) -> Bool {
+        // Hover has a small tolerance. A drag must actually reach the surface.
+        guard !visible.isEmpty else { return false }
+        if dragging { return visible.contains(point) }
+        return visible.insetBy(dx: clipped ? 0 : -2, dy: -4).contains(point)
+    }
+
     // Keep the centre reachable even when the menu bar occupies both wings.
     func visible(at pointer: CGPoint, edges: [CGFloat]) -> CGRect {
         guard frame.insetBy(dx: -28, dy: -12).contains(pointer) else { return frame }

@@ -69,7 +69,10 @@ class NotBoringNotchSkyLightWindow: NSPanel {
     }
 
     func refreshPointer() {
-        guard let model, surface.width > 0 else { return }
+        guard let model, surface.width > 0, surface.height > 0 else {
+            ignoresMouseEvents = true
+            return
+        }
         let point = NSEvent.mouseLocation
         let dragging = NSEvent.pressedMouseButtons & 1 != 0
         let bounds = CGRect(x: frame.midX - surface.width / 2, y: frame.maxY - surface.height,
@@ -103,10 +106,11 @@ class NotBoringNotchSkyLightWindow: NSPanel {
         let insets = EdgeInsets(top: 0, leading: visible.minX - bounds.minX,
                                 bottom: 0, trailing: bounds.maxX - visible.maxX)
         if model.menuInsets != insets { model.menuInsets = insets }
-        // The backing panel fits Chat, but a smaller tab must leave the desktop below it clickable.
-        // The open panel can overlap even the header, especially on short screens.
-        let ignore = model.presentingChatPanel
-            || (!dragging && !visible.insetBy(dx: visible == bounds ? -2 : 0, dy: -4).contains(point))
+        // DragDetector opens the shelf for nearby content drags. Making the whole
+        // backing panel interactive here would steal drops from windows underneath.
+        let ignore = model.presentingChatPanel || !NotchHitRegion.acceptsPointer(
+            at: point, visible: visible, clipped: visible != bounds, dragging: dragging
+        )
         if ignoresMouseEvents != ignore { ignoresMouseEvents = ignore }
     }
 
@@ -128,6 +132,8 @@ class NotBoringNotchSkyLightWindow: NSPanel {
     }
     
     private func configureWindow() {
+        // Wait for SwiftUI to report the first surface before accepting events.
+        ignoresMouseEvents = true
         isFloatingPanel = true
         isOpaque = false
         titleVisibility = .hidden
