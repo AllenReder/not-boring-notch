@@ -83,47 +83,50 @@ struct MausBotChatView: View {
             } else {
                 if !HermesAppearance.shared.hideBotBar { botBar }
                 else if !store.online { ChatConnectionIndicator(status: connectionStatus) { store.reconnect() } }
-                if store.selected == nil {
-                    Spacer()
-                    if !store.bots.isEmpty && store.visibleBots.isEmpty {
-                        Text("All bots are hidden on this Mac.").foregroundStyle(.secondary)
-                        Button("Open Chat Settings") { onClose(); SettingsWindowController.shared.showHermesSettings() }
+                VStack(spacing: 10) {
+                    if store.selected == nil {
+                        Spacer()
+                        if !store.bots.isEmpty && store.visibleBots.isEmpty {
+                            Text("All bots are hidden on this Mac.").foregroundStyle(.secondary)
+                            Button("Open Chat Settings") { onClose(); SettingsWindowController.shared.showHermesSettings() }
+                        } else {
+                            Text("No bots available").foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                    } else if store.thread == nil {
+                        Spacer()
+                        Text("Open or select this bot’s main conversation in MausBot first.").foregroundStyle(.secondary)
+                        Spacer()
                     } else {
-                        Text("No bots available").foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                } else if store.thread == nil {
-                    Spacer()
-                    Text("Open or select this bot’s main conversation in MausBot first.").foregroundStyle(.secondary)
-                    Spacer()
-                } else {
-                    history.layoutPriority(0)
-                    if let error = store.error { Text(error).font(.caption).foregroundStyle(.orange) }
-                    if let problem = store.historyError {
-                        HStack {
-                            Text(problem).font(.caption).foregroundStyle(.orange)
-                            Button("Retry history") { Task { await store.retryHistory() } }
-                                .disabled(store.loading)
+                        history.layoutPriority(0)
+                        if let error = store.error { Text(error).font(.caption).foregroundStyle(.orange) }
+                        if let problem = store.historyError {
+                            HStack {
+                                Text(problem).font(.caption).foregroundStyle(.orange)
+                                Button("Retry history") { Task { await store.retryHistory() } }
+                                    .disabled(store.loading)
+                            }
                         }
-                    }
-                    if store.uncertain {
-                        HStack {
-                            Button("Check history") { Task { await store.reload() } }
-                            Button("Allow a new send…") { confirmResend = true }
+                        if store.uncertain {
+                            HStack {
+                                Button("Check history") { Task { await store.reload() } }
+                                Button("Allow a new send…") { confirmResend = true }
+                            }
+                            .confirmationDialog("The original message may have arrived. Send again only after checking MausBot's history.", isPresented: $confirmResend) {
+                                Button("Allow new send", role: .destructive) { store.acknowledgeUncertain() }
+                            }
                         }
-                        .confirmationDialog("The original message may have arrived. Send again only after checking MausBot's history.", isPresented: $confirmResend) {
-                            Button("Allow new send", role: .destructive) { store.acknowledgeUncertain() }
-                        }
+                        pendingPanel.layoutPriority(1)
+                        composer.layoutPriority(1)
                     }
-                    pendingPanel.layoutPriority(1)
-                    composer.layoutPriority(1)
                 }
+                .hermesSendOverlay(flight)
+                .modifier(ChatConversationReveal())
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .padding(.top, 4)
         .environment(\.colorScheme, .dark)
-        .hermesSendOverlay(flight)
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { note in
             guard let window = note.object as? NSWindow, flight.textView?.window === window else { return }
             focusEditor()

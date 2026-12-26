@@ -262,6 +262,49 @@ enum HermesHistoryTests {
         precondition(mounted.count < 40, "Mounted \(mounted.count) messages for a bounded viewport")
         print("Passed: bounded initial layout for a long multi-message turn")
         print("Passed: whole short turn, oversized reply at bottom, wheel continuity, reopening and anchored pagination")
+
+        // Sample during both springs. Checking only the final frames misses a bar
+        // that slides out of the notch and comes back to the same position.
+        try await Task.sleep(for: .milliseconds(600))
+        func botBar() -> NSScrollView? {
+            descendants(host).compactMap { $0 as? NSScrollView }.first {
+                abs($0.bounds.width - (size.width - 84)) < 1
+            }
+        }
+        guard let bar = botBar() else { fatalError("Missing bot bar") }
+        let top = bar.convert(bar.bounds, to: host).minY
+        func checkBar() async throws {
+            for _ in 0..<36 {
+                try await Task.sleep(for: .milliseconds(16))
+                host.layoutSubtreeIfNeeded()
+                let y = bar.convert(bar.bounds, to: host).minY
+                precondition(botBar() === bar && !bar.isHiddenOrHasHiddenAncestor && abs(y - top) < 1,
+                             "Bot bar moved from \(top) to \(y) while switching conversations")
+            }
+        }
+        preview.limit = 250
+        _ = window.performKeyEquivalent(with: NSEvent.keyEvent(with: .keyDown, location: .zero,
+            modifierFlags: .command, timestamp: 0, windowNumber: window.windowNumber, context: nil,
+            characters: "1", charactersIgnoringModifiers: "1", isARepeat: false, keyCode: 18)!)
+        try await checkBar()
+        precondition(store.selectedID == store.bots.first?.id && store.thread !== chat)
+        guard let compact = transcript()?.bounds.height, compact < 150,
+              let index = store.bots.firstIndex(where: { $0.id == chat.contactID }) else {
+            fatalError("Expected a compact chat and a visible return tab")
+        }
+        preview.limit = size.height
+        let slot = HermesChatLayout.botSlotWidth(count: store.bots.count, available: bar.bounds.width)
+        let x = bar.bounds.midX + slot * (CGFloat(index) + 0.5 - CGFloat(store.bots.count) / 2)
+        let point = bar.convert(NSPoint(x: x, y: bar.bounds.midY), to: nil)
+        for kind in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            window.sendEvent(NSEvent.mouseEvent(with: kind, location: point, modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                context: nil, eventNumber: 1, clickCount: 1, pressure: 1)!)
+        }
+        try await checkBar()
+        precondition(store.thread === chat && (transcript()?.bounds.height ?? 0) > compact + 50,
+                     "Clicking the avatar should return to the taller conversation")
+        print("Passed: bot bar stays pinned during shortcut and avatar switches")
     }
 }
 
@@ -301,6 +344,7 @@ private struct SegmentedHistory: View {
         }, live: { reply }, empty: { EmptyView() })
         .environment(\.chatPreview, !state.expanded)
         .hermesSendOverlay(flight)
+        .modifier(ChatConversationReveal())
         .chatReveal(size: CGSize(width: 706, height: height), surfaceHeight: height)
         .animation(.spring(response: 0.49, dampingFraction: 0.88), value: height)
         .frame(width: 706, height: 620, alignment: .top)

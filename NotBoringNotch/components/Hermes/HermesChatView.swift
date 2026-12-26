@@ -83,22 +83,25 @@ struct HermesChatView: View {
                             .help(reason).controlSize(.small)
                     }
                 }
-                if let chat = store.thread ?? cached, let bot = store.bots.first(where: { $0.id == chat.contactID }) {
-                    HermesConversation(chat: chat, bot: bot, active: active, onClose: onClose)
-                        .id(ObjectIdentifier(chat))
-                } else {
-                    Spacer()
-                    if case .connecting = store.model.link {
-                        ProgressView("Connecting…")
-                    } else if !store.allBots.isEmpty && store.bots.isEmpty {
-                        Text("All bots are hidden on this Mac.").foregroundStyle(.secondary)
-                        Button("Open Hermes Settings") { showSettings() }
+                VStack(spacing: 10) {
+                    if let chat = store.thread ?? cached, let bot = store.bots.first(where: { $0.id == chat.contactID }) {
+                        HermesConversation(chat: chat, bot: bot, active: active, onClose: onClose)
+                            .id(ObjectIdentifier(chat))
                     } else {
-                        Text("No bots available").foregroundStyle(.secondary)
-                        Button("Reconnect") { store.model.reconnect() }
+                        Spacer()
+                        if case .connecting = store.model.link {
+                            ProgressView("Connecting…")
+                        } else if !store.allBots.isEmpty && store.bots.isEmpty {
+                            Text("All bots are hidden on this Mac.").foregroundStyle(.secondary)
+                            Button("Open Hermes Settings") { showSettings() }
+                        } else {
+                            Text("No bots available").foregroundStyle(.secondary)
+                            Button("Reconnect") { store.model.reconnect() }
+                        }
+                        Spacer()
                     }
-                    Spacer()
                 }
+                .modifier(ChatConversationReveal())
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -310,9 +313,9 @@ private struct HermesHistory: View {
     }
 }
 
-/// Keep this effect mounted even while closed. Only the transform interpolates:
-/// the editor and scroll document lay out at their destination size once.
-private struct ChatReveal: GeometryEffect {
+/// Keep the spring mounted even while closed. The bot bar stays at the top
+/// while only the conversation follows the moving bottom edge of the notch.
+private struct ChatReveal: ViewModifier, Animatable {
     let height: CGFloat
     var animatableData: CGFloat
 
@@ -321,8 +324,21 @@ private struct ChatReveal: GeometryEffect {
         animatableData = height
     }
 
-    func effectValue(size: CGSize) -> ProjectionTransform {
-        ProjectionTransform(CGAffineTransform(translationX: 0, y: animatableData - height))
+    func body(content: Content) -> some View {
+        content.environment(\.chatRevealOffset, animatableData - height)
+    }
+}
+
+/// Clip the moving transcript and composer below the fixed header. Keep their
+/// layout and send-animation coordinates at the destination size throughout.
+struct ChatConversationReveal: ViewModifier {
+    @Environment(\.chatRevealOffset) private var offset
+
+    func body(content: Content) -> some View {
+        content
+            .frame(minHeight: 0, maxHeight: .infinity, alignment: .bottom)
+            .offset(y: offset)
+            .clipped()
     }
 }
 
@@ -369,6 +385,7 @@ struct ChatPreviewMetrics: PreferenceKey, Equatable {
 protocol ChatExpansionTarget: AnyObject { @MainActor func expandChat() }
 
 extension EnvironmentValues {
+    @Entry fileprivate var chatRevealOffset: CGFloat = 0
     @Entry var chatPreview = false
     @Entry var chatPreviewLimit = HermesChatLayout.maximum.height
     @Entry var expandTranscript: (any ChatExpansionTarget)? = nil
